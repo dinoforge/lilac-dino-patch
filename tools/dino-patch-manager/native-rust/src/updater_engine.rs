@@ -18,17 +18,25 @@ pub const TEST_PRODUCT_ID: &str = "com.dinoforge.lilac-dino-patch-manager.test";
 pub const MANAGER_FILE: &str = "dino-native-manager.exe";
 pub const UPDATER_FILE: &str = "dino-native-updater.exe";
 pub const INSTALL_MARKER_FILE: &str = ".dino-manager-install.json";
+const UPDATER_INSTALL_MARKER_FILE: &str = ".dino-updater-install.json";
 pub const UPDATE_DIRECTORY: &str = ".dino-update";
 const JOURNAL_FILE: &str = "journal.jsonl";
+const UPDATER_MIGRATION_JOURNAL_FILE: &str = "updater-migration.json";
 const UPDATE_REQUEST_FILE: &str = "install-request.json";
+const UPDATER_MIGRATION_REQUEST_FILE: &str = "updater-migration-request.json";
 const UPDATE_RESULT_FILE: &str = "result.json";
 const UPDATE_REQUEST_SCHEMA: u64 = 1;
 const SCHEMA_VERSION: u64 = 1;
+const UPDATER_MIGRATION_SCHEMA: u64 = 1;
+const STAGED_UPDATER_FILE: &str = "dino-native-updater-stage.exe";
+const BETA9_UPDATER_SHA256: &str = "d6edfe00f2f096840d2d1e18e07c1be51cb75e63cbbc62ba1b1c227bd6807277";
 const MANAGER_WAIT: Duration = Duration::from_secs(30);
 const HEALTH_WAIT: Duration = Duration::from_secs(15);
 const RESERVE_BYTES: u64 = 1024 * 1024;
 #[cfg(feature = "updater-test-harness")]
-const TEST_CANDIDATE_VERSION: &str = "0.2.0-beta.8";
+const TEST_CANDIDATE_VERSION: &str = "0.2.0-beta.10";
+#[cfg(feature = "updater-test-harness")]
+const TEST_OLD_VERSION: &str = "0.2.0-beta.9";
 
 pub fn compiled_product_id() -> &'static str {
     if cfg!(feature = "updater-test-harness") {
@@ -53,11 +61,16 @@ pub struct UpdateLayout {
     pub root: PathBuf,
     pub manager: PathBuf,
     marker: PathBuf,
+    updater_marker: PathBuf,
     update_dir: PathBuf,
     staging_dir: PathBuf,
     staged_manager: PathBuf,
+    staged_updater: PathBuf,
+    updater_commit: PathBuf,
     update_request: PathBuf,
+    updater_migration_request: PathBuf,
     update_result: PathBuf,
+    updater_migration_journal: PathBuf,
     backups_dir: PathBuf,
     journal: PathBuf,
     health_dir: PathBuf,
@@ -77,12 +90,17 @@ impl UpdateLayout {
         Ok(Self {
             manager: root.join(MANAGER_FILE),
             marker: root.join(INSTALL_MARKER_FILE),
+            updater_marker: root.join(UPDATER_INSTALL_MARKER_FILE),
             journal: update_dir.join(JOURNAL_FILE),
+            updater_migration_journal: update_dir.join(UPDATER_MIGRATION_JOURNAL_FILE),
             root,
             update_dir: update_dir.clone(),
             staging_dir: staging_dir.clone(),
             staged_manager: staging_dir.join("dino-native-manager.new.exe"),
+            staged_updater: staging_dir.join(STAGED_UPDATER_FILE),
+            updater_commit: staging_dir.join("dino-native-updater.commit.exe"),
             update_request: staging_dir.join(UPDATE_REQUEST_FILE),
+            updater_migration_request: staging_dir.join(UPDATER_MIGRATION_REQUEST_FILE),
             update_result: update_dir.join(UPDATE_RESULT_FILE),
             backups_dir,
             health_dir,
@@ -109,6 +127,24 @@ impl UpdateLayout {
         }
         let parent = exe.parent().ok_or("관리자 설치 폴더를 확인할 수 없습니다.")?;
         Self::from_root(parent)
+    }
+
+    fn from_running_staged_updater() -> Result<Self, String> {
+        let exe = std::env::current_exe().map_err(io_error("업데이터 실행 경로 확인 실패"))?;
+        reject_reparse_components(&exe)?;
+        if exe.file_name().and_then(|name| name.to_str()) != Some(STAGED_UPDATER_FILE) {
+            return Err("업데이터 이전 도구는 고정 staging 경로에서 실행해야 합니다.".into());
+        }
+        let staging = exe.parent().ok_or("업데이터 staging 경로가 없습니다.")?;
+        let update_dir = staging.parent().ok_or("업데이트 폴더 경로가 없습니다.")?;
+        let root = update_dir.parent().ok_or("관리자 설치 폴더 경로가 없습니다.")?;
+        let layout = Self::from_root(root)?;
+        if fs::canonicalize(&exe).map_err(io_error("업데이터 staging 파일 확인 실패"))?
+            != fs::canonicalize(&layout.staged_updater).map_err(io_error("업데이터 staging 경로 확인 실패"))?
+        {
+            return Err("업데이터 이전 도구 경로가 검증된 staging 경로와 다릅니다.".into());
+        }
+        Ok(layout)
     }
 
     fn ensure_update_dirs(&self) -> Result<(), String> {
@@ -384,6 +420,91 @@ impl JournalRecord {
 }
 
 #[derive(Clone, Debug)]
+struct UpdaterMigrationRecord {
+    transaction_id: String,
+    state: String,
+    product_id: String,
+    manager_version: String,
+    manager_sha256: String,
+    release_tag: String,
+    old_version: String,
+    new_version: String,
+    old_sha256: String,
+    new_sha256: String,
+    old_marker_sha256: Option<String>,
+    backup_name: String,
+    marker_backup_name: String,
+}
+
+impl UpdaterMigrationRecord {
+    fn from_value(value: &Value) -> Result<Self, String> {
+        if value.get("schemaVersion").and_then(Value::as_u64) != Some(UPDATER_MIGRATION_SCHEMA) {
+            return Err("업데이터 이전 저널 버전이 올바르지 않습니다.".into());
+        }
+        let old_marker_sha256 = value.get("oldMarkerSha256").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_ascii_lowercase);
+        let record = Self {
+            transaction_id: text_field(value, "transactionId")?,
+            state: text_field(value, "state")?,
+            product_id: text_field(value, "productId")?,
+            manager_version: text_field(value, "managerVersion")?,
+            manager_sha256: text_field(value, "managerSha256")?.to_ascii_lowercase(),
+            release_tag: text_field(value, "releaseTag")?,
+            old_version: text_field(value, "oldVersion")?,
+            new_version: text_field(value, "newVersion")?,
+            old_sha256: text_field(value, "oldSha256")?.to_ascii_lowercase(),
+            new_sha256: text_field(value, "newSha256")?.to_ascii_lowercase(),
+            old_marker_sha256,
+            backup_name: text_field(value, "backupName")?,
+            marker_backup_name: text_field(value, "markerBackupName")?,
+        };
+        record.validate()?;
+        Ok(record)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.product_id != PRODUCT_ID || self.transaction_id.len() != 32
+            || !self.transaction_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || self.backup_name != format!("updater-{}.exe", self.transaction_id)
+            || self.marker_backup_name != format!("updater-marker-{}.json", self.transaction_id)
+            || !matches!(self.state.as_str(), "PREPARED" | "BACKED_UP" | "REPLACED" | "START_VERIFIED" | "COMMITTED" | "ROLLBACK_REQUIRED" | "ROLLED_BACK" | "RECOVERY_FAILED")
+        {
+            return Err("업데이터 이전 저널의 제품·경로·상태 정보가 고정 규칙과 다릅니다.".into());
+        }
+        BetaVersion::parse_installed(&self.manager_version)?;
+        BetaVersion::parse_installed(&self.old_version)?;
+        if BetaVersion::parse_release_tag(&self.release_tag)? != BetaVersion::parse_installed(&self.new_version)?
+            || BetaVersion::parse_installed(&self.new_version)? != BetaVersion::parse_installed(&self.manager_version)?
+        {
+            return Err("업데이터 이전 릴리스와 관리자 버전이 일치하지 않습니다.".into());
+        }
+        validate_sha256(&self.manager_sha256)?;
+        validate_sha256(&self.old_sha256)?;
+        validate_sha256(&self.new_sha256)?;
+        if let Some(hash) = &self.old_marker_sha256 { validate_sha256(hash)?; }
+        Ok(())
+    }
+
+    fn to_value(&self) -> Value {
+        json!({
+            "schemaVersion": UPDATER_MIGRATION_SCHEMA,
+            "transactionId": self.transaction_id,
+            "state": self.state,
+            "productId": self.product_id,
+            "managerVersion": self.manager_version,
+            "managerSha256": self.manager_sha256,
+            "releaseTag": self.release_tag,
+            "oldVersion": self.old_version,
+            "newVersion": self.new_version,
+            "oldSha256": self.old_sha256,
+            "newSha256": self.new_sha256,
+            "oldMarkerSha256": self.old_marker_sha256.as_deref().unwrap_or(""),
+            "backupName": self.backup_name,
+            "markerBackupName": self.marker_backup_name,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct UpdateOutcome {
     pub state: String,
     pub message: String,
@@ -407,19 +528,523 @@ impl UpdateOutcome {
 /// Shipping updater entry point. It accepts only recovery or a nonce-bound,
 /// user-approved request in its own fixed installation folder.
 pub fn run_production(args: &[String]) -> Result<String, String> {
-    let layout = UpdateLayout::from_running_updater()?;
-    match args {
-        [] => recover_production(&layout),
-        [command] if command == "--recover-and-restart-manager" => {
+    let exe = std::env::current_exe().map_err(io_error("업데이터 실행 경로 확인 실패"))?;
+    let staged = exe.file_name().and_then(|name| name.to_str()) == Some(STAGED_UPDATER_FILE);
+    let layout = if staged {
+        UpdateLayout::from_running_staged_updater()?
+    } else {
+        UpdateLayout::from_running_updater()?
+    };
+    match (staged, args) {
+        (false, []) => recover_production(&layout),
+        (false, [command]) if command == "--identity" => updater_identity(&layout),
+        (false, [command]) if command == "--recover-and-restart-manager" => {
             let message = recover_production(&layout)?;
             spawn_manager(&layout.manager)?;
             Ok(message)
         }
-        [command, nonce] if command == "--apply-approved-update" => {
-            run_production_apply(&layout, nonce)
+        (false, [command, nonce]) if command == "--apply-approved-update" => run_production_apply(&layout, nonce),
+        (true, [command]) if command == "--recover-and-restart-manager" => {
+            let message = recover_updater_migration(&layout)?;
+            spawn_manager(&layout.manager)?;
+            Ok(message)
         }
-        _ => Err("업데이터는 복구 또는 승인된 업데이트 nonce만 허용합니다.".into()),
+        (true, [command, nonce]) if command == "--apply-approved-updater-migration" => {
+            match run_updater_migration(&layout, nonce) {
+                Ok(message) => { spawn_manager(&layout.manager)?; Ok(message) }
+                Err(error) => {
+                    if read_updater_migration_record(&layout)?.is_none_or(|record| updater_migration_terminal(&record.state)) {
+                        let _ = spawn_manager(&layout.manager);
+                    }
+                    Err(error)
+                }
+            }
+        }
+        _ => Err("업데이터는 고정 경로의 복구·identity·승인된 업데이트 명령만 허용합니다.".into()),
     }
+}
+
+fn updater_identity(layout: &UpdateLayout) -> Result<String, String> {
+    reject_reparse_components(&layout.root)?;
+    ensure_regular_file(&layout.manager)?;
+    ensure_regular_file(&layout.marker)?;
+    ensure_regular_file(&layout.root.join(UPDATER_FILE))?;
+    validate_updater_pe(&layout.root.join(UPDATER_FILE))?;
+    let marker = InstallMarker::read(&layout.marker)?;
+    let manager_sha256 = sha256_file(&layout.manager)?;
+    if marker.product_id != PRODUCT_ID || marker.version != compiled_manager_version() || marker.manager_sha256 != manager_sha256 {
+        return Err("업데이터 identity 검사에서 관리자 설치 기록이 일치하지 않습니다.".into());
+    }
+    Ok(json!({
+        "productId": PRODUCT_ID,
+        "updaterVersion": env!("CARGO_PKG_VERSION"),
+        "updaterSha256": sha256_file(&layout.root.join(UPDATER_FILE))?,
+        "managerVersion": marker.version,
+        "managerSha256": manager_sha256
+    }).to_string())
+}
+
+fn read_updater_migration_record(layout: &UpdateLayout) -> Result<Option<UpdaterMigrationRecord>, String> {
+    if !path_entry_exists(&layout.updater_migration_journal)? { return Ok(None); }
+    ensure_regular_file(&layout.updater_migration_journal)?;
+    let value: Value = serde_json::from_slice(&fs::read(&layout.updater_migration_journal)
+        .map_err(io_error("업데이터 이전 저널 읽기 실패"))?)
+        .map_err(|_| "업데이터 이전 저널 JSON이 손상됐습니다.".to_owned())?;
+    Ok(Some(UpdaterMigrationRecord::from_value(&value)?))
+}
+
+fn updater_migration_terminal(state: &str) -> bool { matches!(state, "COMMITTED" | "ROLLED_BACK") }
+
+fn validate_updater_migration_request_for_record(
+    request: &Value,
+    record: &UpdaterMigrationRecord,
+) -> Result<(), String> {
+    let nonce = text_field(request, "nonce")?;
+    let expected_url = format!("{}/releases/download/{}/{}", release_update::RELEASES_BASE, record.release_tag, release_update::WINDOWS_X64_UPDATER_ASSET);
+    if nonce != record.transaction_id
+        || text_field(request, "productId")? != PRODUCT_ID
+        || request.get("schemaVersion").and_then(Value::as_u64) != Some(UPDATER_MIGRATION_SCHEMA)
+        || text_field(request, "managerVersion")? != record.manager_version
+        || text_field(request, "managerSha256")?.to_ascii_lowercase() != record.manager_sha256
+        || text_field(request, "releaseTag")? != record.release_tag
+        || text_field(request, "oldVersion")? != record.old_version
+        || text_field(request, "oldSha256")?.to_ascii_lowercase() != record.old_sha256
+        || text_field(request, "newVersion")? != record.new_version
+        || text_field(request, "assetName")? != release_update::WINDOWS_X64_UPDATER_ASSET
+        || text_field(request, "downloadUrl")? != expected_url
+        || text_field(request, "apiSha256")?.to_ascii_lowercase() != record.new_sha256
+        || text_field(request, "stagedSha256")?.to_ascii_lowercase() != record.new_sha256
+        || request.get("apiDigestMatchesFile").and_then(Value::as_bool) != Some(true)
+        || request.get("userApproved").and_then(Value::as_bool) != Some(true)
+        || request.get("rollbackReady").and_then(Value::as_bool) != Some(true)
+    {
+        return Err("완료된 updater 저널과 남은 승인 요청이 일치하지 않습니다. 준비 파일을 보존했습니다.".into());
+    }
+    Ok(())
+}
+
+fn cleanup_terminal_updater_migration_artifacts(
+    layout: &UpdateLayout,
+    record: &UpdaterMigrationRecord,
+) -> Result<(), String> {
+    if !updater_migration_terminal(&record.state) || record.product_id != PRODUCT_ID {
+        return Err("완료 상태가 아닌 updater 저널은 준비 파일 정리 근거가 될 수 없습니다.".into());
+    }
+    let manager_marker = InstallMarker::read(&layout.marker)?;
+    if manager_marker.product_id != PRODUCT_ID
+        || manager_marker.version != record.manager_version
+        || manager_marker.manager_sha256 != record.manager_sha256
+        || sha256_file(&layout.manager)? != record.manager_sha256
+    {
+        return Err("완료된 updater 저널과 현재 관리자 설치가 일치하지 않아 준비 파일을 보존했습니다.".into());
+    }
+    let (expected_version, expected_sha) = if record.state == "COMMITTED" {
+        (&record.new_version, &record.new_sha256)
+    } else {
+        (&record.old_version, &record.old_sha256)
+    };
+    let (installed_version, installed_sha) = registered_updater_version(layout)?;
+    if installed_version != *expected_version || installed_sha != *expected_sha {
+        return Err("완료된 updater 저널과 현재 updater가 일치하지 않아 준비 파일을 보존했습니다.".into());
+    }
+
+    if path_entry_exists(&layout.updater_migration_request)? {
+        ensure_regular_file(&layout.updater_migration_request)?;
+        let request: Value = serde_json::from_slice(&fs::read(&layout.updater_migration_request)
+            .map_err(io_error("완료된 updater 요청 읽기 실패"))?)
+            .map_err(|_| "완료된 updater 요청 JSON이 손상됐습니다. 준비 파일을 보존했습니다.".to_owned())?;
+        validate_updater_migration_request_for_record(&request, record)?;
+    }
+    for path in [&layout.staged_updater, &layout.updater_commit] {
+        if path_entry_exists(path)? {
+            ensure_regular_file(path)?;
+            if sha256_file(path)? != record.new_sha256 {
+                return Err("완료된 updater 저널에 연결되지 않은 staging 파일을 보존했습니다.".into());
+            }
+        }
+    }
+
+    if path_entry_exists(&layout.updater_migration_request)? {
+        let request: Value = serde_json::from_slice(&fs::read(&layout.updater_migration_request)
+            .map_err(io_error("updater 요청 재검증 읽기 실패"))?)
+            .map_err(|_| "updater 요청 정리 직전 JSON이 손상됐습니다.".to_owned())?;
+        validate_updater_migration_request_for_record(&request, record)?;
+        fs::remove_file(&layout.updater_migration_request).map_err(io_error("완료된 updater 요청 정리 실패"))?;
+    }
+    for path in [&layout.staged_updater, &layout.updater_commit] {
+        if path_entry_exists(path)? {
+            ensure_regular_file(path)?;
+            if sha256_file(path)? != record.new_sha256 {
+                return Err("updater staging 파일 SHA-256이 정리 직전에 달라져 보존했습니다.".into());
+            }
+            fs::remove_file(path).map_err(io_error("완료된 updater staging 파일 정리 실패"))?;
+        }
+    }
+    Ok(())
+}
+
+fn cleanup_unstarted_updater_migration_artifacts(layout: &UpdateLayout) -> Result<(), String> {
+    if path_entry_exists(&layout.updater_migration_journal)? {
+        return Err("updater 이전 저널이 존재하므로 미시작 요청 정리를 적용하지 않았습니다.".into());
+    }
+    if path_entry_exists(&layout.updater_commit)? {
+        return Err("저널 없는 updater 교체 파일이 있어 자동 정리를 차단했습니다.".into());
+    }
+    let request_exists = path_entry_exists(&layout.updater_migration_request)?;
+    let staged_exists = path_entry_exists(&layout.staged_updater)?;
+    if !request_exists && !staged_exists {
+        return Ok(());
+    }
+    if !request_exists || !staged_exists {
+        return Err("updater 이전 저널 없이 요청 또는 staging 파일 일부만 남아 있어 보존했습니다.".into());
+    }
+    ensure_regular_file(&layout.updater_migration_request)?;
+    let request: Value = serde_json::from_slice(&fs::read(&layout.updater_migration_request)
+        .map_err(io_error("미시작 updater 요청 읽기 실패"))?)
+        .map_err(|_| "미시작 updater 요청 JSON이 손상됐습니다. 파일을 보존했습니다.".to_owned())?;
+    let nonce = text_field(&request, "nonce")?;
+    let record = validate_updater_migration_request(layout, &request, &nonce)?;
+    if record.state != "PREPARED" || sha256_file(&layout.staged_updater)? != record.new_sha256 {
+        return Err("미시작 updater staging 파일이 승인 요청의 지문과 다릅니다. 보존했습니다.".into());
+    }
+    validate_updater_migration_request(layout, &request, &nonce)?;
+    fs::remove_file(&layout.staged_updater).map_err(io_error("미시작 updater staging 파일 정리 실패"))?;
+    remove_matching_updater_request(layout, &nonce);
+    if path_entry_exists(&layout.updater_migration_request)? {
+        return Err("미시작 updater 승인 요청을 정리하지 못했습니다. 파일을 보존했습니다.".into());
+    }
+    Ok(())
+}
+
+fn write_updater_migration_record(layout: &UpdateLayout, record: &UpdaterMigrationRecord) -> Result<(), String> {
+    record.validate()?;
+    layout.ensure_update_dirs()?;
+    if path_entry_exists(&layout.updater_migration_journal)? {
+        ensure_regular_file(&layout.updater_migration_journal)?;
+        if let Some(previous) = read_updater_migration_record(layout)? {
+            if previous.transaction_id != record.transaction_id && !updater_migration_terminal(&previous.state) {
+                return Err("미완료 updater 이전 저널을 덮어쓰지 않았습니다.".into());
+            }
+            if previous.transaction_id == record.transaction_id
+                && (previous.product_id != record.product_id
+                    || previous.manager_version != record.manager_version
+                    || previous.manager_sha256 != record.manager_sha256
+                    || previous.old_version != record.old_version
+                    || previous.new_version != record.new_version
+                    || previous.old_sha256 != record.old_sha256
+                    || previous.new_sha256 != record.new_sha256
+                    || previous.backup_name != record.backup_name
+                    || previous.marker_backup_name != record.marker_backup_name
+                    || previous.old_marker_sha256 != record.old_marker_sha256)
+            {
+                return Err("동일 updater 이전 저널의 불변 데이터가 달라졌습니다.".into());
+            }
+        }
+    }
+    let temp = layout.update_dir.join(format!(".updater-journal-{}.tmp", new_transaction_id()));
+    let bytes = serde_json::to_vec_pretty(&record.to_value()).map_err(|error| error.to_string())?;
+    write_new_synced(&temp, &bytes)?;
+    atomic_replace(&temp, &layout.updater_migration_journal)?;
+    if sha256_file(&layout.updater_migration_journal)? != sha256_bytes(&bytes) {
+        return Err("업데이터 이전 저널 저장 후 SHA-256 확인 실패".into());
+    }
+    Ok(())
+}
+
+fn transition_updater_migration(
+    layout: &UpdateLayout,
+    record: &UpdaterMigrationRecord,
+    state: &str,
+) -> Result<UpdaterMigrationRecord, String> {
+    let allowed = matches!((record.state.as_str(), state),
+        ("PREPARED", "BACKED_UP" | "ROLLBACK_REQUIRED")
+        | ("BACKED_UP", "REPLACED" | "ROLLBACK_REQUIRED")
+        | ("REPLACED", "START_VERIFIED" | "ROLLBACK_REQUIRED")
+        | ("START_VERIFIED", "COMMITTED" | "ROLLBACK_REQUIRED")
+        | ("ROLLBACK_REQUIRED", "ROLLED_BACK" | "RECOVERY_FAILED")
+        | ("RECOVERY_FAILED", "ROLLED_BACK" | "RECOVERY_FAILED"));
+    if !allowed { return Err(format!("허용되지 않은 업데이터 이전 상태 전이입니다: {} -> {state}", record.state)); }
+    let mut next = record.clone();
+    next.state = state.to_owned();
+    write_updater_migration_record(layout, &next)?;
+    Ok(next)
+}
+
+fn write_updater_marker(layout: &UpdateLayout, version: &str, release_tag: &str, sha256: &str) -> Result<(), String> {
+    validate_sha256(sha256)?;
+    if BetaVersion::parse_release_tag(release_tag)? != BetaVersion::parse_installed(version)? {
+        return Err("업데이터 설치 기록의 태그와 버전이 다릅니다.".into());
+    }
+    let value = json!({
+        "schemaVersion": UPDATER_MIGRATION_SCHEMA,
+        "productId": PRODUCT_ID,
+        "updaterVersion": version,
+        "releaseTag": release_tag,
+        "updaterSha256": sha256
+    });
+    let bytes = serde_json::to_vec_pretty(&value).map_err(|error| error.to_string())?;
+    if path_entry_exists(&layout.updater_marker)? { ensure_regular_file(&layout.updater_marker)?; }
+    let temp = layout.root.join(format!(".updater-marker-{}.tmp", new_transaction_id()));
+    write_new_synced(&temp, &bytes)?;
+    atomic_replace(&temp, &layout.updater_marker)?;
+    if sha256_file(&layout.updater_marker)? != sha256_bytes(&bytes) {
+        return Err("업데이터 설치 기록 저장 후 SHA-256 확인 실패".into());
+    }
+    Ok(())
+}
+
+fn validate_updater_migration_request(
+    layout: &UpdateLayout,
+    request: &Value,
+    nonce: &str,
+) -> Result<UpdaterMigrationRecord, String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || request.get("schemaVersion").and_then(Value::as_u64) != Some(UPDATER_MIGRATION_SCHEMA)
+        || text_field(request, "nonce")? != nonce
+        || text_field(request, "productId")? != PRODUCT_ID
+        || request.get("userApproved").and_then(Value::as_bool) != Some(true)
+        || request.get("rollbackReady").and_then(Value::as_bool) != Some(true)
+        || request.get("apiDigestMatchesFile").and_then(Value::as_bool) != Some(true)
+        || text_field(request, "assetName")? != release_update::WINDOWS_X64_UPDATER_ASSET
+    {
+        return Err("업데이터 이전 요청의 제품·승인·복구 조건을 확인할 수 없습니다.".into());
+    }
+    let marker = InstallMarker::read(&layout.marker)?;
+    let manager_sha = sha256_file(&layout.manager)?;
+    let manager_version = text_field(request, "managerVersion")?;
+    let manager_sha_request = text_field(request, "managerSha256")?.to_ascii_lowercase();
+    if marker.product_id != PRODUCT_ID || marker.version != compiled_manager_version()
+        || marker.version != manager_version || marker.manager_sha256 != manager_sha
+        || manager_sha_request != manager_sha
+    {
+        return Err("업데이터 이전 요청의 관리자 제품·버전·SHA-256이 현재 설치와 다릅니다.".into());
+    }
+    let release_tag = text_field(request, "releaseTag")?;
+    let new_version = text_field(request, "newVersion")?;
+    let parsed_version = BetaVersion::parse_release_tag(&release_tag)?;
+    if parsed_version != BetaVersion::parse_installed(&new_version)? || new_version != marker.version {
+        return Err("업데이터 릴리스 버전이 현재 관리자 버전과 다릅니다.".into());
+    }
+    let expected_url = format!("{}/releases/download/{release_tag}/{}", release_update::RELEASES_BASE, release_update::WINDOWS_X64_UPDATER_ASSET);
+    if text_field(request, "downloadUrl")? != expected_url {
+        return Err("업데이터 다운로드 URL이 고정된 HTTPS 릴리스 자산과 다릅니다.".into());
+    }
+    let old_sha = text_field(request, "oldSha256")?.to_ascii_lowercase();
+    let api_sha = text_field(request, "apiSha256")?.to_ascii_lowercase();
+    let staged_sha = text_field(request, "stagedSha256")?.to_ascii_lowercase();
+    validate_sha256(&old_sha)?;
+    validate_sha256(&api_sha)?;
+    validate_sha256(&staged_sha)?;
+    ensure_regular_file(&layout.root.join(UPDATER_FILE))?;
+    validate_updater_pe(&layout.root.join(UPDATER_FILE))?;
+    ensure_regular_file(&layout.staged_updater)?;
+    validate_updater_pe(&layout.staged_updater)?;
+    if sha256_file(&layout.root.join(UPDATER_FILE))? != old_sha
+        || sha256_file(&layout.staged_updater)? != staged_sha || api_sha != staged_sha
+    {
+        return Err("업데이터 이전 전후 파일의 승인 SHA-256이 일치하지 않습니다.".into());
+    }
+    let (old_version, registered_sha) = registered_updater_version(layout)?;
+    if registered_sha != old_sha || old_version != text_field(request, "oldVersion")?
+        || !parsed_version.is_newer_than(&BetaVersion::parse_installed(&old_version)?)
+    {
+        return Err("기존 updater 버전 또는 지문이 검증되지 않아 교체를 차단했습니다.".into());
+    }
+    let old_marker_sha256 = if path_entry_exists(&layout.updater_marker)? { Some(sha256_file(&layout.updater_marker)?) } else { None };
+    Ok(UpdaterMigrationRecord {
+        transaction_id: nonce.to_ascii_lowercase(),
+        state: "PREPARED".into(),
+        product_id: PRODUCT_ID.into(),
+        manager_version: marker.version,
+        manager_sha256: manager_sha,
+        release_tag,
+        old_version,
+        new_version,
+        old_sha256: old_sha,
+        new_sha256: staged_sha,
+        old_marker_sha256,
+        backup_name: format!("updater-{nonce}.exe"),
+        marker_backup_name: format!("updater-marker-{nonce}.json"),
+    })
+}
+
+fn run_updater_migration(layout: &UpdateLayout, nonce: &str) -> Result<String, String> {
+    let _update_lock = UpdateLock::acquire(&layout.root, Duration::from_millis(0))?;
+    reject_reparse_components(&layout.root)?;
+    ensure_regular_file(&layout.manager)?;
+    ensure_regular_file(&layout.marker)?;
+    ensure_regular_file(&layout.updater_migration_request)?;
+    let request_bytes = fs::read(&layout.updater_migration_request).map_err(io_error("업데이터 이전 승인 요청 읽기 실패"))?;
+    let request: Value = serde_json::from_slice(&request_bytes).map_err(|_| "업데이터 이전 요청 JSON이 손상됐습니다.".to_owned())?;
+    let mut record = validate_updater_migration_request(layout, &request, nonce)?;
+    if latest_record(&layout.journal)?.is_some_and(|item| !is_terminal(&item.state)) {
+        return Err("관리자 EXE 업데이트 복구가 끝나지 않아 updater 이전을 중단했습니다.".into());
+    }
+    if read_updater_migration_record(layout)?.is_some_and(|item| !updater_migration_terminal(&item.state)) {
+        return Err("다른 updater 이전 작업의 복구 저널이 있습니다.".into());
+    }
+    let _manager_gate = wait_for_manager_exit(&layout.root, MANAGER_WAIT)?;
+    ensure_manager_process_not_running(&layout.root)?;
+    check_available_space(&layout.root, file_len(&layout.root.join(UPDATER_FILE))? + file_len(&layout.staged_updater)? * 2)?;
+    layout.ensure_update_dirs()?;
+    write_updater_migration_record(layout, &record)?;
+
+    let backup = layout.backups_dir.join(&record.backup_name);
+    let marker_backup = layout.backups_dir.join(&record.marker_backup_name);
+    let backup_result = copy_new_verified(&layout.root.join(UPDATER_FILE), &backup, &record.old_sha256)
+        .and_then(|_| if let Some(marker_sha) = &record.old_marker_sha256 {
+            copy_new_verified(&layout.updater_marker, &marker_backup, marker_sha)
+        } else { Ok(()) });
+    if let Err(error) = backup_result {
+        return rollback_updater_migration(layout, record, format!("업데이터 백업 생성 실패: {error}"));
+    }
+    record = transition_updater_migration(layout, &record, "BACKED_UP")?;
+    if let Err(error) = copy_new_verified(&layout.staged_updater, &layout.updater_commit, &record.new_sha256)
+        .and_then(|_| atomic_replace(&layout.updater_commit, &layout.root.join(UPDATER_FILE)))
+    {
+        return rollback_updater_migration(layout, record, format!("업데이터 교체 실패: {error}"));
+    }
+    #[cfg(feature = "updater-test-harness")]
+    if std::env::var_os("DINO_UPDATER_TEST_INTERRUPT_AFTER_UPDATER_SWAP").is_some() {
+        // Test-only crash point: leave the BACKED_UP journal and replaced file
+        // exactly as a process interruption would, so the next invocation
+        // exercises the shipping recovery command.
+        std::process::exit(91);
+    }
+    if sha256_file(&layout.root.join(UPDATER_FILE))? != record.new_sha256 {
+        return rollback_updater_migration(layout, record, "교체된 updater 지문이 승인된 SHA-256과 다릅니다.".into());
+    }
+    record = transition_updater_migration(layout, &record, "REPLACED")?;
+    #[cfg(feature = "updater-test-harness")]
+    if std::env::var_os("DINO_UPDATER_TEST_FAIL_AFTER_UPDATER_SWAP").is_some() {
+        return rollback_updater_migration(layout, record, "테스트에서 updater 교체 후 실패를 주입했습니다.".into());
+    }
+    if let Err(error) = verify_installed_updater_identity(layout, &record) {
+        return rollback_updater_migration(layout, record, format!("새 updater identity 확인 실패: {error}"));
+    }
+    record = transition_updater_migration(layout, &record, "START_VERIFIED")?;
+    if let Err(error) = write_updater_marker(layout, &record.new_version, &record.release_tag, &record.new_sha256) {
+        return rollback_updater_migration(layout, record, format!("새 updater 설치 기록 저장 실패: {error}"));
+    }
+    record = transition_updater_migration(layout, &record, "COMMITTED")?;
+    remove_matching_updater_request(layout, &record.transaction_id);
+    write_update_result(layout, "UPDATER_COMMITTED", &format!("updater {} 설치와 identity 검사를 완료했습니다.", record.new_version))?;
+    Ok(format!("updater {} 설치와 identity 검사를 완료했습니다.", record.new_version))
+}
+
+fn verify_installed_updater_identity(layout: &UpdateLayout, record: &UpdaterMigrationRecord) -> Result<(), String> {
+    let updater = layout.root.join(UPDATER_FILE);
+    ensure_regular_file(&updater)?;
+    let mut command = Command::new(&updater);
+    command.arg("--identity").current_dir(&layout.root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
+    let output = command.output().map_err(io_error("새 updater identity 프로세스 시작 실패"))?;
+    if !output.status.success() { return Err(format!("identity 검사 프로세스 종료 코드 {}", output.status)); }
+    let value: Value = serde_json::from_slice(&output.stdout).map_err(|_| "identity 검사 응답 JSON을 읽을 수 없습니다.".to_owned())?;
+    if value.get("productId").and_then(Value::as_str) != Some(PRODUCT_ID)
+        || value.get("updaterVersion").and_then(Value::as_str) != Some(record.new_version.as_str())
+        || value.get("updaterSha256").and_then(Value::as_str) != Some(record.new_sha256.as_str())
+        || value.get("managerVersion").and_then(Value::as_str) != Some(record.manager_version.as_str())
+        || value.get("managerSha256").and_then(Value::as_str) != Some(record.manager_sha256.as_str())
+    { return Err("updater 제품·버전·SHA-256 identity 응답이 승인 기록과 다릅니다.".into()); }
+    Ok(())
+}
+
+fn restore_updater_migration(layout: &UpdateLayout, record: &UpdaterMigrationRecord) -> Result<(), String> {
+    let installed = layout.root.join(UPDATER_FILE);
+    let current_sha = sha256_file(&installed)?;
+    if current_sha == record.new_sha256 {
+        let backup = layout.backups_dir.join(&record.backup_name);
+        ensure_regular_file(&backup)?;
+        if sha256_file(&backup)? != record.old_sha256 { return Err("업데이터 백업 SHA-256이 저널과 다릅니다.".into()); }
+        let temp = layout.staging_dir.join(format!("updater-restore-{}.exe", record.transaction_id));
+        copy_new_verified(&backup, &temp, &record.old_sha256)?;
+        atomic_replace(&temp, &installed)?;
+    } else if current_sha != record.old_sha256 {
+        return Err("현재 updater가 구버전·승인 신버전 어느 지문과도 일치하지 않아 덮어쓰지 않았습니다.".into());
+    }
+    if let Some(marker_sha) = &record.old_marker_sha256 {
+        let marker_is_original = path_entry_exists(&layout.updater_marker)? && sha256_file(&layout.updater_marker)? == *marker_sha;
+        if !marker_is_original {
+            let backup = layout.backups_dir.join(&record.marker_backup_name);
+            ensure_regular_file(&backup)?;
+            if sha256_file(&backup)? != *marker_sha { return Err("업데이터 설치 기록 백업이 변조됐습니다.".into()); }
+            let temp = layout.staging_dir.join(format!("updater-marker-restore-{}.json", record.transaction_id));
+            copy_new_verified(&backup, &temp, marker_sha)?;
+            atomic_replace(&temp, &layout.updater_marker)?;
+        }
+    } else if path_entry_exists(&layout.updater_marker)? {
+        let (version, hash) = read_updater_marker_identity(&layout.updater_marker)?;
+        if version != record.new_version || hash != record.new_sha256 {
+            return Err("이전 표식이 없던 설치에서 updater 표식이 승인된 신버전과 달라 보존했습니다.".into());
+        }
+        fs::remove_file(&layout.updater_marker).map_err(io_error("신규 updater 표식 원복 실패"))?;
+    }
+    if sha256_file(&installed)? != record.old_sha256 { return Err("기존 updater 복구 후 SHA-256 검증 실패".into()); }
+    Ok(())
+}
+
+fn read_updater_marker_identity(path: &Path) -> Result<(String, String), String> {
+    ensure_regular_file(path)?;
+    let value: Value = serde_json::from_slice(&fs::read(path).map_err(io_error("업데이터 표식 읽기 실패"))?)
+        .map_err(|_| "업데이터 표식 JSON이 손상됐습니다.".to_owned())?;
+    if value.get("schemaVersion").and_then(Value::as_u64) != Some(UPDATER_MIGRATION_SCHEMA)
+        || text_field(&value, "productId")? != PRODUCT_ID
+    { return Err("업데이터 표식 제품 또는 schema가 다릅니다.".into()); }
+    let version = text_field(&value, "updaterVersion")?;
+    let tag = text_field(&value, "releaseTag")?;
+    if BetaVersion::parse_release_tag(&tag)? != BetaVersion::parse_installed(&version)? { return Err("업데이터 표식의 태그·버전이 다릅니다.".into()); }
+    let hash = text_field(&value, "updaterSha256")?.to_ascii_lowercase();
+    validate_sha256(&hash)?;
+    Ok((version, hash))
+}
+
+fn rollback_updater_migration(
+    layout: &UpdateLayout,
+    record: UpdaterMigrationRecord,
+    reason: String,
+) -> Result<String, String> {
+    let mut latest = read_updater_migration_record(layout)?.unwrap_or(record);
+    if !matches!(latest.state.as_str(), "ROLLBACK_REQUIRED" | "RECOVERY_FAILED") {
+        latest = transition_updater_migration(layout, &latest, "ROLLBACK_REQUIRED")?;
+    }
+    match restore_updater_migration(layout, &latest) {
+        Ok(()) => {
+            let rolled = transition_updater_migration(layout, &latest, "ROLLED_BACK")?;
+            remove_matching_updater_request(layout, &rolled.transaction_id);
+            write_update_result(layout, "UPDATER_ROLLED_BACK", &reason)?;
+            Ok(format!("{reason} 기존 updater를 복구했습니다."))
+        }
+        Err(error) => {
+            let _ = transition_updater_migration(layout, &latest, "RECOVERY_FAILED");
+            let message = format!("{reason} updater 자동 복구에 실패했습니다: {error}. 백업과 저널을 보존했습니다.");
+            let _ = write_update_result(layout, "UPDATER_RECOVERY_FAILED", &message);
+            Err(message)
+        }
+    }
+}
+
+fn recover_updater_migration(layout: &UpdateLayout) -> Result<String, String> {
+    let Some(record) = read_updater_migration_record(layout)? else { return Ok("복구할 updater 이전 기록이 없습니다.".into()); };
+    if updater_migration_terminal(&record.state) { return Ok(format!("updater 이전 저널은 {} 상태입니다.", record.state)); }
+    let _update_lock = UpdateLock::acquire(&layout.root, Duration::from_millis(0))?;
+    ensure_regular_file(&layout.staged_updater)?;
+    validate_updater_pe(&layout.staged_updater)?;
+    if sha256_file(&layout.staged_updater)? != record.new_sha256 { return Err("복구용 staging updater가 저널의 검증 지문과 다릅니다.".into()); }
+    let marker = InstallMarker::read(&layout.marker)?;
+    if marker.product_id != PRODUCT_ID || marker.version != record.manager_version
+        || marker.manager_sha256 != record.manager_sha256 || sha256_file(&layout.manager)? != record.manager_sha256
+    { return Err("updater 복구 중 관리자 설치가 저널과 달라 파일 변경을 차단했습니다.".into()); }
+    let _manager_gate = wait_for_manager_exit(&layout.root, MANAGER_WAIT)?;
+    ensure_manager_process_not_running(&layout.root)?;
+    rollback_updater_migration(layout, record, "중단된 updater 이전을 감지했습니다.".into())
+}
+
+fn remove_matching_updater_request(layout: &UpdateLayout, nonce: &str) {
+    let Ok(bytes) = fs::read(&layout.updater_migration_request) else { return };
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { return };
+    if value.get("nonce").and_then(Value::as_str) == Some(nonce) { let _ = fs::remove_file(&layout.updater_migration_request); }
 }
 
 fn recover_production(layout: &UpdateLayout) -> Result<String, String> {
@@ -871,6 +1496,7 @@ pub fn initialize_manager_install_marker() -> Result<(), String> {
             && marker.version == compiled_manager_version()
             && marker.manager_sha256 == manager_hash
         {
+            initialize_updater_install_marker(&layout, &marker.version)?;
             return Ok(());
         }
         return Err("기존 관리자 설치 기록이 현재 파일과 다릅니다. 자동으로 덮어쓰지 않았습니다.".into());
@@ -894,13 +1520,50 @@ pub fn initialize_manager_install_marker() -> Result<(), String> {
     if sha256_file(&layout.marker)? != sha256_bytes(&bytes) {
         return Err("초기 관리자 설치 표식 SHA-256 검증 실패".into());
     }
+    initialize_updater_install_marker(&layout, &marker.version)?;
     Ok(())
+}
+
+fn initialize_updater_install_marker(layout: &UpdateLayout, manager_version: &str) -> Result<(), String> {
+    let updater = layout.root.join(UPDATER_FILE);
+    let updater_sha = sha256_file(&updater)?;
+    if path_entry_exists(&layout.updater_marker)? {
+        registered_updater_version(layout)?;
+        return Ok(());
+    }
+    // Beta 9's public updater predates the identity protocol. Preserve its
+    // allowlisted legacy path so a Beta 10 manager can migrate it explicitly.
+    if updater_sha == BETA9_UPDATER_SHA256 {
+        return Ok(());
+    }
+    let mut command = Command::new(&updater);
+    command.arg("--identity").current_dir(&layout.root)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
+    let output = command.output().map_err(io_error("초기 updater identity 검사 시작 실패"))?;
+    if !output.status.success() {
+        return Err("초기 updater가 읽기 전용 identity 확인을 지원하지 않습니다.".into());
+    }
+    let identity: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "초기 updater identity JSON을 읽을 수 없습니다.".to_owned())?;
+    let manager_marker = InstallMarker::read(&layout.marker)?;
+    if identity.get("productId").and_then(Value::as_str) != Some(PRODUCT_ID)
+        || identity.get("updaterVersion").and_then(Value::as_str) != Some(manager_version)
+        || identity.get("updaterSha256").and_then(Value::as_str) != Some(updater_sha.as_str())
+        || identity.get("managerVersion").and_then(Value::as_str) != Some(manager_version)
+        || identity.get("managerSha256").and_then(Value::as_str) != Some(manager_marker.manager_sha256.as_str())
+    {
+        return Err("초기 updater identity와 관리자 버전·지문이 일치하지 않습니다.".into());
+    }
+    write_updater_marker(layout, manager_version, &format!("dino-v{manager_version}"), &updater_sha)
 }
 
 pub fn stage_path_for_current_manager() -> Result<PathBuf, String> {
     let layout = UpdateLayout::from_running_manager()?;
     validate_current_install(&layout)?;
     validate_updater_pe(&layout.root.join(UPDATER_FILE))?;
+    registered_updater_version(&layout)?;
     layout.ensure_update_dirs()?;
     if layout.staged_manager.exists() || layout.update_request.exists() {
         return Err("이전 업데이트 준비 파일이 있어 덮어쓰지 않았습니다. 진단을 확인하세요.".into());
@@ -917,8 +1580,141 @@ pub fn validate_online_update_installation() -> Result<(), String> {
     let layout = UpdateLayout::from_running_manager()?;
     validate_current_install(&layout)?;
     validate_updater_pe(&layout.root.join(UPDATER_FILE))?;
+    registered_updater_version(&layout)?;
     if latest_record(&layout.journal)?.is_some_and(|record| !is_terminal(&record.state)) {
         return Err("미완료 업데이트 복구 기록이 있습니다. 복구가 끝나기 전에는 새 업데이트를 시작할 수 없습니다.".into());
+    }
+    Ok(())
+}
+
+fn registered_updater_version(layout: &UpdateLayout) -> Result<(String, String), String> {
+    let updater = layout.root.join(UPDATER_FILE);
+    ensure_regular_file(&updater)?;
+    validate_updater_pe(&updater)?;
+    let actual_sha = sha256_file(&updater)?;
+    if path_entry_exists(&layout.updater_marker)? {
+        ensure_regular_file(&layout.updater_marker)?;
+        let value: Value = serde_json::from_slice(&fs::read(&layout.updater_marker).map_err(io_error("업데이터 설치 기록 읽기 실패"))?)
+            .map_err(|_| "업데이터 설치 기록 JSON이 손상됐습니다.".to_owned())?;
+        if value.get("schemaVersion").and_then(Value::as_u64) != Some(UPDATER_MIGRATION_SCHEMA)
+            || text_field(&value, "productId")? != PRODUCT_ID
+        {
+            return Err("업데이터 설치 기록의 schema 또는 제품 ID가 다릅니다.".into());
+        }
+        let version = text_field(&value, "updaterVersion")?;
+        let release_tag = text_field(&value, "releaseTag")?;
+        let marker_sha = text_field(&value, "updaterSha256")?.to_ascii_lowercase();
+        validate_sha256(&marker_sha)?;
+        if BetaVersion::parse_release_tag(&release_tag)? != BetaVersion::parse_installed(&version)? || marker_sha != actual_sha {
+            return Err("업데이터 설치 기록과 실제 파일이 일치하지 않습니다.".into());
+        }
+        return Ok((version, actual_sha));
+    }
+    if actual_sha == BETA9_UPDATER_SHA256 {
+        return Ok(("0.2.0-beta.9".into(), actual_sha));
+    }
+    Err("업데이터 버전을 확인할 수 있는 검증된 설치 기록이 없습니다.".into())
+}
+
+pub fn updater_migration_needed(candidate: &release_update::UpdaterCandidate) -> Result<bool, String> {
+    release_update::validate_updater_candidate(candidate)?;
+    let layout = UpdateLayout::from_running_manager()?;
+    validate_current_install(&layout)?;
+    let installed_sha = sha256_file(&layout.root.join(UPDATER_FILE))?;
+    let (installed_version, registered_sha) = registered_updater_version(&layout)?;
+    if registered_sha != installed_sha {
+        return Err("업데이터 설치 기록과 실제 파일 지문이 다릅니다.".into());
+    }
+    if installed_sha == candidate.sha256 {
+        if BetaVersion::parse_installed(&installed_version)? != candidate.version {
+            return Err("설치된 updater 지문은 릴리스와 같지만 버전 기록이 다릅니다.".into());
+        }
+        return Ok(false);
+    }
+    if candidate.version != BetaVersion::parse_installed(&compiled_manager_version())? {
+        return Err("현재 관리자와 버전이 같은 릴리스의 업데이터만 적용할 수 있습니다.".into());
+    }
+    if !candidate.version.is_newer_than(&BetaVersion::parse_installed(&installed_version)?) {
+        return Err("업데이터 버전이 현재 검증된 버전보다 높지 않습니다.".into());
+    }
+    Ok(true)
+}
+
+pub fn stage_path_for_updater_migration(candidate: &release_update::UpdaterCandidate) -> Result<PathBuf, String> {
+    if !updater_migration_needed(candidate)? {
+        return Err("현재 updater는 최신 릴리스 자산과 이미 일치합니다.".into());
+    }
+    let layout = UpdateLayout::from_running_manager()?;
+    reject_reparse_components(&layout.root)?;
+    if latest_record(&layout.journal)?.is_some_and(|record| !is_terminal(&record.state)) {
+        return Err("관리자 업데이트 복구가 끝나기 전에는 업데이터를 바꿀 수 없습니다.".into());
+    }
+    if let Some(record) = read_updater_migration_record(&layout)? {
+        if !updater_migration_terminal(&record.state) {
+            return Err("미완료 업데이터 이전 기록이 있어 복구 전 다운로드를 막았습니다.".into());
+        }
+        cleanup_terminal_updater_migration_artifacts(&layout, &record)?;
+    } else {
+        cleanup_unstarted_updater_migration_artifacts(&layout)?;
+    }
+    layout.ensure_update_dirs()?;
+    if path_entry_exists(&layout.staged_updater)?
+        || path_entry_exists(&layout.updater_migration_request)?
+        || path_entry_exists(&layout.updater_commit)?
+    {
+        return Err("이전 업데이터 이전 준비 파일이 있어 새 다운로드를 막았습니다.".into());
+    }
+    Ok(layout.staged_updater)
+}
+
+pub fn approve_and_launch_updater_migration(
+    candidate: &release_update::UpdaterCandidate,
+    downloaded_sha256: &str,
+    user_approved: bool,
+) -> Result<(), String> {
+    if !user_approved { return Err("사용자가 업데이터 설치를 승인하지 않았습니다.".into()); }
+    release_update::validate_updater_candidate(candidate)?;
+    if !updater_migration_needed(candidate)? { return Err("업데이터 이전이 필요하지 않습니다.".into()); }
+    let layout = UpdateLayout::from_running_manager()?;
+    validate_current_install(&layout)?;
+    let marker = InstallMarker::read(&layout.marker)?;
+    let (old_version, old_sha256) = registered_updater_version(&layout)?;
+    ensure_regular_file(&layout.staged_updater)?;
+    validate_updater_pe(&layout.staged_updater)?;
+    let staged_sha256 = sha256_file(&layout.staged_updater)?;
+    let digest_matches = staged_sha256 == candidate.sha256 && staged_sha256 == downloaded_sha256;
+    let evidence = release_update::InstallEvidence::new(true, Some(digest_matches), user_approved, true);
+    if !evidence.may_install() { return Err(format!("업데이터 교체 조건이 충족되지 않았습니다: {}", evidence.blockers().join(" "))); }
+    if path_entry_exists(&layout.updater_migration_request)? { return Err("기존 업데이터 이전 요청이 있어 새 요청을 만들지 않았습니다.".into()); }
+    let nonce = new_transaction_id();
+    let request = json!({
+        "schemaVersion": UPDATER_MIGRATION_SCHEMA,
+        "nonce": nonce,
+        "productId": PRODUCT_ID,
+        "managerVersion": marker.version,
+        "managerSha256": marker.manager_sha256,
+        "releaseTag": candidate.tag,
+        "oldVersion": old_version,
+        "oldSha256": old_sha256,
+        "newVersion": format_version(&candidate.version),
+        "assetName": candidate.asset_name,
+        "downloadUrl": candidate.download_url,
+        "apiSha256": candidate.sha256,
+        "stagedSha256": staged_sha256,
+        "apiDigestMatchesFile": true,
+        "userApproved": true,
+        "rollbackReady": true
+    });
+    let request_bytes = serde_json::to_vec_pretty(&request).map_err(|error| error.to_string())?;
+    write_new_synced(&layout.updater_migration_request, &request_bytes)?;
+    let mut command = Command::new(&layout.staged_updater);
+    command.arg("--apply-approved-updater-migration").arg(&nonce).current_dir(&layout.root)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
+    if let Err(error) = command.spawn() {
+        remove_matching_updater_request(&layout, &nonce);
+        return Err(format!("검증된 staging updater를 시작하지 못했습니다: {error}"));
     }
     Ok(())
 }
@@ -929,6 +1725,22 @@ pub fn validate_online_update_installation() -> Result<(), String> {
 /// can acquire the install gate and then relaunch it.
 pub fn handoff_pending_recovery() -> Result<bool, String> {
     let layout = UpdateLayout::from_running_manager()?;
+    if let Some(record) = read_updater_migration_record(&layout)? {
+        if !updater_migration_terminal(&record.state) {
+            ensure_regular_file(&layout.staged_updater)?;
+            validate_updater_pe(&layout.staged_updater)?;
+            if sha256_file(&layout.staged_updater)? != record.new_sha256 {
+                return Err("업데이터 이전 복구에 필요한 검증된 staging 도구가 없어 실행을 차단했습니다.".into());
+            }
+            let mut command = Command::new(&layout.staged_updater);
+            command.arg("--recover-and-restart-manager").current_dir(&layout.root)
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            #[cfg(windows)]
+            { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
+            command.spawn().map_err(io_error("중단된 updater 이전 복구 도구 시작 실패"))?;
+            return Ok(true);
+        }
+    }
     if !layout.journal.exists() {
         return Ok(false);
     }
@@ -1001,6 +1813,7 @@ pub fn approve_and_launch_update(
     let updater = layout.root.join(UPDATER_FILE);
     ensure_regular_file(&updater)?;
     validate_updater_pe(&updater)?;
+    registered_updater_version(&layout)?;
     ensure_regular_file(&layout.staged_manager)?;
     validate_manager_pe(&layout.staged_manager)?;
     let marker = InstallMarker::read(&layout.marker)?;
@@ -1100,6 +1913,11 @@ fn validate_current_install(layout: &UpdateLayout) -> Result<(), String> {
 #[cfg(feature = "updater-test-harness")]
 pub fn run_local_self_tests() -> Result<Value, String> {
     test_harness::run_all()
+}
+
+#[cfg(feature = "updater-test-harness")]
+pub fn run_shipping_updater_self_tests() -> Result<Value, String> {
+    test_harness::run_shipping_updater_self_tests()
 }
 
 /// Manager startup takes this per-installation session lock for its lifetime.
@@ -2436,7 +3254,7 @@ mod test_harness {
         let new_sha = sha256_file(&layout.staged_manager)?;
         let marker = InstallMarker {
             product_id: compiled_product_id().into(),
-            version: "0.1.0-beta.7".into(),
+            version: TEST_OLD_VERSION.into(),
             manager_sha256: old_sha.clone(),
         };
         write_new_synced(
@@ -2488,6 +3306,262 @@ mod test_harness {
         })
     }
 
+    fn setup_shipping_updater_case(
+        root: &Path,
+        case: &str,
+        fixture_exe: &Path,
+        shipping_updater: &Path,
+    ) -> Result<(UpdateLayout, String, String, String), String> {
+        let case_root = root.join(case);
+        fs::create_dir_all(&case_root).map_err(io_error("실제 updater 격리 케이스 폴더 생성 실패"))?;
+        write_new_synced(
+            &case_root.join(".dino-updater-self-test-root"),
+            b"DinoPatch isolated updater test root v1\n",
+        )?;
+        validate_test_root(&case_root)?;
+        let install = case_root.join("install");
+        fs::create_dir(&install).map_err(io_error("실제 updater 격리 설치 폴더 생성 실패"))?;
+        let layout = UpdateLayout::from_root(&install)?;
+        layout.ensure_update_dirs()?;
+        copy_new_verified(fixture_exe, &layout.manager, &sha256_file(fixture_exe)?)?;
+        copy_new_verified(fixture_exe, &layout.root.join(UPDATER_FILE), &sha256_file(fixture_exe)?)?;
+        let manager_sha = sha256_file(&layout.manager)?;
+        let old_updater_sha = sha256_file(&layout.root.join(UPDATER_FILE))?;
+        let new_updater_sha = sha256_file(shipping_updater)?;
+        validate_updater_pe(shipping_updater)?;
+
+        let manager_marker = InstallMarker {
+            product_id: PRODUCT_ID.into(),
+            version: compiled_manager_version(),
+            manager_sha256: manager_sha.clone(),
+        };
+        write_new_synced(
+            &layout.marker,
+            &serde_json::to_vec_pretty(&manager_marker.json()).map_err(|error| error.to_string())?,
+        )?;
+        let old_updater_marker = json!({
+            "schemaVersion": UPDATER_MIGRATION_SCHEMA,
+            "productId": PRODUCT_ID,
+            "updaterVersion": TEST_OLD_VERSION,
+            "releaseTag": format!("dino-v{TEST_OLD_VERSION}"),
+            "updaterSha256": old_updater_sha,
+        });
+        write_new_synced(
+            &layout.updater_marker,
+            &serde_json::to_vec_pretty(&old_updater_marker).map_err(|error| error.to_string())?,
+        )?;
+        copy_new_verified(shipping_updater, &layout.staged_updater, &new_updater_sha)?;
+
+        let nonce = new_transaction_id();
+        let release_tag = format!("dino-v{}", compiled_manager_version());
+        let request = json!({
+            "schemaVersion": UPDATER_MIGRATION_SCHEMA,
+            "nonce": nonce,
+            "productId": PRODUCT_ID,
+            "managerVersion": compiled_manager_version(),
+            "managerSha256": manager_sha,
+            "releaseTag": release_tag,
+            "oldVersion": TEST_OLD_VERSION,
+            "oldSha256": old_updater_sha,
+            "newVersion": compiled_manager_version(),
+            "assetName": release_update::WINDOWS_X64_UPDATER_ASSET,
+            "downloadUrl": format!("{}/releases/download/{release_tag}/{}", release_update::RELEASES_BASE, release_update::WINDOWS_X64_UPDATER_ASSET),
+            "apiSha256": new_updater_sha,
+            "stagedSha256": new_updater_sha,
+            "apiDigestMatchesFile": true,
+            "userApproved": true,
+            "rollbackReady": true
+        });
+        write_new_synced(
+            &layout.updater_migration_request,
+            &serde_json::to_vec_pretty(&request).map_err(|error| error.to_string())?,
+        )?;
+        Ok((layout, nonce, old_updater_sha, new_updater_sha))
+    }
+
+    fn run_shipping_updater(
+        staged_updater: &Path,
+        arguments: &[&str],
+        injected_failure: Option<&str>,
+    ) -> Result<std::process::Output, String> {
+        let mut command = Command::new(staged_updater);
+        command.args(arguments).current_dir(
+            staged_updater.parent().and_then(Path::parent).and_then(Path::parent)
+                .ok_or("staging updater 격리 설치 경로를 찾지 못했습니다.")?,
+        ).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        command.env_remove("DINO_UPDATER_TEST_INTERRUPT_AFTER_UPDATER_SWAP")
+            .env_remove("DINO_UPDATER_TEST_FAIL_AFTER_UPDATER_SWAP");
+        if let Some(name) = injected_failure {
+            command.env(name, "1");
+        }
+        command.output().map_err(io_error("실제 제품 updater 격리 프로세스 실행 실패"))
+    }
+
+    fn verify_shipping_updater_identity(layout: &UpdateLayout, expected_sha: &str) -> Result<(), String> {
+        let updater = layout.root.join(UPDATER_FILE);
+        let output = Command::new(&updater).arg("--identity").current_dir(&layout.root)
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .output().map_err(io_error("설치된 실제 updater identity 실행 실패"))?;
+        require(output.status.success(), "설치된 실제 updater --identity 종료")?;
+        let identity: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| "설치된 실제 updater identity JSON 파싱 실패".to_owned())?;
+        require(identity.get("productId").and_then(Value::as_str) == Some(PRODUCT_ID), "실제 updater 제품 ID")?;
+        require(identity.get("updaterVersion").and_then(Value::as_str) == Some(compiled_manager_version().as_str()), "실제 updater 버전")?;
+        require(identity.get("updaterSha256").and_then(Value::as_str) == Some(expected_sha), "실제 updater 지문")
+    }
+
+    fn run_shipping_updater_migration_tests(
+        root: &Path,
+        fixture_exe: &Path,
+        shipping_updater: &Path,
+        report: &mut BTreeMap<String, bool>,
+    ) -> Result<(), String> {
+        let first_root = root.join("shipping_updater_first_install");
+        fs::create_dir_all(&first_root).map_err(io_error("초기 updater 격리 폴더 생성 실패"))?;
+        write_new_synced(
+            &first_root.join(".dino-updater-self-test-root"),
+            b"DinoPatch isolated updater test root v1\n",
+        )?;
+        validate_test_root(&first_root)?;
+        let first_install = first_root.join("install");
+        fs::create_dir(&first_install).map_err(io_error("초기 updater 설치 폴더 생성 실패"))?;
+        let first_layout = UpdateLayout::from_root(&first_install)?;
+        first_layout.ensure_update_dirs()?;
+        copy_new_verified(fixture_exe, &first_layout.manager, &sha256_file(fixture_exe)?)?;
+        copy_new_verified(shipping_updater, &first_layout.root.join(UPDATER_FILE), &sha256_file(shipping_updater)?)?;
+        let first_manager_marker = InstallMarker {
+            product_id: PRODUCT_ID.into(),
+            version: compiled_manager_version(),
+            manager_sha256: sha256_file(&first_layout.manager)?,
+        };
+        write_new_synced(
+            &first_layout.marker,
+            &serde_json::to_vec_pretty(&first_manager_marker.json()).map_err(|error| error.to_string())?,
+        )?;
+        initialize_updater_install_marker(&first_layout, &first_manager_marker.version)?;
+        require(
+            registered_updater_version(&first_layout)?.0 == compiled_manager_version(),
+            "첫 설치 updater identity를 검증해 sidecar 표식 생성",
+        )?;
+        report.insert("first_install_registers_matching_updater_identity".into(), true);
+
+        let (layout, nonce, old_sha, new_sha) =
+            setup_shipping_updater_case(root, "shipping_updater_commit", fixture_exe, shipping_updater)?;
+        let settings = layout.root.join("user-settings.json");
+        let patch_backup = layout.root.join("patch-backup.asar");
+        write_new_synced(&settings, br#"{"autoApply":false,"selection":"01+02"}"#)?;
+        write_new_synced(&patch_backup, b"verified-patch-backup-fixture")?;
+        let settings_sha = sha256_file(&settings)?;
+        let patch_backup_sha = sha256_file(&patch_backup)?;
+        let approved_request = fs::read(&layout.updater_migration_request)
+            .map_err(io_error("테스트 updater 승인 요청 읽기 실패"))?;
+        let output = run_shipping_updater(&layout.staged_updater, &["--apply-approved-updater-migration", &nonce], None)?;
+        require(output.status.success(), "제품 updater 프로세스의 정상 sidecar 교체")?;
+        let record = read_updater_migration_record(&layout)?.ok_or("제품 updater 저널이 생성되지 않았습니다.")?;
+        require(record.state == "COMMITTED", "제품 updater 교체 저널 COMMITTED")?;
+        require(sha256_file(&layout.root.join(UPDATER_FILE))? == new_sha, "제품 updater 설치 지문")?;
+        require(registered_updater_version(&layout)?.0 == compiled_manager_version(), "신규 updater 설치 기록")?;
+        let old_backup = layout.backups_dir.join(&record.backup_name);
+        require(sha256_file(&old_backup)? == old_sha, "기존 updater 백업 지문")?;
+        require(sha256_file(&settings)? == settings_sha && sha256_file(&patch_backup)? == patch_backup_sha, "설정과 패치 백업 보존")?;
+        verify_shipping_updater_identity(&layout, &new_sha)?;
+        write_new_synced(&layout.updater_migration_request, &approved_request)?;
+        copy_new_verified(&layout.root.join(UPDATER_FILE), &layout.updater_commit, &new_sha)?;
+        cleanup_terminal_updater_migration_artifacts(&layout, &record)?;
+        require(
+            !path_entry_exists(&layout.updater_migration_request)?
+                && !path_entry_exists(&layout.staged_updater)?
+                && !path_entry_exists(&layout.updater_commit)?,
+            "terminal 저널에 결합된 updater 준비 파일 정리",
+        )?;
+        require(
+            sha256_file(&layout.root.join(UPDATER_FILE))? == new_sha
+                && sha256_file(&old_backup)? == old_sha
+                && sha256_file(&settings)? == settings_sha
+                && sha256_file(&patch_backup)? == patch_backup_sha,
+            "updater 준비 파일 정리 후 설치 바이너리·백업·설정 보존",
+        )?;
+        report.insert("terminal_updater_migration_artifacts_cleanup_is_journal_bound".into(), true);
+        report.insert("shipping_updater_binary_commits_and_reports_identity".into(), true);
+
+        let (layout, _nonce, old_sha, _new_sha) =
+            setup_shipping_updater_case(root, "shipping_updater_unstarted_cleanup", fixture_exe, shipping_updater)?;
+        cleanup_unstarted_updater_migration_artifacts(&layout)?;
+        require(
+            !path_entry_exists(&layout.updater_migration_request)?
+                && !path_entry_exists(&layout.staged_updater)?
+                && sha256_file(&layout.root.join(UPDATER_FILE))? == old_sha,
+            "미시작 승인 요청만 검증 후 정리하고 기존 updater 보존",
+        )?;
+        report.insert("unstarted_updater_migration_artifacts_cleanup_is_validated".into(), true);
+
+        let (layout, nonce, old_sha, new_sha) =
+            setup_shipping_updater_case(root, "shipping_updater_rollback", fixture_exe, shipping_updater)?;
+        let output = run_shipping_updater(
+            &layout.staged_updater,
+            &["--apply-approved-updater-migration", &nonce],
+            Some("DINO_UPDATER_TEST_FAIL_AFTER_UPDATER_SWAP"),
+        )?;
+        require(output.status.success(), "제품 updater 주입 실패 후 안전 원복 처리")?;
+        let record = read_updater_migration_record(&layout)?.ok_or("rollback 저널이 없습니다.")?;
+        require(record.state == "ROLLED_BACK", "제품 updater rollback 저널")?;
+        require(sha256_file(&layout.root.join(UPDATER_FILE))? == old_sha, "제품 updater 실패 후 기존 바이너리 복구")?;
+        require(registered_updater_version(&layout)?.0 == TEST_OLD_VERSION, "제품 updater 실패 후 기존 기록 복구")?;
+        require(sha256_file(&layout.backups_dir.join(record.backup_name))? == old_sha, "실패 후 기존 updater 백업 보존")?;
+        require(new_sha != old_sha, "새 updater와 구 updater 지문 구분")?;
+        report.insert("shipping_updater_binary_rolls_back_after_swap_failure".into(), true);
+
+        let (layout, nonce, old_sha, _new_sha) =
+            setup_shipping_updater_case(root, "shipping_updater_interrupted", fixture_exe, shipping_updater)?;
+        let interrupted = run_shipping_updater(
+            &layout.staged_updater,
+            &["--apply-approved-updater-migration", &nonce],
+            Some("DINO_UPDATER_TEST_INTERRUPT_AFTER_UPDATER_SWAP"),
+        )?;
+        require(!interrupted.status.success(), "강제 중단 시험 지점에서 updater 프로세스 종료")?;
+        let pending = read_updater_migration_record(&layout)?.ok_or("중단 updater 저널이 없습니다.")?;
+        require(pending.state == "BACKED_UP", "중단 후 백업 완료 저널")?;
+        let recovered = run_shipping_updater(&layout.staged_updater, &["--recover-and-restart-manager"], None)?;
+        require(recovered.status.success(), "실제 제품 updater 중단 복구 명령")?;
+        let recovered_record = read_updater_migration_record(&layout)?.ok_or("복구 완료 updater 저널이 없습니다.")?;
+        require(recovered_record.state == "ROLLED_BACK", "중단 복구 완료 상태")?;
+        require(sha256_file(&layout.root.join(UPDATER_FILE))? == old_sha, "중단 복구 후 기존 updater 무결성")?;
+        require(!path_entry_exists(&layout.updater_migration_request)?, "중단 복구 후 승인 요청 정리")?;
+        require(sha256_file(&layout.backups_dir.join(recovered_record.backup_name))? == old_sha, "중단 복구 후 백업 보존")?;
+        report.insert("shipping_updater_binary_recovers_interrupted_swap".into(), true);
+        Ok(())
+    }
+
+    pub(super) fn run_shipping_updater_self_tests() -> Result<Value, String> {
+        let root = prepare_root()?;
+        let self_exe = std::env::current_exe().map_err(io_error("shipping updater harness 경로 확인 실패"))?;
+        let shipping_updater = self_exe.parent().ok_or("shipping updater harness 폴더가 없습니다.")?.join(UPDATER_FILE);
+        ensure_regular_file(&shipping_updater)?;
+        validate_updater_pe(&shipping_updater)?;
+        let mut report = BTreeMap::<String, bool>::new();
+        run_shipping_updater_migration_tests(&root, &self_exe, &shipping_updater, &mut report)?;
+        let test_count = report.len();
+        let output = json!({
+            "status": "SHIPPING_UPDATER_TESTS_PASSED",
+            "managerVersion": compiled_manager_version(),
+            "updaterSha256": sha256_file(&shipping_updater)?,
+            "tests": report,
+            "testCount": test_count,
+            "root": "isolated TEMP test root",
+            "productionOnlineInstall": "BLOCKED"
+        });
+        write_new_synced(
+            &root.join("summary.json"),
+            &serde_json::to_vec_pretty(&output).map_err(|error| error.to_string())?,
+        )?;
+        Ok(output)
+    }
+
     pub(super) fn run_all() -> Result<Value, String> {
         let root = prepare_root()?;
         let self_exe = std::env::current_exe().map_err(io_error("테스트 하네스 경로 확인 실패"))?;
@@ -2495,8 +3569,14 @@ mod test_harness {
             .parent()
             .ok_or("테스트 하네스 폴더가 없습니다.")?
             .join(MANAGER_FILE);
+        let shipping_updater = self_exe
+            .parent()
+            .ok_or("테스트 하네스 폴더가 없습니다.")?
+            .join(UPDATER_FILE);
         ensure_regular_file(&manager_exe)?;
+        ensure_regular_file(&shipping_updater)?;
         validate_manager_pe(&manager_exe)?;
+        validate_updater_pe(&shipping_updater)?;
         validate_manager_pe(&self_exe)?;
         let mut report = BTreeMap::<String, bool>::new();
 
@@ -2851,6 +3931,8 @@ mod test_harness {
             )?;
             report.insert("test_root_escape_blocked".into(), true);
         }
+
+        run_shipping_updater_migration_tests(&root, &self_exe, &shipping_updater, &mut report)?;
 
         {
             let (layout, _auth, old_sha, _) =

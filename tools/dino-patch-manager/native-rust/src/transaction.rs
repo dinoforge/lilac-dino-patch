@@ -2107,6 +2107,142 @@ mod versionless_tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "isolated registered-revision transition and official-source restore verification"]
+    fn isolated_01_02_r3_transitions_to_r4_and_restores_official_source() -> Result<()> {
+        use std::ffi::OsString;
+
+        struct RestoreEnv(Option<OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                if let Some(value) = self.0.take() {
+                    env::set_var("APPDATA", value);
+                } else {
+                    env::remove_var("APPDATA");
+                }
+            }
+        }
+
+        let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
+        let evidence_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../validation-evidence")
+            .canonicalize()?;
+        let run_root = env::var_os("DINO_COMBO_INSTALL_E2E_ROOT")
+            .map(PathBuf::from)
+            .ok_or_else(|| fail("isolated E2E evidence directory was not provided"))?;
+        let run_parent = run_root
+            .parent()
+            .ok_or_else(|| fail("isolated E2E root must be directly under validation-evidence"))?
+            .canonicalize()?;
+        if run_parent != evidence_root || run_root.file_name().is_none() || entry_exists(&run_root)? {
+            return Err(fail("isolated E2E root must be a new direct child of validation-evidence"));
+        }
+        fs::create_dir(&run_root)?;
+        let run_root = run_root.canonicalize()?;
+        if !run_root.starts_with(&evidence_root) {
+            return Err(fail("isolated E2E root escaped the repository evidence directory"));
+        }
+
+        let original = evidence_root.join(
+            "beta8-integration-final-20261118/combined-preview-r2/original.asar",
+        );
+        let old_r3 = evidence_root.join("beta9-metadata-cache-r3-20261126/01+02/combined.asar");
+        asar::file_only(&original)?;
+        asar::file_only(&old_r3)?;
+        let official_sha = sha(&original)?;
+        let set = PatchSet::parse_id("01+02").map_err(fail)?;
+        let source_revision = patch_set::registered_revisions(set)
+            .into_iter()
+            .find(|item| item.id == "r3")
+            .ok_or_else(|| fail("registered 01+02 r3 fingerprint is missing"))?;
+        if official_sha != patch_set::OFFICIAL_V065_SHA256
+            || sha(&old_r3)? != source_revision.fingerprint.result_sha256
+        {
+            return Err(fail("official source or legacy r3 artifact SHA-256 mismatch"));
+        }
+
+        let install = run_root.join("legacy-r3-install");
+        let appdata_root = run_root.join("isolated-appdata");
+        fs::create_dir(&appdata_root)?;
+        let restore_env = RestoreEnv(env::var_os("APPDATA"));
+        env::set_var("APPDATA", &appdata_root);
+        let resources = install.join("resources");
+        fs::create_dir_all(&resources)?;
+        fs::write(install.join("LilacAnime.exe"), b"isolated r3 revision transition fixture only")?;
+        let archive_file = resources.join("app.asar");
+        fs::copy(&old_r3, &archive_file)?;
+        let root = installed_root(&install)?;
+        let data = ensure_state_dir(&root)?;
+        let backup_file = backup_filename(patch_set::VERIFIED_APP_VERSION);
+        let backup_path = data.join(&backup_file);
+        copy_new(&original, &backup_path)?;
+        let seeded = composition_state(
+            &root,
+            set,
+            source_revision,
+            &official_sha,
+            &source_revision.fingerprint.result_sha256,
+            Some(&backup_file),
+        );
+        write_state(&root, &seeded)?;
+
+        let before = inspect(&root);
+        assert_eq!(before.status, "REVISION_UPDATE_AVAILABLE", "{}", before.reason);
+        assert_eq!(before.composition_id.as_deref(), Some("01+02"));
+        assert_eq!(before.revision_id.as_deref(), Some("r3"));
+        assert_eq!(sha(&backup_path)?, official_sha);
+
+        let transitioned = apply_selection(&root, set, true)?;
+        assert_eq!(transitioned.status, "APPLIED", "{}", transitioned.reason);
+        assert_eq!(transitioned.composition_id.as_deref(), Some("01+02"));
+        assert_eq!(transitioned.revision_id.as_deref(), Some("r4"));
+        assert_eq!(sha(&archive_file)?, patch_set::PATCH_01_02_V065_R4_SHA256);
+        assert_eq!(sha(&backup_path)?, official_sha);
+
+        let active = read_state(&root)?.ok_or_else(|| fail("active r4 state is missing"))?;
+        assert_eq!(active["compositionId"], "01+02");
+        assert_eq!(active["revisionId"], "r4");
+        assert_eq!(active["backupFile"], backup_file);
+        let mut legacy_record_preserved = false;
+        for entry in fs::read_dir(&data)? {
+            let entry = entry?;
+            let filename = entry.file_name().to_string_lossy().into_owned();
+            if filename.starts_with("state-history-") && filename.ends_with(".json") {
+                let history = read_state_file(&root, &entry.path())?;
+                if history["compositionId"] == "01+02"
+                    && history["revisionId"] == "r3"
+                    && history["patchedSha256"] == source_revision.fingerprint.result_sha256
+                {
+                    legacy_record_preserved = true;
+                }
+            }
+        }
+        assert!(legacy_record_preserved, "legacy r3 state history was not preserved");
+
+        let restored = uninstall(&root)?;
+        assert_eq!(restored.status, "UNPATCHED", "{}", restored.reason);
+        assert_eq!(sha(&archive_file)?, official_sha);
+        assert_eq!(sha(&backup_path)?, official_sha);
+        fs::write(
+            run_root.join("legacy-01-02-r3-to-r4-results.json"),
+            serde_json::to_vec_pretty(&json!({
+                "originalSha256": official_sha,
+                "legacyComposition": "01+02",
+                "legacyRevision": "r3",
+                "legacySha256": source_revision.fingerprint.result_sha256,
+                "targetComposition": "01+02",
+                "targetRevision": "r4",
+                "targetSha256": patch_set::PATCH_01_02_V065_R4_SHA256,
+                "legacyRecordPreserved": legacy_record_preserved,
+                "restoredSha256": sha(&archive_file)?,
+                "backupSha256": sha(&backup_path)?,
+            }))?,
+        )?;
+        drop(restore_env);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
     #[ignore = "isolated real-ASAR install, transition, recovery, and restore verification"]
     fn isolated_official_archive_installs_only_01_02_compositions_and_recovers_transitions() -> Result<()> {
         use std::ffi::OsString;
