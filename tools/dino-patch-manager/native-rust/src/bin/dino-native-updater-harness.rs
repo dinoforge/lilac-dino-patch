@@ -20,6 +20,16 @@ fn main() {
         }
         return;
     }
+    if args.as_slice() == ["--self-test-shipping-updater"] {
+        match updater_engine::run_shipping_updater_self_tests() {
+            Ok(summary) => println!("{summary}"),
+            Err(error) => {
+                eprintln!("SHIPPING UPDATER TESTS FAILED: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if let Some(result) = updater_engine::dispatch_test_harness(&args) {
         if let Err(error) = result {
             eprintln!("TEST PROBE FAILED: {error}");
@@ -27,6 +37,6 @@ fn main() {
         }
         return;
     }
-    eprintln!("Usage: dino-native-updater-harness --self-test");
+    eprintln!("Usage: dino-native-updater-harness --self-test | --self-test-shipping-updater");
     std::process::exit(2);
 }

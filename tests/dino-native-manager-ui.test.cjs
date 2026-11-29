@@ -156,16 +156,31 @@ test('manager update check, download progress, digest verification and approval 
   const diagnostics = gui.slice(gui.indexOf('    fn diagnostics_section('),
     gui.indexOf('    fn update_section('));
   assert.match(gui, /fn start_update_check\(&mut self\)/);
-  assert.match(gui, /release_update::check_latest_release\(&installed_version\)/);
+  assert.match(gui, /release_update::check_update_candidates\(&installed_version\)/,
+    'the manager checks manager and updater assets from the same release');
   assert.match(gui, /UpdateMessage::DownloadProgress/);
   assert.match(integrated, /self\.update_section\(ui, ctx\)/,
     'update availability is reachable without opening diagnostics');
   assert.doesNotMatch(diagnostics, /self\.update_section/);
   assert.match(gui, /fn update_confirmation\(&mut self, ctx: &egui::Context\)/);
-  assert.match(gui, /approve_and_launch_update\(&candidate, &digest, true\)/,
-    'installation is sent only from the explicit confirmation action');
-  assert.match(releaseUpdate, /verified_download\(candidate, &mut response/);
-  assert.match(releaseUpdate, /actual != candidate\.sha256/);
+  assert.match(gui, /approve_and_launch_update\(candidate, &digest, true\)/,
+    'manager installation is sent only from the explicit confirmation action');
+  assert.match(gui, /approve_and_launch_updater_migration\(candidate, &digest, true\)/,
+    'updater migration is sent only from the same explicit confirmation action');
+  assert.match(gui, /release_update::download_asset_to_cancellable/,
+    'the update worker must pass a cancellation signal to the verified downloader');
+  assert.match(gui, /UpdateState::DownloadFailed\(candidate, error\)/,
+    'a failed transfer must retain its verified release candidate');
+  assert.match(gui, /"다운로드 다시 시도"/,
+    'the same release asset must be directly retryable after a download failure');
+  assert.match(gui, /cancel\.store\(true, AtomicOrdering::Release\)/,
+    'the download details UI must expose an explicit cancel action');
+  assert.match(releaseUpdate, /WINHTTP_OPTION_RECEIVE_TIMEOUT/,
+    'WinHTTP reads must periodically wake so a pending cancel can be observed');
+  assert.match(releaseUpdate, /다운로드가 취소되었습니다/,
+    'cancelled downloads must be distinguishable from network failures');
+  assert.match(releaseUpdate, /verified_download\(expected_sha256, max_bytes, &mut response, content_length, destination, cancel/);
+  assert.match(releaseUpdate, /actual != expected_sha256/);
 });
 
 test('production updater binds approval to the fixed asset and preserves recovery handoff', () => {

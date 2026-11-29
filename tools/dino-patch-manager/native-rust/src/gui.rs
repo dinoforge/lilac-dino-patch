@@ -7,6 +7,8 @@ use eframe::egui::{
 };
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 const PAGE: u32 = 0xF3F5FA;
@@ -715,17 +717,38 @@ enum UpdateState {
         candidate: release_update::ReleaseCandidate,
         received: u64,
         total: Option<u64>,
+        cancel: Arc<AtomicBool>,
     },
+    DownloadCancelled(release_update::ReleaseCandidate),
+    DownloadFailed(release_update::ReleaseCandidate, String),
     ReadyToInstall {
         candidate: release_update::ReleaseCandidate,
         digest: String,
     },
     Installing,
+    UpdaterAvailable(release_update::UpdaterCandidate),
+    UpdaterDownloading {
+        candidate: release_update::UpdaterCandidate,
+        received: u64,
+        total: Option<u64>,
+        cancel: Arc<AtomicBool>,
+    },
+    UpdaterDownloadCancelled(release_update::UpdaterCandidate),
+    UpdaterDownloadFailed(release_update::UpdaterCandidate, String),
+    ReadyToInstallUpdater {
+        candidate: release_update::UpdaterCandidate,
+        digest: String,
+    },
+    InstallingUpdater,
     Failed(String),
 }
 
+fn update_summary_action_enabled(state: &UpdateState, busy: bool) -> bool {
+    !busy && !matches!(state, UpdateState::Checking | UpdateState::Installing | UpdateState::InstallingUpdater)
+}
+
 enum UpdateMessage {
-    CheckFinished(std::result::Result<Option<release_update::ReleaseCandidate>, String>),
+    CheckFinished(std::result::Result<release_update::UpdateCandidates, String>),
     DownloadProgress {
         tag: String,
         received: u64,
@@ -733,6 +756,11 @@ enum UpdateMessage {
     },
     DownloadFinished {
         candidate: release_update::ReleaseCandidate,
+        result: std::result::Result<String, String>,
+    },
+    UpdaterDownloadProgress { tag: String, received: u64, total: Option<u64> },
+    UpdaterDownloadFinished {
+        candidate: release_update::UpdaterCandidate,
         result: std::result::Result<String, String>,
     },
 }
@@ -1334,7 +1362,7 @@ impl DinoUi {
             .name("dino-release-check".into())
             .spawn(move || {
                 let outcome = std::panic::catch_unwind(|| {
-                    release_update::check_latest_release(&installed_version)
+                    release_update::check_update_candidates(&installed_version)
                 })
                 .unwrap_or_else(|_| Err("GitHub 업데이트 확인 중 내부 오류가 발생했습니다.".into()));
                 let _ = sender.send(UpdateMessage::CheckFinished(outcome));
@@ -1370,23 +1398,34 @@ impl DinoUi {
         }
         for event in events {
             match event {
-                UpdateMessage::CheckFinished(Ok(Some(candidate))) => {
-                    self.update_state = UpdateState::Available(candidate);
-                }
-                UpdateMessage::CheckFinished(Ok(None)) => {
-                    self.update_state = UpdateState::UpToDate;
+                UpdateMessage::CheckFinished(Ok(candidates)) => {
+                    if let Some(candidate) = candidates.manager {
+                        self.update_state = UpdateState::Available(candidate);
+                    } else if let Some(candidate) = candidates.updater {
+                        match updater_engine::updater_migration_needed(&candidate) {
+                            Ok(true) => self.update_state = UpdateState::UpdaterAvailable(candidate),
+                            Ok(false) => self.update_state = UpdateState::UpToDate,
+                            Err(error) => {
+                                self.record(format!("업데이터 업데이트를 보류했습니다: {error}"));
+                                self.update_state = UpdateState::Failed(error);
+                            }
+                        }
+                    } else {
+                        self.update_state = UpdateState::UpToDate;
+                    }
                 }
                 UpdateMessage::CheckFinished(Err(error)) => {
                     self.record(format!("업데이트 확인 실패: {error}"));
                     self.update_state = UpdateState::Failed(error);
                 }
                 UpdateMessage::DownloadProgress { tag, received, total } => {
-                    if let UpdateState::Downloading { candidate, .. } = &self.update_state {
+                    if let UpdateState::Downloading { candidate, cancel, .. } = &self.update_state {
                         if candidate.tag == tag {
                             self.update_state = UpdateState::Downloading {
                                 candidate: candidate.clone(),
                                 received,
                                 total,
+                                cancel: Arc::clone(cancel),
                             };
                         }
                     }
@@ -1396,9 +1435,41 @@ impl DinoUi {
                         self.record(format!("{} 다운로드와 GitHub API SHA-256 확인 완료", candidate.tag));
                         self.update_state = UpdateState::ReadyToInstall { candidate, digest };
                     }
+                    Err(error) if error == "다운로드가 취소되었습니다." => {
+                        self.record(format!("{} 업데이트 다운로드를 취소했습니다", candidate.tag));
+                        self.update_state = UpdateState::DownloadCancelled(candidate);
+                    }
                     Err(error) => {
                         self.record(format!("{} 다운로드 실패: {error}", candidate.tag));
-                        self.update_state = UpdateState::Failed(error);
+                        self.update_state = UpdateState::DownloadFailed(candidate, error);
+                        self.show_advanced = true;
+                        self.show_log = true;
+                    }
+                },
+                UpdateMessage::UpdaterDownloadProgress { tag, received, total } => {
+                    if let UpdateState::UpdaterDownloading { candidate, cancel, .. } = &self.update_state {
+                        if candidate.tag == tag {
+                            self.update_state = UpdateState::UpdaterDownloading {
+                                candidate: candidate.clone(),
+                                received,
+                                total,
+                                cancel: Arc::clone(cancel),
+                            };
+                        }
+                    }
+                }
+                UpdateMessage::UpdaterDownloadFinished { candidate, result } => match result {
+                    Ok(digest) => {
+                        self.record(format!("{} updater 다운로드와 GitHub API SHA-256 확인 완료", candidate.tag));
+                        self.update_state = UpdateState::ReadyToInstallUpdater { candidate, digest };
+                    }
+                    Err(error) if error == "다운로드가 취소되었습니다." => {
+                        self.record(format!("{} updater 다운로드를 취소했습니다", candidate.tag));
+                        self.update_state = UpdateState::UpdaterDownloadCancelled(candidate);
+                    }
+                    Err(error) => {
+                        self.record(format!("{} updater 다운로드 실패: {error}", candidate.tag));
+                        self.update_state = UpdateState::UpdaterDownloadFailed(candidate, error);
                         self.show_advanced = true;
                         self.show_log = true;
                     }
@@ -1407,7 +1478,7 @@ impl DinoUi {
         }
         if disconnected {
             self.update_receiver = None;
-            if matches!(&self.update_state, UpdateState::Checking | UpdateState::Downloading { .. }) {
+            if matches!(&self.update_state, UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::UpdaterDownloading { .. }) {
                 let error = "업데이트 작업이 응답 없이 종료됐습니다.".to_owned();
                 self.record(error.clone());
                 self.update_state = UpdateState::Failed(error);
@@ -1423,17 +1494,24 @@ impl DinoUi {
             candidate: candidate.clone(),
             received: 0,
             total: None,
+            cancel: Arc::new(AtomicBool::new(false)),
         };
         self.record(format!("{} 관리자 EXE 다운로드 시작", candidate.tag));
         let (sender, receiver) = mpsc::channel();
         self.update_receiver = Some(receiver);
         let worker_sender = sender.clone();
+        let cancel = match &self.update_state {
+            UpdateState::Downloading { cancel, .. } => Arc::clone(cancel),
+            _ => return,
+        };
+        let worker_cancel = Arc::clone(&cancel);
+        let retry_candidate = candidate.clone();
         let spawned = std::thread::Builder::new()
             .name("dino-manager-update-download".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let staged = updater_engine::stage_path_for_current_manager()?;
-                    release_update::download_asset_to(&candidate, &staged, |received, total| {
+                    release_update::download_asset_to_cancellable(&candidate, &staged, &worker_cancel, |received, total| {
                         let _ = worker_sender.send(UpdateMessage::DownloadProgress {
                             tag: candidate.tag.clone(),
                             received,
@@ -1446,7 +1524,57 @@ impl DinoUi {
             });
         if let Err(error) = spawned {
             self.update_receiver = None;
-            self.update_state = UpdateState::Failed(format!("다운로드 작업을 시작하지 못했습니다: {error}"));
+            self.update_state = UpdateState::DownloadFailed(
+                retry_candidate,
+                format!("다운로드 작업을 시작하지 못했습니다: {error}"),
+            );
+        }
+    }
+
+    fn start_updater_download(&mut self, candidate: release_update::UpdaterCandidate) {
+        if self.busy || matches!(&self.update_state, UpdateState::UpdaterDownloading { .. } | UpdateState::InstallingUpdater) {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.update_state = UpdateState::UpdaterDownloading {
+            candidate: candidate.clone(),
+            received: 0,
+            total: None,
+            cancel: Arc::clone(&cancel),
+        };
+        self.record(format!("{} updater 구성요소 다운로드 시작", candidate.tag));
+        let (sender, receiver) = mpsc::channel();
+        self.update_receiver = Some(receiver);
+        let progress_sender = sender.clone();
+        let worker_cancel = Arc::clone(&cancel);
+        let retry_candidate = candidate.clone();
+        let spawned = std::thread::Builder::new()
+            .name("dino-updater-migration-download".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let staged = updater_engine::stage_path_for_updater_migration(&candidate)?;
+                    release_update::download_updater_asset_to_cancellable(
+                        &candidate,
+                        &staged,
+                        &worker_cancel,
+                        |received, total| {
+                            let _ = progress_sender.send(UpdateMessage::UpdaterDownloadProgress {
+                                tag: candidate.tag.clone(),
+                                received,
+                                total,
+                            });
+                        },
+                    )
+                }))
+                .unwrap_or_else(|_| Err("updater 다운로드 작업에서 내부 오류가 발생했습니다.".into()));
+                let _ = sender.send(UpdateMessage::UpdaterDownloadFinished { candidate, result });
+            });
+        if let Err(error) = spawned {
+            self.update_receiver = None;
+            self.update_state = UpdateState::UpdaterDownloadFailed(
+                retry_candidate,
+                format!("updater 다운로드 작업을 시작하지 못했습니다: {error}"),
+            );
         }
     }
 
@@ -1454,12 +1582,11 @@ impl DinoUi {
         if !self.pending_update_install {
             return;
         }
-        let UpdateState::ReadyToInstall { candidate, digest } = &self.update_state else {
-            self.pending_update_install = false;
-            return;
+        let (manager_candidate, updater_candidate, digest, title, tag) = match &self.update_state {
+            UpdateState::ReadyToInstall { candidate, digest } => (Some(candidate.clone()), None, digest.clone(), candidate.title.clone(), candidate.tag.clone()),
+            UpdateState::ReadyToInstallUpdater { candidate, digest } => (None, Some(candidate.clone()), digest.clone(), format!("{} updater 구성요소", candidate.title), candidate.tag.clone()),
+            _ => { self.pending_update_install = false; return; }
         };
-        let candidate = candidate.clone();
-        let digest = digest.clone();
         let mut cancel = false;
         let mut approve = false;
         egui::Window::new("DinoPatch 업데이트 설치 확인")
@@ -1469,14 +1596,19 @@ impl DinoUi {
             .default_width(440.0)
             .max_width((ctx.content_rect().width() - 24.0).max(260.0))
             .show(ctx, |ui| {
-                heading(ui, &format!("{} 설치", candidate.title));
-                label(ui, format!("버전: {}", candidate.tag));
+                heading(ui, &format!("{} 설치", title));
+                label(ui, format!("버전: {tag}"));
                 label(ui, "검증: 고정 GitHub HTTPS 저장소와 API SHA-256 일치");
                 label(ui, format!("SHA-256: {digest}"));
                 ui.add_space(4.0);
+                let safety_summary = if updater_candidate.is_some() {
+                    "승인하면 관리자가 닫힙니다. 별도 staging updater가 기존 updater를 백업·교체하고, 확인에 실패하면 이전 updater를 복원합니다."
+                } else {
+                    "승인하면 관리자가 닫히고, 기존 EXE를 백업한 뒤 검증된 파일로 교체합니다. 새 관리자의 시작 검사가 실패하면 이전 EXE를 복원합니다."
+                };
                 ui.add(
                     egui::Label::new(
-                        RichText::new("승인하면 관리자가 닫히고, 기존 EXE를 백업한 뒤 검증된 파일로 교체합니다. 새 관리자의 시작 검사가 실패하면 이전 EXE를 복원합니다.")
+                        RichText::new(safety_summary)
                             .size(BODY_TEXT_SIZE)
                             .color(rgb(TEXT)),
                     )
@@ -1492,10 +1624,19 @@ impl DinoUi {
             self.pending_update_install = false;
         } else if approve {
             self.pending_update_install = false;
-            match updater_engine::approve_and_launch_update(&candidate, &digest, true) {
-                Ok(()) => {
-                    self.record(format!("{} 설치 승인 완료 · updater에 안전 교체를 요청했습니다", candidate.tag));
-                    self.update_state = UpdateState::Installing;
+            let result = if let Some(candidate) = manager_candidate.as_ref() {
+                updater_engine::approve_and_launch_update(candidate, &digest, true)
+                    .map(|()| (candidate.tag.clone(), false))
+            } else if let Some(candidate) = updater_candidate.as_ref() {
+                updater_engine::approve_and_launch_updater_migration(candidate, &digest, true)
+                    .map(|()| (candidate.tag.clone(), true))
+            } else {
+                Err("업데이트 대상이 없습니다.".to_owned())
+            };
+            match result {
+                Ok((tag, updater)) => {
+                    self.record(format!("{tag} 설치 승인 완료 · 안전 교체를 요청했습니다"));
+                    self.update_state = if updater { UpdateState::InstallingUpdater } else { UpdateState::Installing };
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 Err(error) => {
@@ -2285,27 +2426,61 @@ impl DinoUi {
             UpdateState::Available(candidate) => {
                 (format!("새 버전 {}", candidate.tag), StatusTone::Preview)
             }
+            UpdateState::UpdaterAvailable(candidate) => (
+                format!("{} updater 업데이트 가능", candidate.tag),
+                StatusTone::Preview,
+            ),
             UpdateState::Downloading {
-                received, total, ..
+                received, total, cancel, ..
             } => {
-                let progress = total
+                let progress = if cancel.load(AtomicOrdering::Acquire) {
+                    "다운로드 취소 중".to_owned()
+                } else {
+                    total
                     .filter(|total| *total > 0)
                     .map(|total| format!("다운로드 {}%", (received.saturating_mul(100) / total).min(100)))
-                    .unwrap_or_else(|| format!("다운로드 {} MiB", received / 1_048_576));
+                    .unwrap_or_else(|| format!("다운로드 {} MiB", received / 1_048_576))
+                };
                 (progress, StatusTone::Warning)
             }
+            UpdateState::UpdaterDownloading { received, total, cancel, .. } => {
+                let progress = if cancel.load(AtomicOrdering::Acquire) {
+                    "updater 다운로드 취소 중".to_owned()
+                } else {
+                    total
+                        .filter(|total| *total > 0)
+                        .map(|total| format!("updater 다운로드 {}%", (received.saturating_mul(100) / total).min(100)))
+                        .unwrap_or_else(|| format!("updater 다운로드 {} MiB", received / 1_048_576))
+                };
+                (progress, StatusTone::Warning)
+            }
+            UpdateState::DownloadCancelled(_) => ("다운로드 취소됨".to_owned(), StatusTone::Warning),
+            UpdateState::UpdaterDownloadCancelled(_) => ("updater 다운로드 취소됨".to_owned(), StatusTone::Warning),
+            UpdateState::DownloadFailed(candidate, _) => (
+                format!("{} 다운로드 실패 · 재시도 가능", candidate.tag),
+                StatusTone::Bad,
+            ),
+            UpdateState::UpdaterDownloadFailed(candidate, _) => (
+                format!("{} updater 다운로드 실패 · 재시도 가능", candidate.tag),
+                StatusTone::Bad,
+            ),
             UpdateState::ReadyToInstall { .. } => {
                 ("설치 준비 완료 · 승인 필요".to_owned(), StatusTone::Good)
             }
+            UpdateState::ReadyToInstallUpdater { .. } => (
+                "updater 교체 준비 완료 · 승인 필요".to_owned(),
+                StatusTone::Good,
+            ),
             UpdateState::Installing => ("업데이트 설치 중".to_owned(), StatusTone::Warning),
+            UpdateState::InstallingUpdater => ("updater 교체 중".to_owned(), StatusTone::Warning),
             UpdateState::Failed(_) => ("업데이트 오류 · 자세히 확인".to_owned(), StatusTone::Bad),
         };
         let (_, state_color) = status_style(tone);
         let action_kind = match &self.update_state {
             UpdateState::Checking => 0,
-            UpdateState::Available(_) | UpdateState::Downloading { .. } => 1,
-            UpdateState::ReadyToInstall { .. } => 2,
-            UpdateState::Installing => 3,
+            UpdateState::Available(_) | UpdateState::UpdaterAvailable(_) | UpdateState::Downloading { .. } | UpdateState::UpdaterDownloading { .. } | UpdateState::DownloadCancelled(_) | UpdateState::UpdaterDownloadCancelled(_) | UpdateState::DownloadFailed(_, _) | UpdateState::UpdaterDownloadFailed(_, _) => 1,
+            UpdateState::ReadyToInstall { .. } | UpdateState::ReadyToInstallUpdater { .. } => 2,
+            UpdateState::Installing | UpdateState::InstallingUpdater => 3,
             UpdateState::UpToDate | UpdateState::Failed(_) => 4,
         };
         card(ui, |row| {
@@ -2334,13 +2509,7 @@ impl DinoUi {
                     3 => "설치 중",
                     _ => "업데이트 확인",
                 };
-                let enabled = !self.busy
-                    && !matches!(
-                        &self.update_state,
-                        UpdateState::Checking
-                            | UpdateState::Downloading { .. }
-                            | UpdateState::Installing
-                    );
+                let enabled = update_summary_action_enabled(&self.update_state, self.busy);
                 if action_button(
                     row,
                     action_label,
@@ -2399,6 +2568,9 @@ impl DinoUi {
                 if !candidate.published_at.is_empty() {
                     label(ui, format!("게시일: {}", candidate.published_at));
                 }
+                if action(ui, "업데이트 다운로드", ButtonTone::Primary, !self.busy) {
+                    self.start_update_download(candidate.clone());
+                }
                 ui.add_space(3.0);
                 label(ui, "변경 내역");
                 egui::ScrollArea::vertical()
@@ -2414,14 +2586,77 @@ impl DinoUi {
                             .wrap(),
                         );
                     });
-                if action(ui, "업데이트 다운로드", ButtonTone::Primary, !self.busy) {
+            }
+            UpdateState::UpdaterAvailable(candidate) => {
+                heading(ui, &format!("{} updater 구성요소", candidate.tag));
+                label(ui, "관리자 버전은 최신입니다. updater 자체를 안전하게 교체할 수 있습니다.");
+                label(ui, &candidate.title);
+                if !candidate.published_at.is_empty() {
+                    label(ui, format!("게시일: {}", candidate.published_at));
+                }
+                if action(ui, "updater 다운로드", ButtonTone::Primary, !self.busy) {
+                    self.start_updater_download(candidate.clone());
+                }
+                ui.add_space(3.0);
+                label(ui, "변경 내역");
+                egui::ScrollArea::vertical()
+                    .id_salt("dino-updater-changelog-details")
+                    .max_height((ctx.content_rect().height() - 280.0).max(64.0))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(candidate.changelog.clone())
+                                    .size(HELP_TEXT_SIZE)
+                                    .color(rgb(MUTED)),
+                            )
+                            .wrap(),
+                        );
+                    });
+                label(ui, "기존 updater는 별도 백업 후 새 staging 도구로 교체합니다.");
+            }
+            UpdateState::DownloadCancelled(candidate) => {
+                label(ui, format!("{} 다운로드를 취소했습니다. 준비 파일은 정리됐습니다.", candidate.tag));
+                if action(ui, "다시 다운로드", ButtonTone::Primary, !self.busy) {
                     self.start_update_download(candidate);
+                }
+            }
+            UpdateState::UpdaterDownloadCancelled(candidate) => {
+                label(ui, format!("{} updater 다운로드를 취소했습니다. 준비 파일은 정리됐습니다.", candidate.tag));
+                if action(ui, "updater 다시 다운로드", ButtonTone::Primary, !self.busy) {
+                    self.start_updater_download(candidate);
+                }
+            }
+            UpdateState::DownloadFailed(candidate, error) => {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("다운로드 실패 · {error}"))
+                            .size(BODY_TEXT_SIZE)
+                            .color(rgb(ERROR_TEXT)),
+                    )
+                    .wrap(),
+                );
+                if action(ui, "다운로드 다시 시도", ButtonTone::Primary, !self.busy) {
+                    self.start_update_download(candidate);
+                }
+            }
+            UpdateState::UpdaterDownloadFailed(candidate, error) => {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("updater 다운로드 실패 · {error}"))
+                            .size(BODY_TEXT_SIZE)
+                            .color(rgb(ERROR_TEXT)),
+                    )
+                    .wrap(),
+                );
+                if action(ui, "updater 다시 시도", ButtonTone::Primary, !self.busy) {
+                    self.start_updater_download(candidate);
                 }
             }
             UpdateState::Downloading {
                 candidate,
                 received,
                 total,
+                cancel,
             } => {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -2445,6 +2680,31 @@ impl DinoUi {
                 } else {
                     label(ui, format!("{} MiB 수신", received / 1_048_576));
                 }
+                let cancel_requested = cancel.load(AtomicOrdering::Acquire);
+                if action(
+                    ui,
+                    if cancel_requested { "취소 중…" } else { "다운로드 취소" },
+                    ButtonTone::Secondary,
+                    !cancel_requested,
+                ) {
+                    cancel.store(true, AtomicOrdering::Release);
+                }
+            }
+            UpdateState::UpdaterDownloading { candidate, received, total, cancel } => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    label(ui, format!("{} updater 다운로드 중", candidate.tag));
+                });
+                if let Some(total) = total.filter(|total| *total > 0) {
+                    ui.add(egui::ProgressBar::new((received as f32 / total as f32).clamp(0.0, 1.0)).show_percentage());
+                    label(ui, format!("{} / {} MiB", received / 1_048_576, total / 1_048_576));
+                } else {
+                    label(ui, format!("{} MiB 수신", received / 1_048_576));
+                }
+                let cancel_requested = cancel.load(AtomicOrdering::Acquire);
+                if action(ui, if cancel_requested { "취소 중…" } else { "다운로드 취소" }, ButtonTone::Secondary, !cancel_requested) {
+                    cancel.store(true, AtomicOrdering::Release);
+                }
             }
             UpdateState::ReadyToInstall { candidate, digest } => {
                 label(
@@ -2456,10 +2716,23 @@ impl DinoUi {
                     self.pending_update_install = true;
                 }
             }
+            UpdateState::ReadyToInstallUpdater { candidate, digest } => {
+                label(ui, format!("{} updater 다운로드 완료 · API SHA-256 확인됨", candidate.tag));
+                label(ui, format!("SHA-256: {digest}"));
+                if action(ui, "updater 교체 승인…", ButtonTone::Primary, !self.busy) {
+                    self.pending_update_install = true;
+                }
+            }
             UpdateState::Installing => {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     label(ui, "관리자를 종료하고 기존 Rust updater가 EXE를 교체합니다.");
+                });
+            }
+            UpdateState::InstallingUpdater => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    label(ui, "staging updater가 기존 updater를 교체하고 시작 검증을 수행합니다.");
                 });
             }
             UpdateState::Failed(error) => {
@@ -3049,7 +3322,7 @@ mod backup_list_tests {
         initial_installed_root, native_options, operation_stage, parse_backup_items,
         persistence_path_for, status_style, ArchiveWatch, RecordWatch,
         BackupItem, ButtonTone, ConfirmationChoice, DinoUi, GUI_PERSISTENCE_VERSION, StatusTone,
-        UpdateState,
+        update_summary_action_enabled, UpdateState,
     };
     use crate::transaction;
     use eframe::egui::{
@@ -3057,6 +3330,7 @@ mod backup_list_tests {
     };
     use serde_json::json;
     use std::path::PathBuf;
+    use std::sync::{atomic::AtomicBool, Arc};
     use std::time::Instant;
 
     fn test_ui(root: &str) -> DinoUi {
@@ -3942,6 +4216,7 @@ mod backup_list_tests {
     fn collapsed_update_header_shows_version_and_state_inside_viewport() {
         let mut ui = test_ui(r"C:\test\LilacAnime");
         ui.update_state = UpdateState::UpToDate;
+        let expected_version = format!("v{}", env!("CARGO_PKG_VERSION"));
         let texts = render_text_bounds(&mut ui, 600.0, 1200.0, 1.0);
         let header = texts
             .iter()
@@ -3953,7 +4228,7 @@ mod backup_list_tests {
             .any(|(text, rect)| text == "최신 버전" && rect.is_positive()));
         assert!(texts
             .iter()
-            .any(|(text, rect)| text == "v0.2.0-beta.9" && rect.is_positive()));
+            .any(|(text, rect)| text == &expected_version && rect.is_positive()));
     }
 
     #[test]
@@ -4403,6 +4678,76 @@ mod backup_list_tests {
     }
 
     #[test]
+    fn updater_update_details_include_changelog_only_when_expanded() {
+        let mut ui = test_ui(r"C:\test\LilacAnime");
+        ui.update_state = UpdateState::UpdaterAvailable(super::release_update::UpdaterCandidate {
+            tag: "dino-v0.2.0-beta.10".into(),
+            version: super::release_update::BetaVersion::parse_installed("0.2.0-beta.10").unwrap(),
+            title: "Beta 10 updater".into(),
+            changelog: "updater migration release note ".repeat(40),
+            published_at: "2026-11-27".into(),
+            asset_name: super::release_update::WINDOWS_X64_UPDATER_ASSET.into(),
+            download_url: format!(
+                "{}/releases/download/dino-v0.2.0-beta.10/{}",
+                super::release_update::RELEASES_BASE,
+                super::release_update::WINDOWS_X64_UPDATER_ASSET,
+            ),
+            sha256: "b".repeat(64),
+        });
+
+        let collapsed = render_text_bounds(&mut ui, 680.0, 420.0, 1.0);
+        assert!(collapsed.iter().any(|(text, _)| text.contains("세부 정보")));
+        assert!(
+            !collapsed.iter().any(|(text, _)| text.contains("updater migration release note")),
+            "updater release notes must stay out of the fixed main surface"
+        );
+
+        ui.show_update_details = true;
+        let expanded = render_text_bounds(&mut ui, 680.0, 420.0, 1.0);
+        assert!(expanded.iter().any(|(text, _)| text.contains("변경 내역")));
+        assert!(expanded.iter().any(|(text, _)| text.contains("updater migration release note")));
+        assert!(
+            expanded.iter().any(|(text, _)| text.contains("updater 다운로드")),
+            "updater action should be visible when details are expanded: {:?}",
+            expanded.iter().map(|(text, _)| text).collect::<Vec<_>>(),
+        );
+    }
+
+    #[test]
+    fn update_summary_can_reopen_download_details_to_cancel() {
+        let candidate = super::release_update::ReleaseCandidate {
+            tag: "dino-v0.2.0-beta.10".into(),
+            version: super::release_update::BetaVersion::parse_installed("0.2.0-beta.10").unwrap(),
+            title: "Beta 10".into(),
+            changelog: String::new(),
+            published_at: String::new(),
+            asset_name: super::release_update::WINDOWS_X64_ASSET.into(),
+            download_url: "https://example.invalid/manager.exe".into(),
+            sha256: "a".repeat(64),
+        };
+        let downloading = UpdateState::Downloading {
+            candidate: candidate.clone(),
+            received: 1,
+            total: Some(2),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let failed = UpdateState::DownloadFailed(candidate.clone(), "temporary network error".into());
+
+        assert!(update_summary_action_enabled(&downloading, false));
+        assert!(update_summary_action_enabled(&failed, false));
+        assert!(!update_summary_action_enabled(&downloading, true));
+        assert!(!update_summary_action_enabled(&UpdateState::Checking, false));
+        assert!(!update_summary_action_enabled(&UpdateState::Installing, false));
+        match failed {
+            UpdateState::DownloadFailed(retry, error) => {
+                assert_eq!(retry.tag, candidate.tag);
+                assert_eq!(error, "temporary network error");
+            }
+            _ => unreachable!("download failure must retain its candidate for retry"),
+        }
+    }
+
+    #[test]
     fn monitor_distinguishes_missing_asar_from_invalid_or_present_file() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -4526,6 +4871,7 @@ mod backup_list_tests {
             .iter()
             .map(|(text, _)| text.as_str())
             .collect::<Vec<_>>();
+        let current_version = env!("CARGO_PKG_VERSION");
         for required in [
             "DinoPatch",
             "통합 검색·공급원 전환",
@@ -4547,7 +4893,7 @@ mod backup_list_tests {
             "복원 가능한 백업이 없습니다",
             "DinoPatch 업데이트",
             "최신 버전",
-            "0.2.0-beta.9",
+            current_version,
             "최근 작업",
             "복구 도구",
         ] {

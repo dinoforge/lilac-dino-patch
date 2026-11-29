@@ -47,7 +47,7 @@
     {
       "source": "src/integrated-search.js",
       "destination": "src/integrated-search.js",
-      "sha256": "CA3E59062FA15AE1887EAF331A15BBC4E21D53F29C0FBB5A5C04C1F529B053CD"
+      "sha256": "BBCA87481768D38D28FF573B2ABA9056BD3D771A62E90EFA5BFC8AB5876BE63A"
     },
     {
       "source": "src/integrated-search.css",

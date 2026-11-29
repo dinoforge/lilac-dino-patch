@@ -8,6 +8,7 @@ use std::cmp::Ordering;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // The public source repository also hosts DinoPatch releases.
@@ -18,7 +19,9 @@ pub const RELEASES_API_URL: &str = "https://api.github.com/repos/dinoforge/lilac
 /// raw executable. The legacy ZIP remains a manual download and is never
 /// written over the running manager.
 pub const WINDOWS_X64_ASSET: &str = "dino-native-manager.exe";
+pub const WINDOWS_X64_UPDATER_ASSET: &str = "dino-native-updater.exe";
 pub const MAX_MANAGER_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_UPDATER_DOWNLOAD_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_RELEASES_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +125,25 @@ pub struct ReleaseCandidate {
     pub sha256: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdaterCandidate {
+    pub tag: String,
+    pub version: BetaVersion,
+    pub title: String,
+    pub changelog: String,
+    pub published_at: String,
+    pub asset_name: String,
+    pub download_url: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateCandidates {
+    pub manager: Option<ReleaseCandidate>,
+    /// Updater shipped by the release matching the installed manager version.
+    pub updater: Option<UpdaterCandidate>,
+}
+
 pub fn inspect_release(
     release: &Value,
     installed_version: &str,
@@ -205,6 +227,82 @@ pub fn parse_release(release: &Value, target: Target) -> Result<ReleaseCandidate
         download_url,
         sha256,
     })
+}
+
+pub fn parse_current_release_updater(
+    release: &Value,
+    installed_version: &str,
+    target: Target,
+) -> Result<UpdaterCandidate, String> {
+    if target != Target::WindowsX64 {
+        return Err("이 업데이트는 Windows x64에서만 지원됩니다.".into());
+    }
+    let (tag, version) = release_metadata(release)?;
+    if version != BetaVersion::parse_installed(installed_version)? {
+        return Err("업데이터 자산은 현재 관리자 버전과 같은 릴리스에서만 사용할 수 있습니다.".into());
+    }
+    let assets = release
+        .get("assets")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "릴리스 자산 목록을 확인할 수 없습니다.".to_owned())?;
+    let matching: Vec<&Value> = assets
+        .iter()
+        .filter(|asset| asset.get("name").and_then(Value::as_str) == Some(WINDOWS_X64_UPDATER_ASSET))
+        .collect();
+    if matching.len() != 1 {
+        return Err("고정된 Windows x64 업데이터 자산이 정확히 하나가 아닙니다.".into());
+    }
+    let asset = matching[0];
+    let expected_download = format!("{RELEASES_BASE}/releases/download/{tag}/{WINDOWS_X64_UPDATER_ASSET}");
+    let download_url = required_text(asset, "browser_download_url")?;
+    if download_url != expected_download {
+        return Err("업데이터 다운로드 URL이 고정 저장소·태그·자산 경로와 일치하지 않습니다.".into());
+    }
+    let candidate = UpdaterCandidate {
+        tag,
+        version,
+        title: release.get("name").and_then(Value::as_str).unwrap_or("DinoPatch 업데이터").chars().take(160).collect(),
+        changelog: release.get("body").and_then(Value::as_str).unwrap_or("").chars().take(12_000).collect(),
+        published_at: release.get("published_at").and_then(Value::as_str).unwrap_or("").chars().take(64).collect(),
+        asset_name: WINDOWS_X64_UPDATER_ASSET.into(),
+        download_url,
+        sha256: parse_digest(required_text(asset, "digest")?)?,
+    };
+    validate_updater_candidate(&candidate)?;
+    Ok(candidate)
+}
+
+pub fn validate_updater_candidate(candidate: &UpdaterCandidate) -> Result<(), String> {
+    if candidate.asset_name != WINDOWS_X64_UPDATER_ASSET {
+        return Err("고정된 DinoPatch Windows x64 업데이터 자산이 아닙니다.".into());
+    }
+    let parsed = BetaVersion::parse_release_tag(&candidate.tag)?;
+    if parsed != candidate.version {
+        return Err("업데이터 릴리스 태그와 버전 정보가 일치하지 않습니다.".into());
+    }
+    let expected_url = format!("{RELEASES_BASE}/releases/download/{}/{WINDOWS_X64_UPDATER_ASSET}", candidate.tag);
+    if candidate.download_url != expected_url {
+        return Err("업데이터 자산 URL이 고정 GitHub 저장소와 일치하지 않습니다.".into());
+    }
+    validate_digest(&candidate.sha256)
+}
+
+pub fn discover_updates(
+    releases: &Value,
+    installed_version: &str,
+    target: Target,
+) -> Result<UpdateCandidates, String> {
+    let list = releases.as_array().ok_or_else(|| "GitHub 릴리스 목록이 배열이 아닙니다.".to_owned())?;
+    let manager = newest_update(releases, installed_version, target)?;
+    let installed = BetaVersion::parse_installed(installed_version)?;
+    let matching: Vec<&Value> = list.iter().filter(|release| {
+        release_metadata(release).is_ok_and(|(_, version)| version == installed)
+    }).collect();
+    if matching.len() > 1 {
+        return Err("현재 버전과 일치하는 GitHub 릴리스가 중복되어 업데이터를 확인하지 않았습니다.".into());
+    }
+    let updater = matching.first().map(|release| parse_current_release_updater(release, installed_version, target)).transpose()?;
+    Ok(UpdateCandidates { manager, updater })
 }
 
 pub fn select_newest_release(
@@ -334,11 +432,27 @@ pub fn validate_update_candidate(candidate: &ReleaseCandidate) -> Result<(), Str
 pub fn check_latest_release(installed_version: &str) -> Result<Option<ReleaseCandidate>, String> {
     #[cfg(windows)]
     {
-        let mut response = winhttp_transport::get(RELEASES_API_URL, true)?;
+        let mut response = winhttp_transport::get(RELEASES_API_URL, true, None)?;
         let bytes = read_limited(&mut response, MAX_RELEASES_RESPONSE_BYTES)?;
         let releases: Value = serde_json::from_slice(&bytes)
             .map_err(|_| "GitHub 릴리스 응답 JSON을 읽을 수 없습니다.".to_owned())?;
         newest_update(&releases, installed_version, current_target())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = installed_version;
+        Err("자동 업데이트 확인은 Windows x64에서만 지원됩니다.".into())
+    }
+}
+
+pub fn check_update_candidates(installed_version: &str) -> Result<UpdateCandidates, String> {
+    #[cfg(windows)]
+    {
+        let mut response = winhttp_transport::get(RELEASES_API_URL, true, None)?;
+        let bytes = read_limited(&mut response, MAX_RELEASES_RESPONSE_BYTES)?;
+        let releases: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| "GitHub 릴리스 응답 JSON을 읽을 수 없습니다.".to_owned())?;
+        discover_updates(&releases, installed_version, current_target())
     }
     #[cfg(not(windows))]
     {
@@ -352,37 +466,84 @@ pub fn check_latest_release(installed_version: &str) -> Result<Option<ReleaseCan
 pub fn download_asset_to<F>(
     candidate: &ReleaseCandidate,
     destination: &Path,
-    mut progress: F,
+    progress: F,
 ) -> Result<String, String>
 where
     F: FnMut(u64, Option<u64>),
 {
     validate_update_candidate(candidate)?;
+    download_asset_to_inner(&candidate.download_url, &candidate.sha256, MAX_MANAGER_DOWNLOAD_BYTES, destination, None, progress)
+}
+
+/// Downloads a verified manager asset while allowing the caller to cancel the
+/// transfer. The staging file is removed and never published on cancellation.
+pub fn download_asset_to_cancellable<F>(
+    candidate: &ReleaseCandidate,
+    destination: &Path,
+    cancel: &AtomicBool,
+    progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    validate_update_candidate(candidate)?;
+    download_asset_to_inner(&candidate.download_url, &candidate.sha256, MAX_MANAGER_DOWNLOAD_BYTES, destination, Some(cancel), progress)
+}
+
+pub fn download_updater_asset_to_cancellable<F>(
+    candidate: &UpdaterCandidate,
+    destination: &Path,
+    cancel: &AtomicBool,
+    progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    validate_updater_candidate(candidate)?;
+    download_asset_to_inner(&candidate.download_url, &candidate.sha256, MAX_UPDATER_DOWNLOAD_BYTES, destination, Some(cancel), progress)
+}
+
+fn download_asset_to_inner<F>(
+    download_url: &str,
+    expected_sha256: &str,
+    max_bytes: u64,
+    destination: &Path,
+    cancel: Option<&AtomicBool>,
+    mut progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    validate_digest(expected_sha256)?;
+    ensure_not_cancelled(cancel)?;
     #[cfg(windows)]
     {
-        let mut response = winhttp_transport::get(&candidate.download_url, false)?;
+        let mut response = winhttp_transport::get(download_url, false, cancel)?;
         let content_length = response.content_length;
-        verified_download(candidate, &mut response, content_length, destination, &mut progress)
+        verified_download(expected_sha256, max_bytes, &mut response, content_length, destination, cancel, &mut progress)
     }
     #[cfg(not(windows))]
     {
-        let _ = (destination, &mut progress);
+        let _ = (destination, cancel, &mut progress);
         Err("Windows 다운로드 전송 계층을 사용할 수 없습니다.".into())
     }
 }
 
 fn verified_download<R, F>(
-    candidate: &ReleaseCandidate,
+    expected_sha256: &str,
+    max_bytes: u64,
     reader: &mut R,
     content_length: Option<u64>,
     destination: &Path,
+    cancel: Option<&AtomicBool>,
     progress: &mut F,
 ) -> Result<String, String>
 where
     R: Read,
     F: FnMut(u64, Option<u64>),
 {
-    if content_length.is_some_and(|length| length == 0 || length > MAX_MANAGER_DOWNLOAD_BYTES) {
+    ensure_not_cancelled(cancel)?;
+    if content_length.is_some_and(|length| length == 0 || length > max_bytes) {
         return Err("다운로드 크기가 비어 있거나 허용 한도를 초과했습니다.".into());
     }
     if destination.exists() {
@@ -412,14 +573,22 @@ where
         let mut buffer = [0_u8; 64 * 1024];
         let mut received = 0_u64;
         loop {
+            ensure_not_cancelled(cancel)?;
             let read = reader
                 .read(&mut buffer)
-                .map_err(|error| format!("업데이트 다운로드 읽기 실패: {error}"))?;
+                .map_err(|error| {
+                    if is_cancelled(cancel) {
+                        "다운로드가 취소되었습니다.".to_owned()
+                    } else {
+                        format!("업데이트 다운로드 읽기 실패: {error}")
+                    }
+                })?;
+            ensure_not_cancelled(cancel)?;
             if read == 0 {
                 break;
             }
             received = received.saturating_add(read as u64);
-            if received > MAX_MANAGER_DOWNLOAD_BYTES
+            if received > max_bytes
                 || content_length.is_some_and(|length| received > length)
             {
                 return Err("다운로드가 허용된 크기를 초과했습니다.".into());
@@ -433,13 +602,15 @@ where
         if received == 0 || content_length.is_some_and(|length| length != received) {
             return Err("다운로드 크기가 GitHub 응답과 일치하지 않습니다.".into());
         }
+        ensure_not_cancelled(cancel)?;
         output
             .sync_all()
             .map_err(|error| format!("업데이트 임시 파일 동기화 실패: {error}"))?;
         let actual = format!("{:x}", digest.finalize());
-        if actual != candidate.sha256 {
+        if actual != expected_sha256 {
             return Err("다운로드 파일과 GitHub API SHA-256 digest가 일치하지 않습니다.".into());
         }
+        ensure_not_cancelled(cancel)?;
         drop(output);
         if destination.exists() {
             return Err("업데이트 준비 파일이 이미 존재합니다. 기존 파일을 덮어쓰지 않았습니다.".into());
@@ -452,6 +623,18 @@ where
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(AtomicOrdering::Acquire))
+}
+
+fn ensure_not_cancelled(cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if is_cancelled(cancel) {
+        Err("다운로드가 취소되었습니다.".into())
+    } else {
+        Ok(())
+    }
 }
 
 fn validate_digest(value: &str) -> Result<(), String> {
@@ -480,17 +663,21 @@ mod winhttp_transport {
     use std::ffi::c_void;
     use std::io;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
         WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
+        ERROR_WINHTTP_TIMEOUT, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_RECEIVE_TIMEOUT, WINHTTP_OPTION_REDIRECT_POLICY,
         WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_LENGTH,
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_FLAG_NUMBER64, WINHTTP_QUERY_LOCATION,
         WINHTTP_QUERY_STATUS_CODE,
     };
 
     const MAX_REDIRECTS: usize = 5;
+    const CANCELLABLE_READ_TIMEOUT_MS: u32 = 1_000;
+    const MAX_DOWNLOAD_IDLE: Duration = Duration::from_secs(45);
     const API_ALLOWED_HOSTS: &[&str] = &["api.github.com"];
     const DOWNLOAD_ALLOWED_HOSTS: &[&str] = &[
         "github.com",
@@ -518,40 +705,64 @@ mod winhttp_transport {
         }
     }
 
-    pub(super) struct Response {
+    pub(super) struct Response<'a> {
         request: Handle,
         _connection: Handle,
         _session: Handle,
         pub content_length: Option<u64>,
+        cancel: Option<&'a AtomicBool>,
+        last_activity: Instant,
     }
 
-    impl Read for Response {
+    impl Read for Response<'_> {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
             if buffer.is_empty() {
                 return Ok(0);
             }
-            let request_length = buffer.len().min(u32::MAX as usize) as u32;
-            let mut received = 0_u32;
-            let ok = unsafe {
-                WinHttpReadData(
-                    self.request.0,
-                    buffer.as_mut_ptr().cast(),
-                    request_length,
-                    &mut received,
-                )
-            };
-            if ok == 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(received as usize)
+            loop {
+                if self.cancel.is_some_and(|flag| flag.load(AtomicOrdering::Acquire)) {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "download cancelled"));
+                }
+                let request_length = buffer.len().min(u32::MAX as usize) as u32;
+                let mut received = 0_u32;
+                let ok = unsafe {
+                    WinHttpReadData(
+                        self.request.0,
+                        buffer.as_mut_ptr().cast(),
+                        request_length,
+                        &mut received,
+                    )
+                };
+                if ok != 0 {
+                    self.last_activity = Instant::now();
+                    return Ok(received as usize);
+                }
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() == Some(ERROR_WINHTTP_TIMEOUT as i32) && self.cancel.is_some() {
+                    if self.cancel.is_some_and(|flag| flag.load(AtomicOrdering::Acquire)) {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "download cancelled"));
+                    }
+                    if self.last_activity.elapsed() < MAX_DOWNLOAD_IDLE {
+                        continue;
+                    }
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, error));
+                }
+                return Err(error);
             }
         }
     }
 
-    pub(super) fn get(url: &str, json: bool) -> Result<Response, String> {
+    pub(super) fn get<'a>(
+        url: &str,
+        json: bool,
+        cancel: Option<&'a AtomicBool>,
+    ) -> Result<Response<'a>, String> {
         let allowed = if json { API_ALLOWED_HOSTS } else { DOWNLOAD_ALLOWED_HOSTS };
         let mut current = url.to_owned();
         for redirect_count in 0..=MAX_REDIRECTS {
+            if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Acquire)) {
+                return Err("다운로드가 취소되었습니다.".into());
+            }
             let (host, port, path) = parse_https_url(&current, allowed)?;
             let user_agent = wide(&format!("DinoPatchManager/{}", env!("CARGO_PKG_VERSION")));
             let session = Handle::new(
@@ -623,6 +834,9 @@ mod winhttp_transport {
             if sent == 0 || unsafe { WinHttpReceiveResponse(request.0, null_mut()) } == 0 {
                 return Err(format!("GitHub HTTPS 응답 대기 실패: {}", io::Error::last_os_error()));
             }
+            if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Acquire)) {
+                return Err("다운로드가 취소되었습니다.".into());
+            }
             let status = query_number(request.0, WINHTTP_QUERY_STATUS_CODE)?;
             if (300..400).contains(&status) {
                 if redirect_count == MAX_REDIRECTS {
@@ -641,12 +855,28 @@ mod winhttp_transport {
                 };
                 return Err(format!("{reason} (HTTP {status})"));
             }
+            if cancel.is_some() {
+                let timeout = CANCELLABLE_READ_TIMEOUT_MS;
+                if unsafe {
+                    WinHttpSetOption(
+                        request.0,
+                        WINHTTP_OPTION_RECEIVE_TIMEOUT,
+                        (&timeout as *const u32).cast(),
+                        std::mem::size_of::<u32>() as u32,
+                    )
+                } == 0
+                {
+                    return Err(format!("다운로드 취소 대기 설정 실패: {}", io::Error::last_os_error()));
+                }
+            }
             let content_length = query_u64(request.0, WINHTTP_QUERY_CONTENT_LENGTH);
             return Ok(Response {
                 request,
                 _connection: connection,
                 _session: session,
                 content_length,
+                cancel,
+                last_activity: Instant::now(),
             });
         }
         Err("GitHub HTTPS 요청을 완료하지 못했습니다.".into())
@@ -845,6 +1075,39 @@ mod tests {
         })
     }
 
+    fn with_updater_asset(mut release: Value) -> Value {
+        let tag = release["tag_name"].as_str().unwrap().to_owned();
+        release["assets"].as_array_mut().unwrap().push(json!({
+            "name": WINDOWS_X64_UPDATER_ASSET,
+            "browser_download_url": format!("{RELEASES_BASE}/releases/download/{tag}/{WINDOWS_X64_UPDATER_ASSET}"),
+            "digest": format!("sha256:{DIGEST}")
+        }));
+        release
+    }
+
+    #[test]
+    fn updater_candidate_is_selected_only_from_the_installed_manager_release() {
+        let beta9 = with_updater_asset(release("dino-v0.2.0-beta.9", false));
+        let beta10 = with_updater_asset(release("dino-v0.2.0-beta.10", false));
+        let candidates = discover_updates(&json!([beta10, beta9]), "0.2.0-beta.9", Target::WindowsX64).unwrap();
+        assert!(candidates.manager.is_some());
+        let updater = candidates.updater.unwrap();
+        assert_eq!(updater.tag, "dino-v0.2.0-beta.9");
+        assert_eq!(updater.asset_name, WINDOWS_X64_UPDATER_ASSET);
+        assert_eq!(updater.sha256, DIGEST);
+    }
+
+    #[test]
+    fn updater_candidate_rejects_manager_newer_release_duplicates_and_unpinned_asset() {
+        let mut beta9 = with_updater_asset(release("dino-v0.2.0-beta.9", false));
+        let beta10 = release("dino-v0.2.0-beta.10", false);
+        beta9["assets"][1]["browser_download_url"] = json!("https://attacker.invalid/updater.exe");
+        assert!(discover_updates(&json!([beta9.clone()]), "0.2.0-beta.9", Target::WindowsX64).is_err());
+        assert!(discover_updates(&json!([beta9.clone(), beta9]), "0.2.0-beta.9", Target::WindowsX64).is_err());
+        let candidates = discover_updates(&json!([beta10]), "0.2.0-beta.9", Target::WindowsX64).unwrap();
+        assert!(candidates.updater.is_none());
+    }
+
     #[test]
     fn accepts_newer_beta_with_exact_windows_asset_and_digest_even_without_immutability() {
         let candidate = inspect_release(
@@ -881,6 +1144,29 @@ mod tests {
         assert!(newest_update(&releases, "0.2.0-beta.9", Target::WindowsX64)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn beta10_is_newer_than_beta9_and_same_or_older_versions_are_not_updates() {
+        let beta10 = release("dino-v0.2.0-beta.10", false);
+        let candidate = newest_update(
+            &json!([beta10.clone()]),
+            "0.2.0-beta.9",
+            Target::WindowsX64,
+        )
+        .unwrap()
+        .expect("Beta 10 is newer than Beta 9");
+        assert_eq!(candidate.version.beta, Some(10));
+        assert!(newest_update(&json!([beta10]), "0.2.0-beta.10", Target::WindowsX64)
+            .unwrap()
+            .is_none());
+        assert!(newest_update(
+            &json!([release("dino-v0.2.0-beta.9", false)]),
+            "0.2.0-beta.10",
+            Target::WindowsX64,
+        )
+        .unwrap()
+        .is_none());
     }
 
     #[test]
@@ -1049,7 +1335,7 @@ mod tests {
         };
         let mut bytes = &b"abc"[..];
         let mut progress = Vec::new();
-        let digest = verified_download(&candidate, &mut bytes, Some(3), &destination, &mut |done, total| {
+        let digest = verified_download(&candidate.sha256, MAX_MANAGER_DOWNLOAD_BYTES, &mut bytes, Some(3), &destination, None, &mut |done, total| {
             progress.push((done, total));
         }).unwrap();
         assert_eq!(digest, candidate.sha256);
@@ -1058,8 +1344,60 @@ mod tests {
 
         let bad_destination = root.path().join("bad.exe");
         let mut bytes = &b"bad"[..];
-        assert!(verified_download(&candidate, &mut bytes, Some(3), &bad_destination, &mut |_, _| {}).is_err());
+        assert!(verified_download(&candidate.sha256, MAX_MANAGER_DOWNLOAD_BYTES, &mut bytes, Some(3), &bad_destination, None, &mut |_, _| {}).is_err());
         assert!(!bad_destination.exists());
+    }
+
+    #[test]
+    fn cancelled_download_removes_partial_file_without_publishing_destination() {
+        struct CancelAfterFirstRead<'a> {
+            cancel: &'a AtomicBool,
+            reads: u8,
+        }
+        impl Read for CancelAfterFirstRead<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                if self.reads == 0 {
+                    self.reads = 1;
+                    buffer[..3].copy_from_slice(b"abc");
+                    return Ok(3);
+                }
+                self.cancel.store(true, AtomicOrdering::Release);
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "synthetic user cancellation",
+                ))
+            }
+        }
+
+        let root = tempfile_dir();
+        let destination = root.path().join(WINDOWS_X64_ASSET);
+        let candidate = ReleaseCandidate {
+            tag: "dino-v0.2.0-beta.10".into(),
+            version: BetaVersion::parse_release_tag("dino-v0.2.0-beta.10").unwrap(),
+            title: "DinoPatch beta".into(),
+            changelog: String::new(),
+            published_at: String::new(),
+            asset_name: WINDOWS_X64_ASSET.into(),
+            download_url: format!("{RELEASES_BASE}/releases/download/dino-v0.2.0-beta.10/{WINDOWS_X64_ASSET}"),
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut reader = CancelAfterFirstRead { cancel: &cancel, reads: 0 };
+        let mut progress = Vec::new();
+        let result = verified_download(
+            &candidate.sha256,
+            MAX_MANAGER_DOWNLOAD_BYTES,
+            &mut reader,
+            Some(6),
+            &destination,
+            Some(&cancel),
+            &mut |received, total| progress.push((received, total)),
+        );
+
+        assert_eq!(result.unwrap_err(), "다운로드가 취소되었습니다.");
+        assert_eq!(progress, [(3, Some(6))], "one chunk was written before cancellation");
+        assert!(!destination.exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0, "partial .part file is removed");
     }
 
     struct TempFile(std::path::PathBuf);

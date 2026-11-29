@@ -83,6 +83,25 @@ test('same-title seasons and candidates without stable IDs remain separate', () 
   assert.ok(groups.every(group => group.sourceItems.length === 1));
 });
 
+test('distinct same-title groups with conflicting formats receive unique detail keys', () => {
+  const groups = groupResults([
+    item('reanime', 'series-a', { title: 'Twin Name', year: 2024, type: 'TV' }),
+    item('animenosub', 'movie-a', { title: 'Twin Name', year: 2024, type: 'Movie' }),
+    item('miruro', 'series-b', { title: 'Twin Name', year: 2024, type: 'TV' }),
+    item('ohli24', 'movie-b', { title: 'Twin Name', year: 2024, type: 'Movie' })
+  ]);
+
+  assert.equal(groups.length, 2);
+  assert.equal(new Set(groups.map(group => group.groupKey)).size, 2);
+  assert.deepEqual(groups.map(group => group.sourceItems.map(source => source.provider)), [
+    ['reanime', 'miruro'],
+    ['animenosub', 'ohli24']
+  ]);
+  assert.ok(groups.every(group => group.preferenceKeys.length === 1 && group.preferenceKeys[0] === group.groupKey));
+  assert.equal(chooseSource(groups[0], { sourceId: 'reanime:series-a' }).provider, 'reanime');
+  assert.equal(chooseSource(groups[1], { sourceId: 'ohli24:movie-b' }).provider, 'ohli24');
+});
+
 test('duplicate provider entries collapse by provider item ID, not by title', () => {
   const groups = groupResults([
     item('reanime', 'same', { anilistId: 100, title: '먼저 온 제목' }),

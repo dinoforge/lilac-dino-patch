@@ -287,7 +287,7 @@
     });
 
     const providerRank = new Map(PROVIDERS.map((provider, index) => [provider, index]));
-    return grouped.map(({ items, firstIndex }) => {
+    const outputGroups = grouped.map(({ items, firstIndex }) => {
       const sourceItems = items.slice();
       sourceItems.sort((a, b) => {
         if (a.provider === preferredProvider && b.provider !== preferredProvider) return -1;
@@ -313,7 +313,26 @@
         preferenceKeys: preferenceKeys(items, groupKey),
         _resultOrder: firstIndex
       };
-    }).sort((a, b) => a._resultOrder - b._resultOrder).map(({ _resultOrder, ...group }) => group);
+    });
+
+    // Distinct groups can share a title/year or external ID when provider metadata
+    // conflicts (for example, a TV entry and a movie with the same name). The UI
+    // indexes details by groupKey, so disambiguate collisions before they can
+    // overwrite each other or share a saved provider choice.
+    const keyCounts = new Map();
+    for (const group of outputGroups) keyCounts.set(group.groupKey, (keyCounts.get(group.groupKey) || 0) + 1);
+    for (const group of outputGroups) {
+      if (keyCounts.get(group.groupKey) < 2) continue;
+      const sourceIdentity = group.sourceItems
+        .map(item => `${item.provider}:${String(item.mal_id ?? item.id ?? '')}`)
+        .sort()[0];
+      group.groupKey = `${group.groupKey}:source:${encodeURIComponent(sourceIdentity)}`;
+      // A shared base key is ambiguous by definition. Keep preference local to
+      // this exact provider item instead of reusing a possibly conflicting ID.
+      group.preferenceKeys = [group.groupKey];
+    }
+
+    return outputGroups.sort((a, b) => a._resultOrder - b._resultOrder).map(({ _resultOrder, ...group }) => group);
   }
 
   function filterGroups(groups, provider = 'all') {
