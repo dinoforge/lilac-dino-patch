@@ -1,6 +1,6 @@
 [package]
 name = "dino-native-manager"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 edition = "2021"
 publish = false
 description = "Native Rust LilacAnime patch manager (independent from upstream Electron)"
