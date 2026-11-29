@@ -47,14 +47,15 @@ function adultCatalogMetadataCacheFunctions() {
   const adultCatalogMetadataCacheKey='dinoAdultCatalogVerifiedMetadata';
   const ADULT_CATALOG_METADATA_CACHE_MAX=256;
   const ADULT_CATALOG_METADATA_CACHE_TTL=90*24*60*60*1000;
-  const normalize=loadFunction('normalizeAdultCatalogMetadataRecord','hydrateAdultCatalogMetadataCache');
+  const normalize=loadFunction('normalizeAdultCatalogMetadataRecord','adultCatalogMetadataKey');
+  const key=loadFunction('adultCatalogMetadataKey','hydrateAdultCatalogMetadataCache');
   const context={adultCatalogMetadataCacheKey,ADULT_CATALOG_METADATA_CACHE_MAX,ADULT_CATALOG_METADATA_CACHE_TTL,
-    normalizeAdultCatalogMetadataRecord:normalize};
+    normalizeAdultCatalogMetadataRecord:normalize,adultCatalogMetadataKey:key};
   const hydrate=loadFunction('hydrateAdultCatalogMetadataCache','readAdultCatalogMetadata',context);
   const cache=loadFunction('cacheAdultCatalogMetadata','readAdultCatalogOverrides',{
     ...context,hydrateAdultCatalogMetadataCache:hydrate
   });
-  return {normalize,hydrate,cache,adultCatalogMetadataCacheKey,ADULT_CATALOG_METADATA_CACHE_MAX,ADULT_CATALOG_METADATA_CACHE_TTL};
+  return {normalize,hydrate,cache,key,adultCatalogMetadataCacheKey,ADULT_CATALOG_METADATA_CACHE_MAX,ADULT_CATALOG_METADATA_CACHE_TTL};
 }
 
 test('catalog route reuses app navigation and cards without changing the All view', () => {
@@ -99,17 +100,20 @@ test('verified AniList metadata cache survives reload, expires stale entries, an
   const values=new Map(),storage={get:(key,fallback)=>values.has(key)?values.get(key):fallback,set:(key,value)=>values.set(key,JSON.parse(JSON.stringify(value)))};
   const now=1_800_000_000_000,record={source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:7001,malId:8001,
     year:2022,format:'TV',season:'SUMMER',titles:['Verified Alias','原題'],evidence:{field:'genres',value:'Hentai'}};
+  const sourceBound={...record,anilistId:null,malId:null,matchMethod:'exact-title-year-format',sourceMatch:{
+    provider:'reanime',id:'source-only',workKey:'reanime:source-only',title:'Verified Alias',year:2022,format:'TV',season:'SUMMER'}};
   const catalog={dynamicMetadata:new Map(),metadataCacheLoaded:false};
-  cache([record,{...record,anilistId:0,malId:0},{...record,evidence:{field:'isAdult',value:'true'}}],{storage,catalog,now});
-  assert.equal(catalog.dynamicMetadata.size,1);
+  cache([record,sourceBound,{...record,anilistId:0,malId:0},{...record,evidence:{field:'isAdult',value:'true'}}],{storage,catalog,now});
+  assert.equal(catalog.dynamicMetadata.size,2);
   assert.equal(values.get(adultCatalogMetadataCacheKey).version,1);
-  assert.equal(values.get(adultCatalogMetadataCacheKey).entries.length,1);
+  assert.equal(values.get(adultCatalogMetadataCacheKey).entries.length,2);
 
   const restored={dynamicMetadata:new Map(),metadataCacheLoaded:false};
   hydrate({storage,catalog:restored,now:now+1000});
-  assert.equal(restored.dynamicMetadata.size,1);
+  assert.equal(restored.dynamicMetadata.size,2);
   assert.equal(restored.dynamicMetadata.get('anilist:7001').titles[0],'Verified Alias');
   assert.equal(restored.dynamicMetadata.get('anilist:7001').cachedAt,now);
+  assert.equal(restored.dynamicMetadata.get('source:reanime:source-only').sourceMatch.id,'source-only');
 
   const staleStorage={get:()=>({version:1,entries:[{savedAt:now-ADULT_CATALOG_METADATA_CACHE_TTL-1,record}]})};
   const stale={dynamicMetadata:new Map(),metadataCacheLoaded:false};
@@ -122,6 +126,47 @@ test('verified AniList metadata cache survives reload, expires stale entries, an
   cache(many,{storage,catalog:bounded,now});
   assert.equal(bounded.dynamicMetadata.size,ADULT_CATALOG_METADATA_CACHE_MAX);
   assert.equal(values.get(adultCatalogMetadataCacheKey).entries.length,ADULT_CATALOG_METADATA_CACHE_MAX);
+});
+
+test('successful metadata revalidation clears stale positive entries while unverified failures preserve cache', () => {
+  const {cache}=adultCatalogMetadataCacheFunctions();
+  const values=new Map(),storage={get:(key,fallback)=>values.has(key)?values.get(key):fallback,set:(key,value)=>values.set(key,JSON.parse(JSON.stringify(value)))};
+  const now=1_800_000_000_000,anilist={source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:7010,malId:8010,
+    year:2022,format:'TV',season:'SUMMER',titles:['ID Title'],evidence:{field:'genres',value:'Hentai'}};
+  const sourceBound={...anilist,anilistId:7020,malId:8020,titles:['Source Title'],matchMethod:'exact-title-year-format',sourceMatch:{
+    provider:'reanime',id:'source-key',workKey:'reanime:source-key',title:'Source Title',year:2022,format:'TV',season:'SUMMER'}};
+  const catalog={dynamicMetadata:new Map(),metadataCacheLoaded:false};
+  cache([anilist,sourceBound],{storage,catalog,now});
+  assert.equal(catalog.dynamicMetadata.size,2);
+
+  // An unavailable API response has no revalidation token, so a transient failure cannot erase or replace data.
+  cache([],{storage,catalog,now:now+1});
+  assert.equal(catalog.dynamicMetadata.size,2);
+
+  // Source-key revalidation also clears a title-bound entry whose cache key is its AniList ID.
+  cache([],{storage,catalog,now:now+2,revalidated:{sourceWorkKeys:['reanime:source-key']}});
+  assert.equal(catalog.dynamicMetadata.size,1);
+  assert.equal(catalog.dynamicMetadata.has('anilist:7020'),false);
+  cache([],{storage,catalog,now:now+3,revalidated:{anilistIds:[7010],malIds:[8010]}});
+  assert.equal(catalog.dynamicMetadata.size,0);
+  assert.equal(values.get('dinoAdultCatalogVerifiedMetadata').entries.length,0);
+});
+
+test('title-bound AniList evidence is exact-source scoped and becomes review-required on changed identity fields', () => {
+  const classify=adultCatalogFunctions().classify;
+  const item={provider:'reanime',id:'source-only',mal_id:'reanime:source-only',title:'Verified Alias',
+    title_japanese:'原題',year:2022,type:'TV',season:'SUMMER 2022',anilistId:null,malId:null};
+  const evidence={source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:7001,malId:8001,year:2022,
+    format:'TV',season:'SUMMER',titles:['Verified Alias','原題'],evidence:{field:'genres',value:'Hentai'},
+    matchMethod:'exact-title-year-format',sourceMatch:{provider:'reanime',id:'source-only',workKey:'reanime:source-only',
+      title:'Verified Alias',year:2022,format:'TV',season:'SUMMER'}};
+  assert.equal(classify(item,{verifiedMetadata:[evidence]}).status,'CONFIRMED_HENTAI');
+  assert.equal(classify({...item,id:'other',mal_id:'reanime:other'},{verifiedMetadata:[evidence]}).status,'UNKNOWN');
+  assert.equal(classify({...item,title:'Similar Alias'},{verifiedMetadata:[evidence]}).status,'REVIEW_REQUIRED');
+  assert.equal(classify({...item,year:2023},{verifiedMetadata:[evidence]}).status,'REVIEW_REQUIRED');
+  assert.equal(classify({...item,type:'MOVIE'},{verifiedMetadata:[evidence]}).status,'REVIEW_REQUIRED');
+  assert.equal(classify({...item,anilistId:7002},{verifiedMetadata:[evidence]}).status,'REVIEW_REQUIRED');
+  assert.equal(classify(item,{verifiedMetadata:[{...evidence,evidence:{field:'isAdult',value:'true'}}]}).status,'REVIEW_REQUIRED');
 });
 
 test('classification requires corroborated identity and preserves conflicts and scoped overrides', () => {

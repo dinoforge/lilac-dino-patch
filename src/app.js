@@ -244,7 +244,7 @@ function normalizeAdultCatalogMetadataRecord(record) {
   const anilistId=positiveId(record?.anilistId),malId=positiveId(record?.malId),year=positiveId(record?.year);
   const explicitEvidence=record?.evidence?.field==='genres'&&typeof record.evidence.value==='string'&&
     record.evidence.value.normalize('NFKC').trim().toLowerCase()==='hentai';
-  if(record?.source!=='AniList GraphQL'||record.status!=='CONFIRMED_HENTAI'||(!anilistId&&!malId)||
+  if(record?.source!=='AniList GraphQL'||record.status!=='CONFIRMED_HENTAI'||
     !year||year<1900||year>2100||!explicitEvidence||!Array.isArray(record.titles))return null;
   const titles=[...new Set(record.titles.filter(value=>typeof value==='string').map(value=>value.normalize('NFKC').trim())
     .filter(value=>value.length>0&&value.length<=300))].slice(0,32);
@@ -253,9 +253,34 @@ function normalizeAdultCatalogMetadataRecord(record) {
   const seasons=new Set(['WINTER','SPRING','SUMMER','FALL']);
   const format=typeof record.format==='string'?record.format.slice(0,40):'';
   const season=typeof record.season==='string'?record.season.toUpperCase().slice(0,12):'';
+  const normalizedFormat=formats.has(format)?format:'';
+  const normalizedSeason=seasons.has(season)?season:'';
+  let sourceMatch=null;
+  if(record?.matchMethod==='exact-title-year-format'){
+    const provider=record.sourceMatch?.provider,id=record.sourceMatch?.id;
+    const workKey=typeof id==='string'?`${provider}:${id}`:'';
+    const sourceYear=positiveId(record.sourceMatch?.year);
+    const sourceFormat=typeof record.sourceMatch?.format==='string'?record.sourceMatch.format.toUpperCase():'';
+    const sourceSeason=typeof record.sourceMatch?.season==='string'?record.sourceMatch.season.toUpperCase():'';
+    const sourceTitle=typeof record.sourceMatch?.title==='string'?record.sourceMatch.title.normalize('NFKC').trim():'';
+    if(provider!=='reanime'||typeof id!=='string'||!/^[\p{L}\p{N}._~-]{1,200}$/u.test(id)||
+      record.sourceMatch?.workKey!==workKey||!sourceYear||sourceYear!==year||!formats.has(sourceFormat)||
+      !normalizedFormat||sourceFormat!==normalizedFormat||
+      (sourceSeason&&!seasons.has(sourceSeason))||!sourceTitle||sourceTitle.length>300||
+      !titles.some(title=>title.normalize('NFKC').replace(/\s+/g,' ').toLowerCase()===sourceTitle.replace(/\s+/g,' ').toLowerCase()))return null;
+    sourceMatch={provider,id,workKey,title:sourceTitle,year:sourceYear,format:sourceFormat,season:seasons.has(sourceSeason)?sourceSeason:''};
+  }
+  if(!anilistId&&!malId&&!sourceMatch)return null;
   return {source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId,malId,year,
-    format:formats.has(format)?format:'',season:seasons.has(season)?season:'',titles,
-    evidence:{field:'genres',value:'Hentai'}};
+    format:normalizedFormat,season:normalizedSeason,titles,
+    evidence:{field:'genres',value:'Hentai'},
+    ...(sourceMatch?{matchMethod:'exact-title-year-format',sourceMatch}:{})};
+}
+
+function adultCatalogMetadataKey(record) {
+  if(record?.anilistId)return `anilist:${record.anilistId}`;
+  if(record?.malId)return `mal:${record.malId}`;
+  return record?.sourceMatch?.workKey?`source:${record.sourceMatch.workKey}`:'';
 }
 
 function hydrateAdultCatalogMetadataCache({storage=store,catalog=adultCatalog,now=Date.now()}={}) {
@@ -267,7 +292,8 @@ function hydrateAdultCatalogMetadataCache({storage=store,catalog=adultCatalog,no
   for(const entry of entries){
     const savedAt=Number(entry?.savedAt),record=normalizeAdultCatalogMetadataRecord(entry?.record);
     if(!Number.isSafeInteger(savedAt)||savedAt<=0||savedAt>now+5*60*1000||now-savedAt>ADULT_CATALOG_METADATA_CACHE_TTL||!record)continue;
-    const key=record.anilistId?`anilist:${record.anilistId}`:`mal:${record.malId}`;
+    const key=adultCatalogMetadataKey(record);
+    if(!key)continue;
     catalog.dynamicMetadata.set(key,{...record,cachedAt:savedAt});
   }
 }
@@ -282,13 +308,24 @@ function readAdultCatalogMetadata() {
   } catch { return []; }
 }
 
-function cacheAdultCatalogMetadata(records, {storage=store,catalog=adultCatalog,now=Date.now()}={}) {
+function cacheAdultCatalogMetadata(records, {storage=store,catalog=adultCatalog,now=Date.now(),revalidated={}}={}) {
   if(!Array.isArray(records))return;
   hydrateAdultCatalogMetadataCache({storage,catalog,now});
-  for(const record of records){
-    const normalized=normalizeAdultCatalogMetadataRecord(record);
-    if(!normalized)continue;
-    const key=normalized.anilistId?`anilist:${normalized.anilistId}`:`mal:${normalized.malId}`;
+  const normalizedRecords=records.map(record=>normalizeAdultCatalogMetadataRecord(record)).filter(Boolean);
+  const checkedAniListIds=new Set(Array.isArray(revalidated?.anilistIds)?revalidated.anilistIds.filter(value=>Number.isSafeInteger(value)&&value>0):[]);
+  const checkedMalIds=new Set(Array.isArray(revalidated?.malIds)?revalidated.malIds.filter(value=>Number.isSafeInteger(value)&&value>0):[]);
+  const checkedSourceKeys=new Set(Array.isArray(revalidated?.sourceWorkKeys)
+    ?revalidated.sourceWorkKeys.filter(value=>typeof value==='string'&&/^reanime:[\p{L}\p{N}._~-]{1,200}$/u.test(value)):[]);
+  if(checkedAniListIds.size||checkedMalIds.size||checkedSourceKeys.size){
+    for(const [key,record] of catalog.dynamicMetadata){
+      const staleId=checkedAniListIds.has(record.anilistId)||checkedMalIds.has(record.malId);
+      const staleSource=checkedSourceKeys.has(record.sourceMatch?.workKey);
+      if(staleId||staleSource)catalog.dynamicMetadata.delete(key);
+    }
+  }
+  for(const normalized of normalizedRecords){
+    const key=adultCatalogMetadataKey(normalized);
+    if(!key)continue;
     catalog.dynamicMetadata.set(key,{...normalized,cachedAt:now});
   }
   while(catalog.dynamicMetadata.size>ADULT_CATALOG_METADATA_CACHE_MAX)catalog.dynamicMetadata.delete(catalog.dynamicMetadata.keys().next().value);
@@ -354,7 +391,10 @@ function classifyAdultCatalogItem(item, {verifiedMetadata=[], manual=null}={}) {
     const idFields=['malId','anilistId'];
     const validId=value=>Number.isSafeInteger(value)&&value>0;
     const matchingIds=idFields.filter(key=>validId(item[key])&&item[key]===record[key]);
-    if(!matchingIds.length)continue;
+    const hasSourceIds=idFields.some(key=>validId(item[key]));
+    const boundSource=record.sourceMatch?.provider===identity.provider&&record.sourceMatch?.id===identity.id&&
+      record.sourceMatch?.workKey===identity.workKey;
+    if(!matchingIds.length&&!boundSource)continue;
     const contradictoryId=idFields.some(key=>validId(item[key])&&validId(record[key])&&item[key]!==record[key]);
     const year=Number(item.year);
     const names=Array.isArray(record.titles)?record.titles:[];
@@ -364,13 +404,23 @@ function classifyAdultCatalogItem(item, {verifiedMetadata=[], manual=null}={}) {
     const seasonName=value=>normalize(value).match(/\b(winter|spring|summer|fall)\b/)?.[1]||'';
     const itemSeason=seasonName(item.season),metadataSeason=seasonName(record.season);
     const seasonMismatch=Boolean(itemSeason&&metadataSeason&&itemSeason!==metadataSeason);
-    if(contradictoryId||formatMismatch||seasonMismatch||!Number.isInteger(year)||year<1900||year!==Number(record.year)||
+    const sourceMatchTitle=normalize(record.sourceMatch?.title);
+    const sourceFormat=normalize(record.sourceMatch?.format).replace(/[_-]+/g,' ');
+    const sourceSeason=seasonName(record.sourceMatch?.season);
+    const sourceBoundMismatch=boundSource&&!matchingIds.length&&(
+      hasSourceIds||record.matchMethod!=='exact-title-year-format'||record.source!=='AniList GraphQL'||
+      record.status!=='CONFIRMED_HENTAI'||record.evidence?.field!=='genres'||normalize(record.evidence?.value)!=='hentai'||
+      !Number.isInteger(year)||year<1900||year!==Number(record.sourceMatch?.year)||year!==Number(record.year)||
+      !knownFormats.has(itemFormat)||!knownFormats.has(sourceFormat)||itemFormat!==sourceFormat||
+      Boolean(itemSeason&&sourceSeason&&itemSeason!==sourceSeason)||!titles.includes(sourceMatchTitle)||
+      !names.some(name=>normalize(name)===sourceMatchTitle));
+    if(contradictoryId||formatMismatch||seasonMismatch||sourceBoundMismatch||!Number.isInteger(year)||year<1900||year!==Number(record.year)||
       !names.some(name=>titles.includes(normalize(name)))){
       identityMismatch=true;
       result.evidence.push({source:record.source,basis:'identity-mismatch',ids:matchingIds,formatMismatch,seasonMismatch});
       continue;
     }
-    result.evidence.push({source:record.source,basis:'id-title-year',ids:matchingIds,status:record.status});
+    result.evidence.push({source:record.source,basis:matchingIds.length?'id-title-year':'exact-title-year-format',ids:matchingIds,status:record.status});
   }
   const outcomes=new Set(result.evidence.map(entry=>entry.status).filter(Boolean));
   result.conflict=outcomes.size>1||identityMismatch;
@@ -494,7 +544,7 @@ async function loadAdultCatalogPage() {
       ?await window.lilac.adultCatalogMetadata(page.data):{available:false,records:[]};
     if(request!==adultCatalog.request)return;
     adultCatalog.metadataUnavailable=metadataResult?.available!==true;
-    if(metadataResult?.available===true)cacheAdultCatalogMetadata(metadataResult.records);
+    if(metadataResult?.available===true)cacheAdultCatalogMetadata(metadataResult.records,{revalidated:metadataResult.revalidated});
     const verifiedMetadata=readAdultCatalogMetadata();
     const overrides=readAdultCatalogOverrides(store);
     let newIds=0;
