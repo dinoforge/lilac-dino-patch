@@ -27,6 +27,32 @@ pub fn fail(message: impl Into<String>) -> Box<dyn Error + Send + Sync> {
     io::Error::other(message.into()).into()
 }
 
+#[cfg(any(feature = "gui", test))]
+fn run_bounded_worker<T, F>(name: &'static str, task: F) -> std::result::Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    std::thread::Builder::new()
+        .name(name.into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(task)
+        .map_err(|error| format!("작업 스레드 생성 실패: {error}"))?
+        .join()
+        .map_err(|_| "작업 스레드가 비정상 종료됐습니다.".to_string())
+}
+
+#[cfg(any(feature = "gui", test))]
+fn flatten_manager_probe_result(
+    worker_result: std::result::Result<Option<std::result::Result<(), String>>, String>,
+) -> std::result::Result<(), String> {
+    match worker_result {
+        Ok(Some(result)) => result,
+        Ok(None) => Err("관리자 업데이트 프로브를 처리하지 못했습니다.".to_string()),
+        Err(error) => Err(error),
+    }
+}
+
 fn status_json(value: transaction::Status) -> Value {
     json!({
         "status":value.status,
@@ -163,17 +189,21 @@ fn main() {
     diagnostics::install_panic_hook();
     let args:Vec<String>=std::env::args().skip(1).collect();
     #[cfg(feature="gui")]
-    if let Some(result) = updater_engine::dispatch_manager_probe(&args, |path| {
-        let root = transaction::installed_root(path).map_err(|error| error.to_string())?;
-        let status = transaction::inspect(&root);
-        if status.status.is_empty() || status.status == "PARTIAL_OR_UNKNOWN" {
-            return Err(format!(
-                "기존 패치 상태를 읽을 수 없습니다: {}",
-                status.reason
-            ));
-        }
-        Ok(status.status)
-    }) {
+    if args.first().map(String::as_str) == Some("--dino-update-probe") {
+        let probe_args = args.clone();
+        let result = flatten_manager_probe_result(run_bounded_worker("dino-native-probe", move || {
+            updater_engine::dispatch_manager_probe(&probe_args, |path| {
+                let root = transaction::installed_root(path).map_err(|error| error.to_string())?;
+                let status = transaction::inspect(&root);
+                if status.status.is_empty() || status.status == "PARTIAL_OR_UNKNOWN" {
+                    return Err(format!(
+                        "기존 패치 상태를 읽을 수 없습니다: {}",
+                        status.reason
+                    ));
+                }
+                Ok(status.status)
+            })
+        }));
         if let Err(error) = result {
             diagnostics::write(&format!("update probe failed: {error}"));
             std::process::exit(1);
@@ -229,4 +259,64 @@ fn main() {
     };
     println!("{output}");
     if output["status"]=="BLOCKED" {std::process::exit(1);}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{flatten_manager_probe_result, run_bounded_worker};
+    use crate::transaction;
+
+    #[test]
+    fn bounded_worker_runs_task_on_named_thread() {
+        let thread_name = run_bounded_worker("dino-native-probe-test", || {
+            std::thread::current().name().map(str::to_owned)
+        })
+        .expect("bounded worker should start and join");
+
+        assert_eq!(thread_name.as_deref(), Some("dino-native-probe-test"));
+    }
+
+    #[test]
+    fn bounded_worker_reports_panics_as_errors() {
+        let result = run_bounded_worker("dino-native-probe-panic-test", || {
+            panic!("expected test panic");
+        });
+
+        assert_eq!(result, Err("작업 스레드가 비정상 종료됐습니다.".to_string()));
+    }
+
+    #[test]
+    fn manager_probe_preserves_inner_failure() {
+        assert_eq!(
+            flatten_manager_probe_result(Ok(Some(Err("read-only inspection failed".into())))),
+            Err("read-only inspection failed".into())
+        );
+    }
+
+    #[test]
+    fn manager_probe_rejects_unhandled_dispatch() {
+        assert_eq!(
+            flatten_manager_probe_result(Ok(None)),
+            Err("관리자 업데이트 프로브를 처리하지 못했습니다.".into())
+        );
+    }
+
+    #[test]
+    #[ignore = "read-only test-copy inspection; set DINO_PROBE_TEST_ROOT and isolated APPDATA"]
+    fn test_copy_patch_inspection_completes_on_bounded_worker() {
+        let input = std::path::PathBuf::from(
+            std::env::var_os("DINO_PROBE_TEST_ROOT")
+                .expect("DINO_PROBE_TEST_ROOT must point to a test copy"),
+        );
+        let status = run_bounded_worker("dino-native-probe-test-copy", move || {
+            let root = transaction::installed_root(&input)
+                .map_err(|error| error.to_string())?;
+            Ok::<_, String>(transaction::inspect(&root))
+        })
+        .expect("bounded test-copy inspector should complete")
+        .expect("test-copy path should be valid");
+
+        assert_eq!(status.status, "APPLIED");
+        assert_eq!(status.composition_id.as_deref(), Some("01+02+03"));
+    }
 }
