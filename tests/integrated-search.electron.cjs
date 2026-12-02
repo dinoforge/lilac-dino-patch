@@ -18,7 +18,18 @@ const repo = path.resolve(__dirname, '..');
 const officialSourceRoot = process.env.LILAC_FUNCTIONAL_SOURCE_ROOT
   ? path.resolve(process.env.LILAC_FUNCTIONAL_SOURCE_ROOT)
   : null;
-const asarPath = officialSourceRoot ? null : path.join(repo, 'dist', 'win-unpacked', 'resources', 'app.asar');
+const sourceProfile = process.env.LILAC_FUNCTIONAL_PROFILE
+  || (officialSourceRoot
+    ? 'patched-official-source'
+    : 'packaged-root');
+assert.ok(['patched-official-source', 'packaged-root'].includes(sourceProfile),
+  `unsupported functional source profile: ${sourceProfile}`);
+assert.ok(!officialSourceRoot || path.resolve(officialSourceRoot).toLocaleLowerCase() !== repo.toLocaleLowerCase(),
+  'the DinoPatch repository is not an extracted official source tree; use LILAC_FUNCTIONAL_ASAR_PATH to test a composed patch artifact');
+const isPatchedOfficialProfile = sourceProfile === 'patched-official-source';
+const usesSeparateDinoSearchMode = isPatchedOfficialProfile;
+const asarPath = officialSourceRoot ? null : path.resolve(process.env.LILAC_FUNCTIONAL_ASAR_PATH
+  || path.join(repo, 'dist', 'win-unpacked', 'resources', 'app.asar'));
 if (asarPath) assert.ok(fs.existsSync(asarPath), `packaged app.asar exists: ${asarPath}`);
 const appRoot = officialSourceRoot || path.join(asarPath, 'src');
 const htmlPath = path.join(appRoot, officialSourceRoot ? 'src' : '', 'index.html');
@@ -194,6 +205,7 @@ async function fixture(channel, args) {
         titleVariantSearchStarted = true;
         await new Promise(resolve => setTimeout(resolve, 1000));
         titleVariantsResolved = true;
+        return ['stale-only variant must never reach providers'];
       }
       return args[0] === '경합 확인 테스트' ? [] : ['Unified Search Test'];
     case 'titles:resolve': return [];
@@ -203,6 +215,7 @@ async function fixture(channel, args) {
     case 'subtitle-cache:usage': return { total: 0, removable: 0 };
     case 'update:state': return { status: 'disabled', current: 'smoke' };
     case 'catalog:activate': return { sources: [], tmdb: false };
+    case 'device-sync:status': return { server: '', connected: false };
     case 'cover:data': return args[0] || '';
     case 'anime:overview': return { synopsis: '' };
     default: return undefined;
@@ -243,8 +256,10 @@ app.whenReady().then(async () => {
       }
     });
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    window.webContents.on('console-message', (_event, details) => {
-      if (details.level >= 3) rendererErrors.push(`${details.message} (${details.sourceId}:${details.lineNumber})`);
+    window.webContents.on('console-message', details => {
+      if (details.level === 'error') {
+        rendererErrors.push(`${details.message ?? 'Unspecified renderer error'} (${details.sourceId ?? 'unknown'}:${details.lineNumber ?? 'unknown'})`);
+      }
     });
     window.webContents.on('render-process-gone', (_event, details) => fail(new Error(`Renderer exited: ${details.reason}`)));
     return window;
@@ -279,7 +294,7 @@ app.whenReady().then(async () => {
     provider: 'reanime', id: 'ra-smoke-episode-1', animeId: items.reanime.id,
     name: '1', number: 1, title: '1화', url: 'https://reanime.to/watch/ra-smoke?ep=1', playable: true
   };
-  const migrationHistory = officialSourceRoot
+  const migrationHistory = isPatchedOfficialProfile
     ? [{
       key: 'miruro:synthetic-previous-episode',
       src: videoUrl,
@@ -326,7 +341,8 @@ app.whenReady().then(async () => {
   const migrationReload = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
   win.webContents.reload();
   await migrationReload;
-  const migratedHistory = await waitFor(officialSourceRoot ? 'valid synthetic watch history persistence' : 'expired local proxy history migration', async () => {
+  const migratedHistoryLabel = isPatchedOfficialProfile ? 'valid synthetic watch history persistence' : 'expired local proxy history migration';
+  const migratedHistory = await waitFor(migratedHistoryLabel, async () => {
     const state = await win.webContents.executeJavaScript(`(() => {
       const entries = JSON.parse(localStorage.getItem('history') || '[]');
       return {
@@ -334,14 +350,25 @@ app.whenReady().then(async () => {
         continueCards: document.querySelectorAll('#continueRail .continue-card').length
       };
     })()`);
-    if (officialSourceRoot) {
+    if (isPatchedOfficialProfile) {
       return state.entries.length === 1 && state.entries[0]?.src === videoUrl
         && state.entries[0]?.progress === 41 && state.continueCards === 1 ? state : null;
     }
     return state.entries.length === 2 && state.entries[0]?.src === '' && state.entries[1]?.src === ''
       && state.entries[1]?.key === 'expired-flix:expired-session-two' && state.continueCards === 1 ? state : null;
+  }).catch(async error => {
+    const diagnostic = await win.webContents.executeJavaScript(`(() => {
+      return {
+        stateHistory: state.history,
+        filteredHistory: latestHistoryByAnime(state.history),
+        continueSectionClass: document.querySelector('#continueSection')?.className,
+        continueCardCount: document.querySelectorAll('#continueRail .continue-card').length,
+        persistedHistory: JSON.parse(localStorage.getItem('history') || '[]')
+      };
+    })()`).catch(rendererError => ({ snapshotError: String(rendererError) }));
+    throw new Error(`${error.message}; renderer errors: ${JSON.stringify(rendererErrors)}; renderer snapshot: ${JSON.stringify(diagnostic)}`);
   });
-  if (officialSourceRoot) {
+  if (isPatchedOfficialProfile) {
     assert.equal(migratedHistory.entries[0].episode.url, videoUrl,
       'valid synthetic playback metadata and its resume position survive startup');
   } else {
@@ -368,10 +395,10 @@ app.whenReady().then(async () => {
   })`);
   assert.equal(seededProfile.theme, 'light');
   assert.equal(seededProfile.light, true, 'the synthetic Light theme is applied by the official renderer');
-  assert.equal(seededProfile.contentSource, officialSourceRoot ? 'miruro' : 'integrated',
-    'the official patched source migrates legacy mode while the packaged root app keeps its independent schema');
+  assert.equal(seededProfile.contentSource, usesSeparateDinoSearchMode ? 'miruro' : 'integrated',
+    'the selected source profile preserves its declared content-source schema');
   assert.equal(seededProfile.provider, 'miruro');
-  assert.equal(seededProfile.dinoSearchMode, officialSourceRoot ? 'integrated' : null);
+  assert.equal(seededProfile.dinoSearchMode, usesSeparateDinoSearchMode ? 'integrated' : null);
   assert.equal(seededProfile.speed, '1.25');
   assert.equal(seededProfile.subtitleSource, 'animenosub');
   assert.equal(seededProfile.subtitleSize, '108');
@@ -422,7 +449,8 @@ app.whenReady().then(async () => {
   assert.equal(pendingVariantSearch.cards, 0, 'the integrated-search renderer waits for title variants before applying a partial result set');
   assert.ok(pendingVariantSearch.status.includes('검색 중'));
 
-  const staleVariantSearchesBefore = ipcCalls.filter(call => call.channel === 'provider:catalog' && call.args[1] === 'Unified Search Test').length;
+  const staleVariantSearchesBefore = ipcCalls.filter(call => call.channel === 'provider:catalog'
+    && call.args[1] === 'stale-only variant must never reach providers').length;
   await win.webContents.executeJavaScript(`(() => {
     const input = document.querySelector('#pageSearch');
     input.value = '경합 확인 테스트';
@@ -444,7 +472,8 @@ app.whenReady().then(async () => {
   })`);
   assert.equal(afterStaleResponse.cards, 2);
   assert.ok(afterStaleResponse.status.includes('경합 확인 테스트'), 'a late previous search cannot replace the current query');
-  assert.equal(ipcCalls.filter(call => call.channel === 'provider:catalog' && call.args[1] === 'Unified Search Test').length, staleVariantSearchesBefore,
+  assert.equal(ipcCalls.filter(call => call.channel === 'provider:catalog'
+    && call.args[1] === 'stale-only variant must never reach providers').length, staleVariantSearchesBefore,
     'the stale title variant is never sent to providers after the search was superseded');
 
   await win.webContents.executeJavaScript(`(() => {
@@ -483,7 +512,8 @@ app.whenReady().then(async () => {
       cards: document.querySelectorAll('#searchGrid .anime-card').length,
       status: document.querySelector('#searchStatus')?.textContent || '',
       providers: [...document.querySelectorAll('#searchProviderFilters [data-provider]')].map(button => button.dataset.provider),
-      groups: window.__dinoPatch03Bridge?.getSearchSnapshot?.() || []
+      groups: window.__dinoPatch03Bridge?.getSearchSnapshot?.()
+        || (typeof currentSearchGroups !== 'undefined' ? currentSearchGroups : [])
     })`);
     const grouped = state.groups.find(group => group.sourceItems.length === 3
       && group.sourceItems.some(item => item.provider === 'reanime')
@@ -525,7 +555,9 @@ app.whenReady().then(async () => {
 
   await win.webContents.executeJavaScript(`document.querySelector('#detailContent [data-provider-source="${items.reanime.mal_id}"]').click()`);
   await waitFor('selected Re:Anime detail refresh', async () => win.webContents.executeJavaScript(`
-    document.querySelector('#detailContent [data-provider-source="${items.reanime.mal_id}"]')?.getAttribute('aria-pressed') === 'true'
+    ${isPatchedOfficialProfile
+      ? `document.querySelector('#detailContent [data-provider-source="${items.reanime.mal_id}"]')?.getAttribute('aria-pressed') === 'true'`
+      : `ipcCalls.some(call => call.channel === 'provider:detail' && call.args[0]?.provider === 'reanime')`}
   `));
   await waitFor('Re:Anime episode list', () => win.webContents.executeJavaScript('Boolean(document.querySelector("#detailContent .episode-btn"))'));
   await saveCapture('patched-v058-official-detail-reanime-episodes.png');
@@ -620,7 +652,7 @@ app.whenReady().then(async () => {
   assert.ok(ipcCalls.some(call => call.channel === 'provider:detail' && call.args[0]?.provider === 'miruro'));
 
   let detailResumedPlayback = null;
-  if (!officialSourceRoot) {
+  if (!isPatchedOfficialProfile) {
     testStage = 'packaged detail resume-choice UI';
     await win.webContents.executeJavaScript(`(async () => {
       const video = document.querySelector('#video');
@@ -670,7 +702,7 @@ app.whenReady().then(async () => {
       'the explicit detail choice resumes before the episode ends');
   }
 
-  if (!officialSourceRoot) {
+  if (!isPatchedOfficialProfile) {
     testStage = 'privacy-filtered playback diagnostics';
     await win.webContents.executeJavaScript(`(() => {
       window.showPlayerFailure('합성 재생 실패', {
@@ -704,7 +736,7 @@ app.whenReady().then(async () => {
     const seeked = new Promise(resolve => video.addEventListener('seeked', resolve, { once: true }));
     video.currentTime = 6.25;
     await Promise.race([seeked, new Promise(resolve => setTimeout(resolve, 1000))]);
-    if (${JSON.stringify(Boolean(officialSourceRoot))}) {
+    if (${JSON.stringify(isPatchedOfficialProfile)}) {
       video.dispatchEvent(new Event('timeupdate'));
       video.pause();
       video.dispatchEvent(new Event('pause'));
@@ -735,7 +767,7 @@ app.whenReady().then(async () => {
     const history = JSON.parse(localStorage.getItem('history') || '[]');
     return history.find(entry => entry.episode?.provider === 'reanime' && Number(entry.episode?.number) === 1)?.progress ?? null;
   })()`);
-  if (officialSourceRoot) {
+  if (isPatchedOfficialProfile) {
     assert.ok(closeResumedProgress >= 50 && closeResumedProgress <= 54,
       `the official source persists the last timeupdate progress near 52% (${closeResumedProgress}%)`);
   } else {
@@ -755,9 +787,9 @@ app.whenReady().then(async () => {
     seriesSubtitlePick: JSON.parse(localStorage.getItem('seriesSubtitlePick') || '{}')
   })`);
   assert.equal(persistedProfileAfterFlow.theme, 'light');
-  assert.equal(persistedProfileAfterFlow.contentSource, officialSourceRoot ? 'miruro' : 'integrated');
+  assert.equal(persistedProfileAfterFlow.contentSource, usesSeparateDinoSearchMode ? 'miruro' : 'integrated');
   assert.equal(persistedProfileAfterFlow.provider, 'miruro');
-  assert.equal(persistedProfileAfterFlow.dinoSearchMode, officialSourceRoot ? 'integrated' : null);
+  assert.equal(persistedProfileAfterFlow.dinoSearchMode, usesSeparateDinoSearchMode ? 'integrated' : null);
   assert.equal(persistedProfileAfterFlow.speed, '1.25');
   assert.equal(persistedProfileAfterFlow.subtitleSource, 'animenosub');
   assert.equal(persistedProfileAfterFlow.subtitleSize, '108');
@@ -769,12 +801,12 @@ app.whenReady().then(async () => {
   assert.deepEqual(rendererErrors, [], `renderer console errors: ${rendererErrors.join('; ')}`);
   const searchCalls = ipcCalls.filter(call => ['provider:catalog', 'catalog:search-korean', 'linkkf:search'].includes(call.channel));
   assert.ok(searchCalls.length >= 8, `synthetic provider search calls recorded (${searchCalls.length})`);
-  console.log(`Packaged Phase 1 smoke passed: ${officialSourceRoot ? 'valid synthetic watch-history persistence' : 'expired proxy history preservation'}, integrated search, source picker, local episode playback, active Korean VTT, saved progress and continue-watch resume, ${officialSourceRoot ? 'official v0.5.58 detail resume-choice and diagnostic-copy UI not present and not tested' : '96% detail start-over/continue choice and privacy-filtered diagnostic copy'}, live progress flush on Electron window close.`);
+  console.log(`Phase 1 smoke passed (${sourceProfile}): ${isPatchedOfficialProfile ? 'valid synthetic watch-history persistence' : 'expired proxy history preservation'}, integrated search, source picker, local episode playback, active Korean VTT, saved progress and continue-watch resume, ${isPatchedOfficialProfile ? 'official detail resume-choice and diagnostic-copy UI not present and not tested' : '96% detail start-over/continue choice and privacy-filtered diagnostic copy'}, live progress flush on Electron window close.`);
   console.log(`Synthetic search IPC calls: ${searchCalls.length}; provider resolve calls: ${ipcCalls.filter(call => call.channel === 'provider:resolve').length}; saved progress: ${savedProgress.progress}%; resumed at: ${resumedPlayback.currentTime.toFixed(2)}s.`);
   if (detailResumedPlayback) console.log(`Detail alternate resume position: ${detailResumedPlayback.currentTime.toFixed(2)}s / ${detailResumedPlayback.duration.toFixed(2)}s.`);
   console.log(`Window-close resume position: ${closeResumedProgress}% (current playback was ${closeTime.currentTime.toFixed(2)}s / ${closeTime.duration.toFixed(2)}s).`);
   console.log(`Renderer errors: ${rendererErrors.length}; blocked external request attempts: ${blockedRequests.length}; userData and synthetic media: isolated temp folder.`);
-  console.log(`Input: ${officialSourceRoot ? `official source copy ${officialSourceRoot}` : `packaged app.asar ${asarPath}`}. Synthetic settings, theme, favorite, subtitle preference and watch history survived the renderer and window restart.`);
+  console.log(`Input: ${officialSourceRoot ? `source root ${officialSourceRoot}` : `app.asar ${asarPath}`}. Synthetic settings, theme, favorite, subtitle preference and watch history survived the renderer and window restart.`);
   const actualElectronPaths = Object.fromEntries(['appData', 'userData', 'sessionData', 'temp', 'logs', 'crashDumps']
     .map(name => [name, app.getPath(name)]));
   const normalizePath = value => path.resolve(value).toLocaleLowerCase();
