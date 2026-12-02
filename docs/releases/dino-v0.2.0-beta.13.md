@@ -16,7 +16,8 @@
 - 생성한 Beta 13 ASAR 계약 검사: 01 r3, 02 r5, 01+02 r7 각각 통과. 결과는 등록 SHA-256과 일치합니다.
 - 격리 transaction 전환·복원 검사: 기존 02 r4→r5, 01+02 r6→r7, 01+02 r7→01 r3 및 공식 원본 복원 통과.
 - Electron phase-1 synthetic smoke: 이어보기 저장·복원, 통합 검색, 공급원 선택, 합성 로컬 미디어 재생 및 창 종료 시 기록 저장 통과.
-- 최종 Release EXE의 읽기 전용 검사: 공식 v0.5.65 테스트 복사본에서 `UNPATCHED` 확인, 원본 ASAR 해시 유지.
+- 최종 Release EXE: 버전, x64 PE 형식, GUI/CUI subsystem, SHA-256 및 동적 CRT 의존성 확인.
+- 최신 r5/r7 등록 빌드에서 Release EXE로 공식 테스트 ASAR를 다시 `inspect`하는 검사는 실행하지 않았습니다. 실제 LilacAnime 설치본은 변경하지 않았습니다.
 - 전체 Rust 및 전체 Node 회귀 테스트는 이번 최종 빌드 과정에서 다시 실행하지 않았습니다.
 
 ## 알려진 제한
