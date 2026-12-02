@@ -1149,15 +1149,18 @@ async function doSearch(query) {
       search:(provider,text)=>provider==='linkkf'?window.lilac.linkkfSearch(text):window.lilac.providerCatalog(provider,text),
       localSearch:searchKoreanCatalog
     };
-    const first=await LilacIntegratedSearch.searchProviders({...searchOptions,query});if(token!==doSearch.token)return;applyIntegratedSearchResult(first);
+    const first=await LilacIntegratedSearch.searchProviders({...searchOptions,query});if(token!==doSearch.token)return;
     const missingProviders=LilacIntegratedSearch.providersNeedingTitleVariants(first,searchOptions.providers);
-    if(!missingProviders.length)return;
+    if(!missingProviders.length){applyIntegratedSearchResult(first);return}
     $('#searchStatus').textContent+=' · 다른 제목 표기 준비 중';
     const variants=await window.lilac.titleVariants(query).then(values=>Array.isArray(values)?values:[]).catch(()=>[]);if(token!==doSearch.token)return;
     const terms=LilacIntegratedSearch.titleVariantTerms({query,variants,limit:3});
-    if(!terms.length){$('#searchStatus').textContent=$('#searchStatus').textContent.replace(' · 다른 제목 표기 준비 중','');return}
+    if(!terms.length){applyIntegratedSearchResult(first);return}
     $('#searchStatus').textContent=$('#searchStatus').textContent.replace('다른 제목 표기 준비 중','다른 제목 표기도 찾는 중');
-    const extra=await LilacIntegratedSearch.searchProviders({...searchOptions,providers:missingProviders,query:'',terms,localSearch:async()=>null});if(token!==doSearch.token)return;
+    let extra;
+    try{extra=await LilacIntegratedSearch.searchProviders({...searchOptions,providers:missingProviders,query:'',terms,localSearch:async()=>null})}
+    catch(error){if(token!==doSearch.token)return;applyIntegratedSearchResult(first);$('#searchStatus').textContent+=' · 다른 제목 표기 검색은 실패했어요';return}
+    if(token!==doSearch.token)return;
     applyIntegratedSearchResult(LilacIntegratedSearch.mergeSearchResults(first,extra));
   }catch(error){if(token===doSearch.token)$('#searchStatus').textContent=`검색 준비 실패: ${String(error?.message||error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}`;}
 }
@@ -1896,6 +1899,7 @@ function translateJimaku(provider='cloud',manual=false){const subtitle=currentPl
 // The one 번역 row translates the subtitle on screen: the picked Jimaku file, or the picked track.
 const translateShown=provider=>{beginSubtitleSelection();const kind=translatableSubtitle(),button=provider==='local'?$('#translateNowLocal'):$('#translateNow'),again=retranslatable();if(again)return runTranslation({file:async()=>({path:again.from}),name:again.fromName||'자막',button,provider,manual:true,fresh:true});if(kind==='jimaku')return translateJimaku(provider,true);if(kind==='user'){const path=currentSubtitle.path;return runTranslation({file:async()=>({path}),name:'내 자막',button,provider,manual:true})}if(kind==='whisper'){const path=currentSubtitle.path;return runTranslation({file:async()=>({path}),name:'Whisper',button,provider,manual:true,linesKey:path})}return translateSubtitleTrack(provider,true)};
 function manualChatgptIsCurrent(state=manualChatgptTranslation){return Boolean(state&&state.requestId===playbackRequestId&&state.selectionRequestId===subtitleSelectionRequestId&&state.sourcePath===currentSubtitle?.path&&state.episodeKey===subtitleStoreKey())}
+let manualChatgptTranslation=null,manualChatgptPanelOpen=false;
 let manualChatgptPrefs={autoCleanup:true,cleanupTiming:'immediate'},manualChatgptCleanupTimer=null;
 const manualChatgptStatusText={ready:'준비 중', 'awaiting-response':'ChatGPT 응답 대기',validating:'결과 검사 중',error:'오류 · 작업 보존',cancelled:'중단됨 · 이어하기 가능',saving:'저장 중',completed:'완료'};
 function ensureManualChatgptControls(){
@@ -1951,6 +1955,7 @@ function renderManualChatgptPanel(){
   if(state&&!manualChatgptIsCurrent(state)){manualChatgptTranslation=null;manualChatgptPanelOpen=false;state=null}
   ensureManualChatgptControls();
   const row=$('#manualChatgptRow'),panel=$('#manualChatgptPanel'),available=Boolean(translatableSubtitle());
+  if(!row||!panel||!$('#translateChatgpt'))return;
   row.classList.toggle('hidden',!available&&!state);
   panel.classList.toggle('hidden',!state||!manualChatgptPanelOpen);
   $('#translateChatgpt').textContent=state?'ChatGPT 번역 계속':'ChatGPT 수동 번역';
@@ -2048,14 +2053,14 @@ async function applyManualChatgptBatch(){
   if(state.index<state.batches.length){$('#manualChatgptStatus').textContent=state.message;renderManualChatgptPanel();return}
   return saveManualChatgptResult(state);
 }
-$('#translateChatgpt').onclick=startManualChatgptTranslation;
-$('#manualChatgptCopyOpen').onclick=copyManualChatgptPrompt;
-$('#manualChatgptApply').onclick=applyManualChatgptBatch;
-$('#manualChatgptClose').onclick=()=>{manualChatgptPanelOpen=false;renderManualChatgptPanel()};
-$('#manualChatgptCancel').onclick=async()=>{const state=manualChatgptTranslation;if(state){clearTimeout(state.answerSaveTimer);state.answer=$('#manualChatgptAnswer').value;state.status='cancelled';state.message='작업을 중단했습니다. 번역한 문장과 응답은 저장되어 다시 이어할 수 있습니다.';await persistManualChatgptSession(state,'cancelled')}manualChatgptTranslation=null;manualChatgptPanelOpen=false;$('#manualChatgptStatus').textContent=state?.message||'작업을 중단했습니다.';renderManualChatgptPanel()};
+$('#translateChatgpt')?.addEventListener('click',startManualChatgptTranslation);
+$('#manualChatgptCopyOpen')?.addEventListener('click',copyManualChatgptPrompt);
+$('#manualChatgptApply')?.addEventListener('click',applyManualChatgptBatch);
+$('#manualChatgptClose')?.addEventListener('click',()=>{manualChatgptPanelOpen=false;renderManualChatgptPanel()});
+$('#manualChatgptCancel')?.addEventListener('click',async()=>{const state=manualChatgptTranslation;if(state){clearTimeout(state.answerSaveTimer);state.answer=$('#manualChatgptAnswer')?.value||state.answer||'';state.status='cancelled';state.message='작업을 중단했습니다. 번역한 문장과 응답은 저장되어 다시 이어할 수 있습니다.';await persistManualChatgptSession(state,'cancelled')}manualChatgptTranslation=null;manualChatgptPanelOpen=false;const status=$('#manualChatgptStatus');if(status)status.textContent=state?.message||'작업을 중단했습니다.';renderManualChatgptPanel()});
 async function discardManualChatgptSession(){const state=manualChatgptTranslation;if(!state||state.busy||!confirm('이 회차의 미완료 번역 작업과 임시 응답을 삭제할까요? 저장된 한국어 자막은 삭제되지 않습니다.'))return;clearTimeout(state.answerSaveTimer);try{await window.lilac.removeManualTranslationSession?.(state.episodeKey,state.sourceFingerprint);manualChatgptTranslation=null;manualChatgptPanelOpen=false;$('#manualChatgptAnswer').value='';$('#manualChatgptStatus').textContent='미완료 작업을 삭제했습니다. 저장된 자막은 유지했습니다.';renderManualChatgptPanel()}catch(error){state.message=`임시 작업을 삭제하지 못했습니다: ${ipcMessage(error)}`;state.status='error';renderManualChatgptPanel()}}
-$('#manualChatgptAnswer').addEventListener('input',()=>{const state=manualChatgptTranslation;if(!manualChatgptIsCurrent(state))return;state.answer=$('#manualChatgptAnswer').value;clearTimeout(state.answerSaveTimer);state.answerSaveTimer=setTimeout(()=>{void persistManualChatgptSession(state,state.status)},250)});
-$('#manualChatgptAnswer').addEventListener('blur',()=>{const state=manualChatgptTranslation;if(manualChatgptIsCurrent(state))void persistManualChatgptSession(state,state.status)});
+$('#manualChatgptAnswer')?.addEventListener('input',()=>{const state=manualChatgptTranslation;if(!manualChatgptIsCurrent(state))return;state.answer=$('#manualChatgptAnswer').value;clearTimeout(state.answerSaveTimer);state.answerSaveTimer=setTimeout(()=>{void persistManualChatgptSession(state,state.status)},250)});
+$('#manualChatgptAnswer')?.addEventListener('blur',()=>{const state=manualChatgptTranslation;if(manualChatgptIsCurrent(state))void persistManualChatgptSession(state,state.status)});
 window.addEventListener('beforeunload',()=>{const state=manualChatgptTranslation;if(state){clearTimeout(state.answerSaveTimer);void persistManualChatgptSession(state,state.status)}});
 $('#translateNow').onclick=event=>cancelButtonRun(event.currentTarget)||translateShown('cloud');$('#translateNowLocal').onclick=event=>cancelButtonRun(event.currentTarget)||translateShown('local');
 // A jump while the subtitle on screen is translated: its run translates from there next.

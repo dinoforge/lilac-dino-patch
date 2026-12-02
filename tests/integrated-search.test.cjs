@@ -59,6 +59,22 @@ test('a unique MAL ID bridges an AniList item and an item without an AniList ID'
   assert.deepEqual(groups[0].sourceItems.map(source => source.provider), ['reanime', 'animenosub']);
 });
 
+test('a compatible source carrying both external IDs joins groups linked by separate IDs', () => {
+  const groups = groupResults([
+    item('reanime', 'anilist-only', { anilistId: 100, title: '일본어 제목', year: 2024, type: 'TV' }),
+    item('animenosub', 'mal-only', { malId: 900, title: 'English listing title', year: 2024, type: 'TV' }),
+    item('miruro', 'bridge', { anilistId: 100, malId: 900, title: '공급원 표기 제목', year: 2024, type: 'TV' })
+  ]);
+
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].sourceItems.map(source => source.provider).sort(), ['animenosub', 'miruro', 'reanime']);
+  assert.deepEqual(groups[0].sourceItems.map(({ provider, mal_id }) => [provider, mal_id]).sort(), [
+    ['animenosub', 'animenosub:mal-only'], ['miruro', 'miruro:bridge'], ['reanime', 'reanime:anilist-only']
+  ]);
+  assert.deepEqual(new Set(groups[0].sourceItems.map(source => source.anilistId).filter(Boolean)), new Set([100]));
+  assert.deepEqual(new Set(groups[0].sourceItems.map(source => source.malId).filter(Boolean)), new Set([900]));
+});
+
 test('ambiguous MAL bridges stay separate and standalone Linkkf is excluded from aggregation', () => {
   const groups = groupResults([
     item('reanime', 'a', { anilistId: 100, malId: 900 }),
@@ -302,7 +318,11 @@ test('search UI loads the grouping model before app code and routes source chang
   assert.ok(htmlSource.indexOf('src="integrated-search.js"') < htmlSource.indexOf('src="app.js"'));
   assert.match(appSource, /LilacIntegratedSearch\.searchProviders\(/);
   assert.match(appSource, /const first=await LilacIntegratedSearch\.searchProviders\(\{\.\.\.searchOptions,query\}\)/);
-  assert.match(appSource, /const extra=await LilacIntegratedSearch\.searchProviders\(\{\.\.\.searchOptions,providers:missingProviders,query:'',terms,localSearch:async\(\)=>null\}\)/);
+  assert.match(appSource, /extra=await LilacIntegratedSearch\.searchProviders\(\{\.\.\.searchOptions,providers:missingProviders,query:'',terms,localSearch:async\(\)=>null\}\)/);
+  assert.match(appSource, /catch\(error\)\{if\(token!==doSearch\.token\)return;applyIntegratedSearchResult\(first\);\$\('#searchStatus'\)\.textContent\+=' · 다른 제목 표기 검색은 실패했어요';return\}/,
+    'a failed optional title-variant request preserves the primary provider results');
+  assert.match(appSource, /applyIntegratedSearchResult\(LilacIntegratedSearch\.mergeSearchResults\(first,extra\)\)/,
+    'the renderer merges title variants only after the additional provider search resolves');
   assert.match(appSource, /LilacIntegratedSearch\.chooseSource\(group,\{provider:sourceId\?'all':currentSearchFilter,preferredProvider:state\.source,sourceId:requestedSourceId,preferredSourceProvider:sourceId\?'':savedPreference\?\.provider\}\)/);
   assert.match(appSource, /openDetail\(button\.dataset\.detailSource,\{groupKey:group\.groupKey,sourceId:button\.dataset\.detailSource,rememberSource:true\}\)/);
   assert.match(appSource, /function showHomeList\(list,label\)\{invalidateIntegratedSearch\(\);switchView\('search'\);hideIntegratedSearchFilters\(\);\$\('#filterBar'\)\.classList\.toggle\('hidden',state\.source!=='linkkf'\)/);

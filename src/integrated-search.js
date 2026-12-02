@@ -254,6 +254,17 @@
     return Boolean(aAni && bAni && aAni === bAni || aMal && bMal && aMal === bMal);
   }
 
+  function canMergeThroughExternalId(groups, bridge) {
+    if (groups.length < 2 || !groups.every(group => group.items.some(item => sharesExternalId(item, bridge)))) return false;
+    const items = [...groups.flatMap(group => group.items), bridge];
+    for (let left = 0; left < items.length; left++) {
+      for (let right = left + 1; right < items.length; right++) {
+        if (!externalIdsCompatible(items[left], items[right]) || !metadataCompatible(items[left], items[right])) return false;
+      }
+    }
+    return true;
+  }
+
   function preferenceKeys(items, groupKey) {
     const keys = [groupKey];
     const anilistIds = new Set(items.map(item => stableId(item.anilistId ?? item.anilist_id)).filter(Boolean));
@@ -283,7 +294,14 @@
       const matches = grouped.filter(group => group.items.every(member => externalIdsCompatible(member, item)
         && metadataCompatible(member, item)) && group.items.some(member => (member.provider !== item.provider || sharesExternalId(member, item)) && identityMatch(member, item)));
       if (matches.length === 1) matches[0].items.push(item);
-      else grouped.push({ items: [item], firstIndex: index });
+      else if (canMergeThroughExternalId(matches, item)) {
+        const target = matches[0], matched = new Set(matches);
+        for (const group of matches.slice(1)) target.items.push(...group.items);
+        target.items.push(item);
+        for (let groupIndex = grouped.length - 1; groupIndex >= 0; groupIndex--) {
+          if (grouped[groupIndex] !== target && matched.has(grouped[groupIndex])) grouped.splice(groupIndex, 1);
+        }
+      } else grouped.push({ items: [item], firstIndex: index });
     });
 
     const providerRank = new Map(PROVIDERS.map((provider, index) => [provider, index]));
