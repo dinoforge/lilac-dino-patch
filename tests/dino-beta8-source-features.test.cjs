@@ -221,7 +221,7 @@ test('detail classification actions persist provider-scoped choices and hydrate 
   assert.equal(catalog.items.has(sources[0].mal_id),true);
   assert.equal(readOverrides(storage).get('animenosub:same-title').item.url,'https://animenosub.to/anime/same-title/');
 
-  const restored={items:new Map(),classifications:new Map()};
+  const restored={items:new Map(),classifications:new Map(),metadataRetryItems:new Map(),metadataRetrying:false,loading:false,done:false,metadataUnavailable:false};
   hydrate({storage,catalog:restored,verifiedMetadata:[]});
   assert.equal(restored.items.size,4);
   assert.equal(restored.items.get('linkkf:82').adultCatalogManual,true);
@@ -424,6 +424,122 @@ test('adult tab connects paged RE:Anime IDs to transient trusted metadata before
   $('#adultCatalogSearch').oninput();
   assert.deepEqual(rendered,['reanime:mapped-series']);
   assert.equal(vm.runInContext('adultCatalog.metadataUnavailable',vmContext),false);
+});
+
+test('adult catalog keeps failed metadata retryable after pagination ends and preserves manual decisions', async () => {
+  const elements=new Map(),rendered=[];
+  const $=selector=>{
+    if(!elements.has(selector)){
+      const element={value:'',textContent:'',disabled:false,hidden:false,classList:{toggle(_name,hidden){element.hidden=hidden;}}};
+      elements.set(selector,element);
+    }
+    return elements.get(selector);
+  };
+  const pageItems=[
+    {provider:'reanime',id:'automatic',mal_id:'reanime:automatic',title:'Automatic Work',anilistId:101,year:2020,type:'TV',season:'SUMMER 2020',genres:[]},
+    {provider:'reanime',id:'manual',mal_id:'reanime:manual',title:'Manual Work',anilistId:202,year:2020,type:'TV',season:'SUMMER 2020',genres:[]},
+  ];
+  const localSettings=new Map([['dinoAdultCatalogOverrides',{version:1,entries:[{workKey:'reanime:manual',action:'exclude'}]}]]);
+  let providerCalls=0,metadataCalls=0,retryMetadata;
+  const context={
+    $,store:{get:(key,fallback)=>localSettings.get(key)??fallback,set:(key,value)=>localSettings.set(key,value)},
+    normalizeSearchText:value=>String(value||'').toLowerCase(),
+    normalizeAdultCatalogText:value=>String(value||'').normalize('NFKC').toLowerCase().trim(),
+    titleOf:item=>item.title,
+    renderCards:(_target,items)=>rendered.splice(0,rendered.length,...items.map(item=>item.mal_id)),
+    adultCatalogIdentity:item=>({provider:item.provider,id:String(item.id),workKey:item.mal_id}),
+    window:{lilac:{
+      providerCatalog:async()=>{providerCalls++;return {data:pageItems,total:pageItems.length,done:true};},
+      adultCatalogMetadata:async()=>{
+        metadataCalls++;
+        if(metadataCalls===1)return {available:false,records:[]};
+        if(metadataCalls===2)return new Promise(resolve=>{retryMetadata=resolve;});
+        return {available:true,records:[{source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:101,year:2020,
+          format:'TV',season:'SUMMER',titles:['Automatic Work'],evidence:{field:'genres',value:'Hentai'}}]};
+      },
+    }},
+  };
+  const start=app.indexOf('const adultCatalog='),end=app.indexOf('function toggleLibrary(',start);
+  assert.ok(start>=0&&end>start);
+  const vmContext=vm.createContext(context);
+  vm.runInContext(app.slice(start,end),vmContext);
+  await $('#adultCatalogMore').onclick();
+  assert.equal(providerCalls,1);
+  assert.equal($('#adultCatalogMore').hidden,true);
+  assert.equal($('#adultCatalogMetadataRetry').hidden,false);
+  assert.equal($('#adultCatalogMetadataRetry').disabled,false);
+  assert.equal(vm.runInContext('adultCatalog.metadataUnavailable',vmContext),true);
+  assert.match($('#adultCatalogStatus').textContent,/분류/);
+
+  const firstRetry=$('#adultCatalogMetadataRetry').onclick();
+  const duplicateRetry=$('#adultCatalogMetadataRetry').onclick();
+  assert.equal(metadataCalls,2);
+  assert.equal($('#adultCatalogMetadataRetry').disabled,true);
+  assert.equal($('#adultCatalogMore').disabled,true);
+  retryMetadata({available:false,records:[]});
+  await Promise.all([firstRetry,duplicateRetry]);
+  assert.equal($('#adultCatalogMetadataRetry').hidden,false);
+  assert.equal($('#adultCatalogMetadataRetry').disabled,false);
+  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),2);
+
+  await $('#adultCatalogMetadataRetry').onclick();
+  assert.equal(providerCalls,1,'retry must not fetch the catalog page again');
+  assert.equal(metadataCalls,3);
+  assert.equal(vm.runInContext('adultCatalog.metadataUnavailable',vmContext),false);
+  assert.equal($('#adultCatalogMetadataRetry').hidden,true);
+  assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:automatic').status",vmContext),'CONFIRMED_HENTAI');
+  assert.equal(vm.runInContext("adultCatalog.items.has('reanime:automatic')",vmContext),true);
+  assert.deepEqual(rendered,['reanime:automatic']);
+  assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:manual').manual",vmContext),'exclude');
+});
+
+test('adult catalog metadata retry batches stay within the adapter limit and retain only failed batches', async () => {
+  const elements=new Map(),rendered=[];
+  const $=selector=>{
+    if(!elements.has(selector)){
+      const element={value:'',textContent:'',disabled:false,hidden:false,classList:{toggle(_name,hidden){element.hidden=hidden;}}};
+      elements.set(selector,element);
+    }
+    return elements.get(selector);
+  };
+  const pageItems=Array.from({length:40},(_,index)=>({provider:'reanime',id:`work-${index}`,mal_id:`reanime:work-${index}`,
+    title:`Work ${index}`,anilistId:1000+index,year:2020,type:'TV',season:'SUMMER 2020',genres:[]}));
+  const requestedSizes=[];
+  let providerCalls=0,metadataCalls=0;
+  const context={
+    $,store:{get:(_key,fallback)=>fallback,set(){}},
+    normalizeSearchText:value=>String(value||'').toLowerCase(),titleOf:item=>item.title,
+    normalizeAdultCatalogText:value=>String(value||'').normalize('NFKC').toLowerCase().trim(),
+    renderCards:(_target,items)=>rendered.splice(0,rendered.length,...items.map(item=>item.mal_id)),
+    adultCatalogIdentity:item=>({provider:item.provider,id:String(item.id),workKey:item.mal_id}),
+    window:{lilac:{
+      providerCatalog:async()=>{providerCalls++;return {data:pageItems,total:pageItems.length,done:true};},
+      adultCatalogMetadata:async items=>{
+        requestedSizes.push(items.length);
+        metadataCalls++;
+        if(metadataCalls===1||metadataCalls===3)return {available:false,records:[]};
+        if(metadataCalls===2)return {available:true,records:[{source:'AniList GraphQL',status:'CONFIRMED_HENTAI',
+          anilistId:1000,year:2020,format:'TV',season:'SUMMER',titles:['Work 0'],evidence:{field:'genres',value:'Hentai'}}]};
+        return {available:true,records:[]};
+      },
+    }},
+  };
+  const start=app.indexOf('const adultCatalog='),end=app.indexOf('function toggleLibrary(',start);
+  assert.ok(start>=0&&end>start);
+  const vmContext=vm.createContext(context);
+  vm.runInContext(app.slice(start,end),vmContext);
+  await $('#adultCatalogMore').onclick();
+  await $('#adultCatalogMetadataRetry').onclick();
+  assert.deepEqual(requestedSizes,[40,36,4]);
+  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),4);
+  assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:work-0').status",vmContext),'CONFIRMED_HENTAI');
+  assert.equal(vm.runInContext('adultCatalog.metadataUnavailable',vmContext),true);
+  await $('#adultCatalogMetadataRetry').onclick();
+  assert.deepEqual(requestedSizes,[40,36,4,4]);
+  assert.equal(providerCalls,1);
+  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),0);
+  assert.equal(vm.runInContext('adultCatalog.metadataUnavailable',vmContext),false);
+  assert.equal($('#adultCatalogMetadataRetry').hidden,true);
 });
 
 test('2x HLS buffer stays at the measured 60-second baseline', {

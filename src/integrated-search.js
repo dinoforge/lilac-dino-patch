@@ -175,6 +175,15 @@
     return Number.isSafeInteger(id) && id > 0 ? String(id) : '';
   }
 
+  function stableIds(item, primary, alternate) {
+    return [...new Set([stableId(item?.[primary]), stableId(item?.[alternate])].filter(Boolean))];
+  }
+
+  function stableIdAlias(item, primary, alternate) {
+    const ids = stableIds(item, primary, alternate);
+    return ids.length === 1 ? ids[0] : '';
+  }
+
   const titleKey = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
   function aliases(item = {}) {
     const values = [item.displayTitle, item.title, item.title_english, item.title_japanese, item.title_native, item.title_original,
@@ -214,9 +223,11 @@
   }
 
   function externalIdsCompatible(a, b) {
-    const aAni = stableId(a?.anilistId ?? a?.anilist_id), bAni = stableId(b?.anilistId ?? b?.anilist_id);
-    const aMal = stableId(a?.malId ?? a?.mal_id_external), bMal = stableId(b?.malId ?? b?.mal_id_external);
-    return !(aAni && bAni && aAni !== bAni) && !(aMal && bMal && aMal !== bMal);
+    const aAni = stableIds(a, 'anilistId', 'anilist_id'), bAni = stableIds(b, 'anilistId', 'anilist_id');
+    const aMal = stableIds(a, 'malId', 'mal_id_external'), bMal = stableIds(b, 'malId', 'mal_id_external');
+    if (aAni.length > 1 || bAni.length > 1 || aMal.length > 1 || bMal.length > 1) return false;
+    return !(aAni.length && bAni.length && aAni[0] !== bAni[0])
+      && !(aMal.length && bMal.length && aMal[0] !== bMal[0]);
   }
 
   function metadataCompatible(a, b, { aliasMatch = false } = {}) {
@@ -241,16 +252,16 @@
 
   function identityMatch(a, b) {
     if (!externalIdsCompatible(a, b) || !metadataCompatible(a, b)) return false;
-    const aAni = stableId(a?.anilistId ?? a?.anilist_id), bAni = stableId(b?.anilistId ?? b?.anilist_id);
-    const aMal = stableId(a?.malId ?? a?.mal_id_external), bMal = stableId(b?.malId ?? b?.mal_id_external);
+    const aAni = stableIdAlias(a, 'anilistId', 'anilist_id'), bAni = stableIdAlias(b, 'anilistId', 'anilist_id');
+    const aMal = stableIdAlias(a, 'malId', 'mal_id_external'), bMal = stableIdAlias(b, 'malId', 'mal_id_external');
     const sameProviderId = a?.provider && a.provider === b?.provider && a.id != null && b.id != null && String(a.id) === String(b.id);
     if (sameProviderId || aAni && bAni && aAni === bAni || aMal && bMal && aMal === bMal) return true;
     return exactAliasMatch(a, b);
   }
 
   function sharesExternalId(a, b) {
-    const aAni = stableId(a?.anilistId ?? a?.anilist_id), bAni = stableId(b?.anilistId ?? b?.anilist_id);
-    const aMal = stableId(a?.malId ?? a?.mal_id_external), bMal = stableId(b?.malId ?? b?.mal_id_external);
+    const aAni = stableIdAlias(a, 'anilistId', 'anilist_id'), bAni = stableIdAlias(b, 'anilistId', 'anilist_id');
+    const aMal = stableIdAlias(a, 'malId', 'mal_id_external'), bMal = stableIdAlias(b, 'malId', 'mal_id_external');
     return Boolean(aAni && bAni && aAni === bAni || aMal && bMal && aMal === bMal);
   }
 
@@ -267,8 +278,8 @@
 
   function preferenceKeys(items, groupKey) {
     const keys = [groupKey];
-    const anilistIds = new Set(items.map(item => stableId(item.anilistId ?? item.anilist_id)).filter(Boolean));
-    const malIds = new Set(items.map(item => stableId(item.malId ?? item.mal_id_external)).filter(Boolean));
+    const anilistIds = new Set(items.map(item => stableIdAlias(item, 'anilistId', 'anilist_id')).filter(Boolean));
+    const malIds = new Set(items.map(item => stableIdAlias(item, 'malId', 'mal_id_external')).filter(Boolean));
     if (anilistIds.size === 1) keys.unshift(`anilist:${[...anilistIds][0]}`);
     if (malIds.size === 1) keys.unshift(`mal:${[...malIds][0]}`);
     return [...new Set(keys.filter(Boolean))];
@@ -313,8 +324,8 @@
         return (providerRank.get(a.provider) ?? PROVIDERS.length) - (providerRank.get(b.provider) ?? PROVIDERS.length);
       });
       const primary = sourceItems[0];
-      const anilistIds = new Set(items.map(item => stableId(item.anilistId ?? item.anilist_id)).filter(Boolean));
-      const malIds = new Set(items.map(item => stableId(item.malId ?? item.mal_id_external)).filter(Boolean));
+      const anilistIds = new Set(items.map(item => stableIdAlias(item, 'anilistId', 'anilist_id')).filter(Boolean));
+      const malIds = new Set(items.map(item => stableIdAlias(item, 'malId', 'mal_id_external')).filter(Boolean));
       let groupKey = anilistIds.size === 1 ? `anilist:${[...anilistIds][0]}`
         : malIds.size === 1 ? `mal:${[...malIds][0]}` : '';
       if (!groupKey && items.length > 1) {

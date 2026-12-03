@@ -4,22 +4,22 @@ DinoPatch는 LilacAnime Desktop과 별도로 동작하는 비공식 Windows x64 
 
 ## 현재 상태
 
-- 최신 공개 릴리스: [`0.2.0-beta.14`](https://github.com/dinoforge/lilac-dino-patch/releases/tag/dino-v0.2.0-beta.14)
+- 최신 공개 릴리스: [`0.2.0-beta.15`](https://github.com/dinoforge/lilac-dino-patch/releases/tag/dino-v0.2.0-beta.15)
 - 검증 기준: LilacAnime Desktop v0.5.65의 공식 `app.asar`
-- 신규 설치 지원: 01 r3, 02 r5, 01+02 r7
-- 패치 03 신규 설치: 보류. 기존 등록 설치는 상태 확인·안전 전환·해제·복원 용도로만 인식합니다.
+- Beta 15 신규 설치 지원: 01 r4, 02 r6, 01+02 r9
+- 패치 03 신규 설치: 보류. 기존 등록 설치는 검증된 상태 확인·안전 전환·해제·복원 용도로만 인식합니다.
 
-실제 LilacAnime GUI, 공급원 검색·재생, 자동 분류와 Beta 13→14 온라인 바이너리 교체는 아직 검증되지 않았습니다. 관리자 검사를 우회하지 마세요.
+실제 LilacAnime GUI, 공급원 검색·재생, 작품 자동 분류 및 Beta 14→15 온라인 바이너리 교체는 검증되지 않았습니다. 관리자 검사나 지원 제한을 우회하지 마세요.
 
 ## 설치 및 사용
 
-1. Windows x64 패키지를 풉니다.
+1. 공개된 Windows x64 패키지를 풉니다.
 2. `dino-native-manager.exe`와 `dino-native-updater.exe`를 같은 폴더에 둡니다.
 3. LilacAnime를 종료한 뒤 관리자를 실행하고 `LilacAnime.exe`와 `resources/app.asar`가 있는 설치 폴더를 선택합니다.
 4. 검사 결과와 경로를 확인한 뒤 지원 조합만 적용합니다. 자동 상태 검사는 읽기 전용이며, 자동 적용은 확정된 지원 구성과 안전 검사에 한정됩니다.
 5. 해제·복원이 필요하면 관리자에 표시되는 기록과 백업을 사용합니다. 파일이나 백업을 직접 바꾸거나 삭제하지 마세요.
 
-자세한 사용 방법은 [사용자 설명서](docs/USER_GUIDE.md), 변경 사항은 [Beta 14 릴리스 기록](docs/releases/dino-v0.2.0-beta.14.md)을 확인하세요.
+자세한 내용은 [사용자 설명서](docs/USER_GUIDE.md), Beta 15 변경 내용은 [릴리스 기록](docs/releases/dino-v0.2.0-beta.15.md)을 확인하세요.
 
 ## 프로젝트 및 권리
 
