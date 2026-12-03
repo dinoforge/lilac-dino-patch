@@ -53,6 +53,16 @@ fn flatten_manager_probe_result(
     }
 }
 
+#[cfg(any(feature = "gui", test))]
+fn is_gui_invocation(args: &[String]) -> bool {
+    args.is_empty() || (args.len() == 1 && args[0] == "--gui")
+}
+
+#[cfg(any(feature = "gui", test))]
+fn has_unexpected_gui_arguments(args: &[String]) -> bool {
+    args.first().map(String::as_str) == Some("--gui") && args.len() != 1
+}
+
 fn status_json(value: transaction::Status) -> Value {
     json!({
         "status":value.status,
@@ -210,8 +220,15 @@ fn main() {
         }
         return;
     }
+    #[cfg(feature = "gui")]
+    if has_unexpected_gui_arguments(&args) {
+        diagnostics::show_fatal_error(
+            "`--gui` 실행에는 추가 인수를 사용할 수 없습니다. 명령과 인자 순서를 확인하세요.",
+        );
+        std::process::exit(2);
+    }
     #[cfg(feature="gui")]
-    if args.is_empty() || args.first().map(String::as_str)==Some("--gui"){
+    if is_gui_invocation(&args) {
         match updater_engine::handoff_pending_recovery() {
             Ok(true) => {
                 diagnostics::write("Interrupted manager update detected; handing off recovery before GUI startup");
@@ -263,7 +280,10 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{flatten_manager_probe_result, run_bounded_worker};
+    use super::{
+        flatten_manager_probe_result, has_unexpected_gui_arguments, is_gui_invocation,
+        run_bounded_worker,
+    };
     use crate::transaction;
 
     #[test]
@@ -299,6 +319,17 @@ mod tests {
             flatten_manager_probe_result(Ok(None)),
             Err("관리자 업데이트 프로브를 처리하지 못했습니다.".into())
         );
+    }
+
+    #[test]
+    fn gui_starts_only_for_default_or_exact_gui_command() {
+        assert!(is_gui_invocation(&[]));
+        assert!(is_gui_invocation(&["--gui".into()]));
+        assert!(!is_gui_invocation(&["--gui".into(), "unexpected".into()]));
+        assert!(!is_gui_invocation(&["--unexpected".into()]));
+        assert!(has_unexpected_gui_arguments(&["--gui".into(), "inspect".into()]));
+        assert!(!has_unexpected_gui_arguments(&["--gui".into()]));
+        assert!(!has_unexpected_gui_arguments(&["inspect".into()]));
     }
 
     #[test]

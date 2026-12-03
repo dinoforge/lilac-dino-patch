@@ -1559,19 +1559,135 @@ fn initialize_updater_install_marker(layout: &UpdateLayout, manager_version: &st
     write_updater_marker(layout, manager_version, &format!("dino-v{manager_version}"), &updater_sha)
 }
 
-pub fn stage_path_for_current_manager() -> Result<PathBuf, String> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum ManagerStagePreparation {
+    Download(PathBuf),
+    ReuseVerified(String),
+}
+
+fn prepare_manager_stage(
+    layout: &UpdateLayout,
+    expected_sha256: &str,
+) -> Result<ManagerStagePreparation, String> {
+    if path_entry_exists(&layout.update_request)? {
+        return Err("기존 관리자 업데이트 승인 요청이 있어 복구 상태를 먼저 확인해야 합니다.".into());
+    }
+    if latest_record(&layout.journal)?.is_some_and(|record| !is_terminal(&record.state)) {
+        return Err("미완료 업데이트 복구 기록이 있어 새 다운로드를 막았습니다.".into());
+    }
+    if !path_entry_exists(&layout.staged_manager)? {
+        return Ok(ManagerStagePreparation::Download(
+            layout.staged_manager.clone(),
+        ));
+    }
+
+    ensure_regular_file(&layout.staged_manager)?;
+    let staged_sha256 = sha256_file(&layout.staged_manager)?;
+    if staged_sha256 != expected_sha256 {
+        archive_stale_stage_file(
+            &layout.staged_manager,
+            "dino-native-manager",
+            &staged_sha256,
+        )?;
+        return Ok(ManagerStagePreparation::Download(
+            layout.staged_manager.clone(),
+        ));
+    }
+    Ok(ManagerStagePreparation::ReuseVerified(staged_sha256))
+}
+
+fn archive_stale_stage_file(
+    stage_path: &Path,
+    file_prefix: &str,
+    observed_sha256: &str,
+) -> Result<PathBuf, String> {
+    validate_sha256(observed_sha256)?;
+    ensure_regular_file(stage_path)?;
+    reject_reparse_components(stage_path)?;
+    if sha256_file(stage_path)? != observed_sha256 {
+        return Err("이전 준비 파일이 검사 후 변경되어 보존하고 다운로드를 중단했습니다.".into());
+    }
+    let parent = stage_path
+        .parent()
+        .ok_or("업데이트 준비 파일의 상위 폴더가 없습니다.")?;
+    let archived = parent.join(format!("{file_prefix}.stale-{observed_sha256}.bin"));
+    if let Some(existing_archive) =
+        find_stale_stage_archive(parent, file_prefix, observed_sha256)?
+    {
+        if sha256_file(stage_path)? != observed_sha256 {
+            return Err("이전 준비 파일이 검사 후 변경되어 보존하고 다운로드를 중단했습니다.".into());
+        }
+        fs::remove_file(stage_path)
+            .map_err(io_error("이미 보존된 동일한 이전 준비 파일의 중복 정리 실패"))?;
+        return Ok(existing_archive);
+    }
+    if let Err(rename_error) = fs::rename(stage_path, &archived) {
+        // On Windows, rename fails when another process has already created
+        // an archive for the same content. Reuse only an exact verified copy.
+        if let Some(existing_archive) =
+            find_stale_stage_archive(parent, file_prefix, observed_sha256)?
+        {
+            if sha256_file(stage_path)? != observed_sha256 {
+                return Err("이전 준비 파일이 이동 중 변경되어 기존 파일과 함께 보존했습니다.".into());
+            }
+            fs::remove_file(stage_path)
+                .map_err(io_error("이미 보존된 동일한 이전 준비 파일의 중복 정리 실패"))?;
+            return Ok(existing_archive);
+        }
+        return Err(io_error("이전 업데이트 준비 파일 보존 실패")(rename_error));
+    }
+    verify_stale_stage_archive(&archived, observed_sha256)?;
+    Ok(archived)
+}
+
+fn find_stale_stage_archive(
+    parent: &Path,
+    file_prefix: &str,
+    expected_sha256: &str,
+) -> Result<Option<PathBuf>, String> {
+    let canonical_name = format!("{file_prefix}.stale-{expected_sha256}.bin");
+    let legacy_prefix = format!("{file_prefix}.stale-{expected_sha256}-");
+    let entries = fs::read_dir(parent).map_err(io_error("이전 준비 파일 격리 목록 확인 실패"))?;
+    let mut verified_archive = None;
+    for entry in entries {
+        let entry = entry.map_err(io_error("이전 준비 파일 격리 항목 읽기 실패"))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let is_matching_archive = name == canonical_name
+            || (name.starts_with(&legacy_prefix) && name.ends_with(".bin"));
+        if !is_matching_archive {
+            continue;
+        }
+        let path = entry.path();
+        verify_stale_stage_archive(&path, expected_sha256)?;
+        if verified_archive.is_none() {
+            verified_archive = Some(path);
+        }
+    }
+    Ok(verified_archive)
+}
+
+fn verify_stale_stage_archive(path: &Path, expected_sha256: &str) -> Result<(), String> {
+    ensure_regular_file(path)?;
+    reject_reparse_components(path)?;
+    if sha256_file(path)? != expected_sha256 {
+        return Err("같은 해시 이름의 기존 격리 파일 내용이 달라 덮어쓰지 않고 다운로드를 중단했습니다.".into());
+    }
+    Ok(())
+}
+
+pub fn prepare_current_manager_stage(
+    candidate: &release_update::ReleaseCandidate,
+) -> Result<ManagerStagePreparation, String> {
+    release_update::validate_update_candidate(candidate)?;
     let layout = UpdateLayout::from_running_manager()?;
     validate_current_install(&layout)?;
     validate_updater_pe(&layout.root.join(UPDATER_FILE))?;
     registered_updater_version(&layout)?;
     layout.ensure_update_dirs()?;
-    if layout.staged_manager.exists() || layout.update_request.exists() {
-        return Err("이전 업데이트 준비 파일이 있어 덮어쓰지 않았습니다. 진단을 확인하세요.".into());
-    }
-    if latest_record(&layout.journal)?.is_some_and(|record| !is_terminal(&record.state)) {
-        return Err("미완료 업데이트 복구 기록이 있어 새 다운로드를 막았습니다.".into());
-    }
-    Ok(layout.staged_manager)
+    prepare_manager_stage(&layout, &candidate.sha256)
 }
 
 /// Prevents the UI from offering a download that cannot be installed because
@@ -1640,7 +1756,47 @@ pub fn updater_migration_needed(candidate: &release_update::UpdaterCandidate) ->
     Ok(true)
 }
 
-pub fn stage_path_for_updater_migration(candidate: &release_update::UpdaterCandidate) -> Result<PathBuf, String> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum UpdaterStagePreparation {
+    Download(PathBuf),
+    ReuseVerified(String),
+}
+
+fn prepare_updater_stage(
+    layout: &UpdateLayout,
+    expected_sha256: &str,
+) -> Result<UpdaterStagePreparation, String> {
+    validate_sha256(expected_sha256)?;
+    if path_entry_exists(&layout.updater_migration_request)?
+        || path_entry_exists(&layout.updater_commit)?
+    {
+        return Err(
+            "업데이터 교체 승인 또는 commit 상태가 남아 있어 새 staging을 중단했습니다.".into(),
+        );
+    }
+    if !path_entry_exists(&layout.staged_updater)? {
+        return Ok(UpdaterStagePreparation::Download(
+            layout.staged_updater.clone(),
+        ));
+    }
+    ensure_regular_file(&layout.staged_updater)?;
+    let staged_sha256 = sha256_file(&layout.staged_updater)?;
+    if staged_sha256 != expected_sha256 {
+        archive_stale_stage_file(
+            &layout.staged_updater,
+            "dino-native-updater",
+            &staged_sha256,
+        )?;
+        return Ok(UpdaterStagePreparation::Download(
+            layout.staged_updater.clone(),
+        ));
+    }
+    Ok(UpdaterStagePreparation::ReuseVerified(staged_sha256))
+}
+
+pub fn prepare_current_updater_stage(
+    candidate: &release_update::UpdaterCandidate,
+) -> Result<UpdaterStagePreparation, String> {
     if !updater_migration_needed(candidate)? {
         return Err("현재 updater는 최신 릴리스 자산과 이미 일치합니다.".into());
     }
@@ -1654,17 +1810,14 @@ pub fn stage_path_for_updater_migration(candidate: &release_update::UpdaterCandi
             return Err("미완료 업데이터 이전 기록이 있어 복구 전 다운로드를 막았습니다.".into());
         }
         cleanup_terminal_updater_migration_artifacts(&layout, &record)?;
-    } else {
-        cleanup_unstarted_updater_migration_artifacts(&layout)?;
-    }
-    layout.ensure_update_dirs()?;
-    if path_entry_exists(&layout.staged_updater)?
+    } else if path_entry_exists(&layout.updater_migration_journal)?
         || path_entry_exists(&layout.updater_migration_request)?
         || path_entry_exists(&layout.updater_commit)?
     {
-        return Err("이전 업데이터 이전 준비 파일이 있어 새 다운로드를 막았습니다.".into());
+        cleanup_unstarted_updater_migration_artifacts(&layout)?;
     }
-    Ok(layout.staged_updater)
+    layout.ensure_update_dirs()?;
+    prepare_updater_stage(&layout, &candidate.sha256)
 }
 
 pub fn approve_and_launch_updater_migration(
@@ -4087,6 +4240,28 @@ mod production_authorization_tests {
     const NONCE: &str = "0123456789abcdef0123456789abcdef";
     const DIGEST: &str = "bf233f66f83ff34cc6322ed3a2a59e39022dc9169b6259cab995d1a828dfa892";
 
+    struct TemporaryTestRoot(PathBuf);
+
+    impl TemporaryTestRoot {
+        fn new() -> Self {
+            static NEXT_TEST_ROOT_ID: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let sequence = NEXT_TEST_ROOT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "dino-manager-stage-reuse-{}-{sequence:016x}",
+                new_transaction_id(),
+            ));
+            fs::create_dir(&root).expect("create unique manager staging test root");
+            Self(root)
+        }
+    }
+
+    impl Drop for TemporaryTestRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn request() -> Value {
         json!({
             "schemaVersion": UPDATE_REQUEST_SCHEMA,
@@ -4135,6 +4310,240 @@ mod production_authorization_tests {
         let mut tampered = request();
         tampered["stagedSha256"] = json!("00".repeat(32));
         assert!(VerifiedUpdateAuthorization::from_request(&tampered, NONCE).is_err());
+    }
+
+    #[test]
+    fn manager_download_reuses_matching_stage_and_quarantines_stale_candidate_without_overwrite() {
+        let root = TemporaryTestRoot::new();
+        let layout = UpdateLayout::from_root(&root.0).expect("create isolated update layout");
+        layout
+            .ensure_update_dirs()
+            .expect("create isolated staging folders");
+
+        assert_eq!(
+            prepare_manager_stage(&layout, DIGEST).expect("empty staging path is downloadable"),
+            ManagerStagePreparation::Download(layout.staged_manager.clone())
+        );
+
+        let staged_bytes = b"previously verified manager asset";
+        fs::write(&layout.staged_manager, staged_bytes).expect("write test staged asset");
+        let staged_digest = sha256_bytes(staged_bytes);
+        let new_bytes = b"manager asset from newer release";
+        let new_digest = sha256_bytes(new_bytes);
+        assert_eq!(
+            prepare_manager_stage(&layout, &staged_digest)
+                .expect("matching staged asset is reusable"),
+            ManagerStagePreparation::ReuseVerified(staged_digest.clone())
+        );
+
+        assert_eq!(
+            prepare_manager_stage(&layout, &new_digest).expect(
+                "a stale regular manager stage is preserved and does not block a newer release"
+            ),
+            ManagerStagePreparation::Download(layout.staged_manager.clone())
+        );
+        assert!(!layout.staged_manager.exists());
+        let archived = fs::read_dir(&layout.staging_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.file_name() == Some(std::ffi::OsStr::new(&format!(
+                "dino-native-manager.stale-{staged_digest}.bin"
+            ))))
+            .expect("stale file is retained in quarantine");
+        assert_eq!(fs::read(&archived).unwrap(), staged_bytes);
+        assert_eq!(
+            prepare_manager_stage(&layout, &new_digest)
+                .expect("a second preparation for the same candidate remains downloadable"),
+            ManagerStagePreparation::Download(layout.staged_manager.clone())
+        );
+        fs::write(&layout.staged_manager, staged_bytes).expect("recreate the same stale stage");
+        assert_eq!(
+            prepare_manager_stage(&layout, &new_digest)
+                .expect("an identical archived stage is deduplicated"),
+            ManagerStagePreparation::Download(layout.staged_manager.clone())
+        );
+        assert_eq!(fs::read(&archived).unwrap(), staged_bytes);
+        assert_eq!(
+            fs::read_dir(&layout.staging_dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name() == archived.file_name().unwrap())
+                .count(),
+            1
+        );
+        fs::write(&layout.staged_manager, new_bytes).expect("stage the newer release asset");
+        assert_eq!(
+            prepare_manager_stage(&layout, &new_digest)
+                .expect("the newer candidate is reusable after a verified download"),
+            ManagerStagePreparation::ReuseVerified(new_digest.clone())
+        );
+
+        write_new_synced(&layout.update_request, b"pending approval request")
+            .expect("write a pending approval request");
+        fs::write(&layout.staged_manager, new_bytes)
+            .expect("restore a legacy stage for pending-request check");
+        let pending = prepare_manager_stage(&layout, &new_digest)
+            .expect_err("an existing approval request must block staged reuse");
+        assert!(pending.contains("승인 요청"));
+        assert_eq!(fs::read(&layout.staged_manager).unwrap(), new_bytes);
+    }
+
+    #[test]
+    fn updater_download_reuses_matching_stage_and_quarantines_stale_candidate_without_overwrite() {
+        let root = TemporaryTestRoot::new();
+        let layout = UpdateLayout::from_root(&root.0).expect("create isolated update layout");
+        layout.ensure_update_dirs().expect("create isolated staging folders");
+
+        assert_eq!(
+            prepare_updater_stage(&layout, DIGEST).expect("empty updater stage is downloadable"),
+            UpdaterStagePreparation::Download(layout.staged_updater.clone())
+        );
+
+        let old_bytes = b"previously downloaded updater asset";
+        let old_digest = sha256_bytes(old_bytes);
+        let new_bytes = b"updater asset from newer release";
+        let new_digest = sha256_bytes(new_bytes);
+        fs::write(&layout.staged_updater, old_bytes).expect("write previous updater stage");
+        assert_eq!(
+            prepare_updater_stage(&layout, &old_digest).expect("matching updater stage is reusable"),
+            UpdaterStagePreparation::ReuseVerified(old_digest.clone())
+        );
+
+        assert_eq!(
+            prepare_updater_stage(&layout, &new_digest)
+                .expect("stale updater stage must not block a newer candidate"),
+            UpdaterStagePreparation::Download(layout.staged_updater.clone())
+        );
+        assert!(!layout.staged_updater.exists());
+        let archived = fs::read_dir(&layout.staging_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.file_name() == Some(std::ffi::OsStr::new(&format!(
+                "dino-native-updater.stale-{old_digest}.bin"
+            ))))
+            .expect("stale updater file is retained in quarantine");
+        assert_eq!(fs::read(&archived).unwrap(), old_bytes);
+        fs::write(&layout.staged_updater, old_bytes).expect("recreate the same stale updater stage");
+        assert_eq!(
+            prepare_updater_stage(&layout, &new_digest)
+                .expect("an identical archived updater stage is deduplicated"),
+            UpdaterStagePreparation::Download(layout.staged_updater.clone())
+        );
+        assert_eq!(fs::read(&archived).unwrap(), old_bytes);
+        assert_eq!(
+            fs::read_dir(&layout.staging_dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name() == archived.file_name().unwrap())
+                .count(),
+            1
+        );
+
+        fs::write(&layout.staged_updater, new_bytes).expect("stage newer updater asset");
+        assert_eq!(
+            prepare_updater_stage(&layout, &new_digest)
+                .expect("verified updater stage is reused"),
+            UpdaterStagePreparation::ReuseVerified(new_digest.clone())
+        );
+
+        write_new_synced(&layout.updater_migration_request, b"pending migration request")
+            .expect("write pending migration request");
+        assert!(prepare_updater_stage(&layout, &new_digest).is_err());
+        assert_eq!(fs::read(&layout.staged_updater).unwrap(), new_bytes);
+    }
+
+    #[test]
+    fn stale_stage_archive_hash_collision_preserves_both_files() {
+        let root = TemporaryTestRoot::new();
+        let layout = UpdateLayout::from_root(&root.0).expect("create isolated update layout");
+        layout.ensure_update_dirs().expect("create isolated staging folders");
+
+        let stale_bytes = b"stale manager stage bytes";
+        let stale_digest = sha256_bytes(stale_bytes);
+        let conflicting_bytes = b"different existing quarantine content";
+        let archive = layout.staging_dir.join(format!(
+            "dino-native-manager.stale-{stale_digest}.bin"
+        ));
+        fs::write(&layout.staged_manager, stale_bytes).expect("write stale stage");
+        fs::write(&archive, conflicting_bytes).expect("write conflicting archive");
+
+        let result = prepare_manager_stage(&layout, &sha256_bytes(b"new manager release"));
+        assert!(result.is_err(), "a hash-name collision must block download");
+        assert_eq!(fs::read(&layout.staged_manager).unwrap(), stale_bytes);
+        assert_eq!(fs::read(&archive).unwrap(), conflicting_bytes);
+    }
+
+    #[test]
+    fn stale_archive_lookup_checks_all_same_digest_names_before_reuse() {
+        let root = TemporaryTestRoot::new();
+        let layout = UpdateLayout::from_root(&root.0).expect("create isolated update layout");
+        layout.ensure_update_dirs().expect("create isolated staging folders");
+
+        let stale_bytes = b"verified stale manager bytes";
+        let stale_digest = sha256_bytes(stale_bytes);
+        let conflicting_bytes = b"altered legacy quarantine bytes";
+        let canonical = layout.staging_dir.join(format!(
+            "dino-native-manager.stale-{stale_digest}.bin"
+        ));
+        let legacy = layout.staging_dir.join(format!(
+            "dino-native-manager.stale-{stale_digest}-00000000000000000000000000000003.bin"
+        ));
+        fs::write(&layout.staged_manager, stale_bytes).expect("write stale stage");
+        fs::write(&canonical, stale_bytes).expect("write verified canonical quarantine");
+        fs::write(&legacy, conflicting_bytes).expect("write conflicting legacy quarantine");
+
+        let result = prepare_manager_stage(&layout, &sha256_bytes(b"new manager release"));
+        assert!(result.is_err(), "every matching quarantine name must be validated");
+        assert_eq!(fs::read(&layout.staged_manager).unwrap(), stale_bytes);
+        assert_eq!(fs::read(&canonical).unwrap(), stale_bytes);
+        assert_eq!(fs::read(&legacy).unwrap(), conflicting_bytes);
+    }
+
+    #[test]
+    fn legacy_stale_stage_archives_are_reused_without_duplicate_copies() {
+        let root = TemporaryTestRoot::new();
+        let layout = UpdateLayout::from_root(&root.0).expect("create isolated update layout");
+        layout.ensure_update_dirs().expect("create isolated staging folders");
+
+        let manager_bytes = b"legacy quarantined manager bytes";
+        let manager_digest = sha256_bytes(manager_bytes);
+        let manager_legacy = layout.staging_dir.join(format!(
+            "dino-native-manager.stale-{manager_digest}-00000000000000000000000000000001.bin"
+        ));
+        fs::write(&layout.staged_manager, manager_bytes).expect("write stale manager stage");
+        fs::write(&manager_legacy, manager_bytes).expect("write legacy manager quarantine");
+        assert_eq!(
+            prepare_manager_stage(&layout, &sha256_bytes(b"new manager bytes"))
+                .expect("verified legacy manager quarantine can be reused"),
+            ManagerStagePreparation::Download(layout.staged_manager.clone())
+        );
+        assert!(!layout.staged_manager.exists());
+        assert_eq!(fs::read(&manager_legacy).unwrap(), manager_bytes);
+        assert!(!layout
+            .staging_dir
+            .join(format!("dino-native-manager.stale-{manager_digest}.bin"))
+            .exists());
+
+        let updater_bytes = b"legacy quarantined updater bytes";
+        let updater_digest = sha256_bytes(updater_bytes);
+        let updater_legacy = layout.staging_dir.join(format!(
+            "dino-native-updater.stale-{updater_digest}-00000000000000000000000000000002.bin"
+        ));
+        fs::write(&layout.staged_updater, updater_bytes).expect("write stale updater stage");
+        fs::write(&updater_legacy, updater_bytes).expect("write legacy updater quarantine");
+        assert_eq!(
+            prepare_updater_stage(&layout, &sha256_bytes(b"new updater bytes"))
+                .expect("verified legacy updater quarantine can be reused"),
+            UpdaterStagePreparation::Download(layout.staged_updater.clone())
+        );
+        assert!(!layout.staged_updater.exists());
+        assert_eq!(fs::read(&updater_legacy).unwrap(), updater_bytes);
+        assert!(!layout
+            .staging_dir
+            .join(format!("dino-native-updater.stale-{updater_digest}.bin"))
+            .exists());
     }
 }
 

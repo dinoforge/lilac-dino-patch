@@ -1,8 +1,8 @@
-# DinoPatch Beta 13 사용자 설명서
+# DinoPatch Beta 14 사용자 설명서
 
 ## 제품과 호환성
 
-DinoPatch `0.2.0-beta.13`은 LilacAnime Desktop과 별도로 실행하는 비공식 Windows x64 패치 관리자입니다. 이 버전은 공식 LilacAnime v0.5.65의 검증된 `app.asar` 구조만 대상으로 합니다. 앱 버전 문자열만으로 호환을 승인하지 않으며, 원본 파일·설치 기록·백업·SHA-256을 함께 확인합니다.
+DinoPatch `0.2.0-beta.14`는 LilacAnime Desktop과 별도로 실행하는 비공식 Windows x64 패치 관리자입니다. 최신 공개 버전은 [Beta 14](https://github.com/dinoforge/lilac-dino-patch/releases/tag/dino-v0.2.0-beta.14)입니다. 지원 대상은 공식 LilacAnime v0.5.65의 검증된 `app.asar` 구조입니다. 앱 버전 문자열만으로 호환을 승인하지 않으며 원본 파일·설치 기록·백업·SHA-256을 함께 확인합니다.
 
 ## 설치 및 시작
 
@@ -16,7 +16,7 @@ DinoPatch `0.2.0-beta.13`은 LilacAnime Desktop과 별도로 실행하는 비공
 
 ## 패치 지원
 
-| ID | 기능 | Beta 13 신규 설치 |
+| ID | 기능 | Beta 14 신규 설치 |
 |---|---|---|
 | 01 | 통합 검색·공급원 전환 | r3 지원 |
 | 02 | 야애니 전용 탭 | 신규 설치 r5 지원. 명시적 Hentai 근거가 없는 작품은 미확정으로 남습니다. 과거 r4 설치는 인식합니다. |
@@ -38,14 +38,14 @@ DinoPatch `0.2.0-beta.13`은 LilacAnime Desktop과 별도로 실행하는 비공
 
 ## 업데이트
 
-업데이트 확인은 공개 저장소 [`dinoforge/lilac-dino-patch`](https://github.com/dinoforge/lilac-dino-patch)의 GitHub Releases를 사용합니다. 업데이트 파일은 GitHub API의 SHA-256 digest와 실제 다운로드 해시를 비교하고 사용자 승인을 요구합니다. Digest 일치는 파일 무결성 비교이며 전자서명 또는 GitHub Attestation 검증을 뜻하지 않습니다. Beta 12에서 Beta 13으로의 실제 바이너리 교체는 검증되지 않았습니다.
+업데이트 확인은 공개 저장소 [`dinoforge/lilac-dino-patch`](https://github.com/dinoforge/lilac-dino-patch)의 GitHub Releases를 사용합니다. 업데이트 파일은 GitHub API의 SHA-256 digest와 실제 다운로드 해시를 비교하고 사용자 승인을 요구합니다. Digest 일치는 파일 무결성 비교이며 전자서명 또는 GitHub Attestation 검증을 뜻하지 않습니다. Beta 13에서 Beta 14로의 실제 온라인 바이너리 교체는 검증되지 않았습니다.
 
 ## 알려진 제한 사항
 
 - 실제 LilacAnime GUI, 실공급원 검색 및 실제 영상 재생은 검증되지 않았습니다.
 - 실제 작품 자동 분류는 검증되지 않았습니다. 제목이나 성인 등급만으로 Hentai 분류를 확정하지 않습니다.
-- 전체 Rust 및 전체 Node 회귀 테스트는 이번 Beta 13 빌드에서 다시 실행하지 않았습니다.
-- Beta 12에서 Beta 13으로의 실제 온라인 updater 교체는 검증되지 않았습니다.
+- Beta 14 Release 빌드 전 Rust all-targets 테스트 216개가 통과했고 13개는 외부 입력이 없어 무시됐습니다. 전체 Node 회귀 테스트는 이번 최종 빌드에서 실행하지 않았습니다.
+- Beta 13에서 Beta 14로의 실제 온라인 updater 교체는 검증되지 않았습니다.
 - 패치 03 신규 적용은 보류 상태이며 고배속 버퍼링 개선 효과는 입증되지 않았습니다.
 - 프로젝트 전체 재배포 권한은 확인되지 않았습니다. 포함된 라이선스·저작권·출처 고지는 해당 권한 확인을 대신하지 않습니다.
 
