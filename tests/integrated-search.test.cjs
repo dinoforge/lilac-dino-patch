@@ -59,6 +59,22 @@ test('a unique MAL ID bridges an AniList item and an item without an AniList ID'
   assert.deepEqual(groups[0].sourceItems.map(source => source.provider), ['reanime', 'animenosub']);
 });
 
+test('conflicting external ID aliases cannot merge same-title works and a valid alias is not hidden by an empty primary field', () => {
+  const conflict = groupResults([
+    item('reanime', 'a', { anilistId: '', anilist_id: 100, title: 'Same Title', year: 2024, type: 'TV' }),
+    item('miruro', 'b', { anilistId: 200, title: 'Same Title', year: 2024, type: 'TV' })
+  ]);
+  assert.equal(conflict.length, 2, 'the hidden AniList ID conflict must prevent a title-only merge');
+
+  const fallback = groupResults([
+    item('reanime', 'a', { anilistId: '', anilist_id: 100, malId: 0, mal_id_external: '900', title: 'Native Name', year: 2024, type: 'TV' }),
+    item('animenosub', 'b', { anilistId: 100, malId: 900, title: 'English Name', year: 2024, type: 'TV' })
+  ]);
+  assert.equal(fallback.length, 1);
+  assert.deepEqual(fallback[0].preferenceKeys.slice(0, 2), ['mal:900', 'anilist:100']);
+  assert.equal(fallback[0].sourceItems.length, 2);
+});
+
 test('a compatible source carrying both external IDs joins groups linked by separate IDs', () => {
   const groups = groupResults([
     item('reanime', 'anilist-only', { anilistId: 100, title: '일본어 제목', year: 2024, type: 'TV' }),

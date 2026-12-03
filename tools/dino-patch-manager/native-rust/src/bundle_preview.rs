@@ -36,6 +36,11 @@ fn section<'a>(text: &'a str, start: &str, end: &str) -> Result<&'a str> {
     text.get(start..end).ok_or_else(|| fail("패치 소스 범위가 올바르지 않습니다."))
 }
 
+// Keep template insertion bytes stable when Git checks these files out with CRLF.
+fn canonical_template_line_endings(source: &str) -> String {
+    source.replace("\r\n", "\n")
+}
+
 fn insert(text: &mut String, anchor: &str, payload: &str) -> Result<()> {
     let index = unique(text, anchor)?;
     text.insert_str(index, payload);
@@ -138,14 +143,28 @@ fn add_adult_catalog(html: &mut String, app: &mut String) -> Result<()> {
     if html.contains("adultCatalog") || app.contains("adultCatalog") {
         return Err(fail("야애니 탭 연결이 이미 존재합니다."));
     }
-    insert(html, "        <button class=\"nav\" data-view=\"search\"", section(
-        HTML, "        <button class=\"nav\" data-view=\"adultCatalog\"", "        <button class=\"nav\" data-view=\"history\"",
-    )?)?;
-    insert(html, "      <section id=\"historyView\"", section(
-        HTML, "      <section id=\"adultCatalogView\"", "      <section id=\"historyView\"",
-    )?)?;
-    let catalog = section(APP, "const adultCatalog=", "function toggleLibrary(")?
-        .replace("normalizeSearchText(", "normalizeAdultCatalogText(");
+    let catalog_nav = canonical_template_line_endings(section(
+        HTML,
+        "        <button class=\"nav\" data-view=\"adultCatalog\"",
+        "        <button class=\"nav\" data-view=\"history\"",
+    )?);
+    insert(
+        html,
+        "        <button class=\"nav\" data-view=\"search\"",
+        &catalog_nav,
+    )?;
+    let catalog_view = canonical_template_line_endings(section(
+        HTML,
+        "      <section id=\"adultCatalogView\"",
+        "      <section id=\"historyView\"",
+    )?);
+    insert(html, "      <section id=\"historyView\"", &catalog_view)?;
+    let catalog = canonical_template_line_endings(section(
+        APP,
+        "const adultCatalog=",
+        "function toggleLibrary(",
+    )?)
+    .replace("normalizeSearchText(", "normalizeAdultCatalogText(");
     insert(app, "function toggleLibrary(", &format!(
         "function normalizeAdultCatalogText(value) {{ return String(value || '').normalize('NFKC').toLowerCase().trim(); }}\n{catalog}"
     ))?;
@@ -718,6 +737,14 @@ mod tests {
         ] {
             assert!(catalog.contains(marker), "missing current catalog source: {marker}");
         }
+    }
+
+    #[test]
+    fn patch_templates_use_stable_lf_insertions_across_windows_checkouts() {
+        assert_eq!(
+            canonical_template_line_endings("one\r\ntwo\nthree\r"),
+            "one\ntwo\nthree\r"
+        );
     }
 
     #[test]
