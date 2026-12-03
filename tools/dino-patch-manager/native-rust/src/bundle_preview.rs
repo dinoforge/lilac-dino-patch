@@ -5,11 +5,13 @@ use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
 
 const OFFICIAL_SHA: &str = "9A5BBCDDDA592F173D6E1C5BC01AC0BBBEC8D003C40CB3A4113AFB307A08DA12";
+const OFFICIAL_FLIX_PROXY_SHA: &str = "CCD07D3801656113904F47EA863454D32FAB53B20F8B1A93817FFCB3A3BCA4B9";
 const COMBINED_FEATURES: [&str; 3] = ["01", "02", "03"];
 const APP: &str = include_str!("../../../../src/app.js");
 const HTML: &str = include_str!("../../../../src/index.html");
 const ADULT_CATALOG_CSS: &str = include_str!("../../../../src/adult-catalog.css");
 const ADULT_METADATA_MODULE: &str = include_str!("../../../../electron/adult-catalog-metadata.cjs");
+const FLIX_PROXY_CANDIDATE: &str = include_str!("../../../../patches/patch03/flix-proxy-v065.cjs");
 const ADULT_METADATA_MAIN: &str = r#"const { lookupAdultCatalogMetadata } = require('./adult-catalog-metadata.cjs');
 ipcMain.handle('adult-catalog:metadata', async (event, items) => {
   if (event.sender !== mainWindow?.webContents) return { available: false, requested: 0, records: [] };
@@ -156,16 +158,28 @@ fn add_adult_catalog(html: &mut String, app: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn add_fast_buffer(app: &mut String) -> Result<()> {
-    if app.contains("updateFastHlsBuffer") {
-        return Err(fail("2배속 버퍼 최적화 연결이 이미 존재합니다."));
+fn add_flix_prefetch_cancellation(
+    original: &[u8],
+    changes: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<()> {
+    const PATH: &str = "electron/flix-proxy.cjs";
+    if sha256_bytes(original) != OFFICIAL_FLIX_PROXY_SHA {
+        return Err(fail("공식 v0.5.65 Flix 프록시 파일 지문이 일치하지 않습니다."));
     }
-    insert(app, "function play(src,", section(APP, "function updateFastHlsBuffer(", "function bindHlsPlayerEvents(")?)?;
-    insert(app, "    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,",
-        "    const fastBufferPlayer=hlsPlayer;\n    fastBufferPlayer.on(Hls.Events.LEVEL_LOADED,()=>{if(hlsPlayer===fastBufferPlayer)updateFastHlsBuffer(fastBufferPlayer,video.playbackRate);});\n")?;
-    insert(app, "$('#speed').onchange=",
-        "$('#video').addEventListener('ratechange',event=>updateFastHlsBuffer(hlsPlayer,event.currentTarget.playbackRate));\n")?;
-
+    if changes.contains_key(PATH) {
+        return Err(fail("Flix 프록시가 다른 변경과 충돌합니다."));
+    }
+    for marker in [
+        "function cancelSegmentTask(",
+        "const primed=new Map(),inFlight=new Map();",
+        "signal?.addEventListener('abort',onAbort",
+        "'cache-control':'no-store'",
+    ] {
+        if !FLIX_PROXY_CANDIDATE.contains(marker) {
+            return Err(fail("Flix 선행 요청 후보의 필수 안전 계약이 없습니다."));
+        }
+    }
+    changes.insert(PATH.to_owned(), FLIX_PROXY_CANDIDATE.as_bytes().to_vec());
     Ok(())
 }
 
@@ -187,10 +201,6 @@ fn add_selected_features(
         changes.insert("electron/main.cjs".into(), main.into_bytes());
         changes.insert("electron/preload.cjs".into(), preload.into_bytes());
     }
-    if set.contains(PatchId::DoubleSpeedBuffering) {
-        add_fast_buffer(&mut app)?;
-    }
-
     changes.insert("src/index.html".into(), html.into_bytes());
     changes.insert("src/app.js".into(), app.into_bytes());
     Ok(changes)
@@ -214,6 +224,10 @@ pub(crate) fn compose_selection(archive: &Archive, set: PatchSet) -> Result<BTre
         if !changes.contains_key(path) {
             changes.insert(path.to_owned(), archive.read(path)?);
         }
+    }
+    if set.contains(PatchId::DoubleSpeedBuffering) {
+        let original_proxy = archive.read("electron/flix-proxy.cjs")?;
+        add_flix_prefetch_cancellation(&original_proxy, &mut changes)?;
     }
     add_selected_features(set, changes)
 }
@@ -528,6 +542,16 @@ mod tests {
     }
 
     #[test]
+    fn flix_scheduler_candidate_preserves_no_store_and_rejects_unpinned_source() {
+        let mut changes = BTreeMap::new();
+        assert!(add_flix_prefetch_cancellation(b"not the pinned v0.5.65 proxy", &mut changes).is_err());
+        assert!(!changes.contains_key("electron/flix-proxy.cjs"));
+        assert!(FLIX_PROXY_CANDIDATE.contains("function cancelSegmentTask("));
+        assert!(FLIX_PROXY_CANDIDATE.contains("'cache-control':'no-store'"));
+        assert!(!FLIX_PROXY_CANDIDATE.contains("hlsCache"));
+    }
+
+    #[test]
     fn revision_identity_is_stable_and_changes_with_any_packaged_file() {
         let set = PatchSet::parse_id("01+02+03").unwrap();
         let original = BTreeMap::from([
@@ -603,32 +627,27 @@ mod tests {
     }
 
     #[test]
-    fn selected_adult_and_buffer_transforms_compose_without_claiming_installability() {
-        let mut html = "</head>\n        <button class=\"nav\" data-view=\"search\"\n      <section id=\"historyView\"".to_owned();
-        let mut app = "function toggleLibrary(\n  if(name==='player'&&current&&current!=='player')\n  if (name === 'history') renderHistory();\n    $('#detailContent').innerHTML=`<div class=\"detail-hero\"<p class=\"detail-synopsis\"\n    if(art?.banner)applyDetailArtwork(\nfunction play(src,\n    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,\n$('#speed').onchange=".to_owned();
-        let mut main = "const { createAnilistClient } = require('./anilist-client.cjs');\nconst anilist = createAnilistClient({});\nlet mainWindow = null;\nipcMain.handle('provider:catalog',".to_owned();
-        let mut preload = "  providerCatalog:".to_owned();
+    fn selected_adult_transform_composes_without_changing_unselected_features() {
+        let mut html = "  <script src=\"anime-metadata.js\"></script>\n</head>\n        <button class=\"nav\" data-view=\"search\"\n      <section id=\"historyView\"".to_owned();
+        let mut app = "function toggleLibrary(\n  if(name==='player'&&current&&current!=='player')\n  if (name === 'history') renderHistory();\n    $('#detailContent').innerHTML=`<div class=\"detail-hero\"<p class=\"detail-synopsis\"\n    if(art?.banner)applyDetailArtwork(\nfunction play(src,\n      enableWorker:true,\n    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,\n$('#speed').onchange=".to_owned();
+        let mut main = "const { app, BrowserWindow, ipcMain } = require('electron');\nconst path = require('path');\nconst { createAnilistClient } = require('./anilist-client.cjs');\nconst anilist = createAnilistClient({});\nlet mainWindow = null;\nconst { createFlixProxyUrl, createFlixAvProxyUrl, closeFlixProxy, primeFlix, flixReadable } = require('./flix-proxy.cjs');\napp.whenReady().then(async () => {\n  if (!singleInstanceLock) return;\n});\nipcMain.handle('provider:catalog',\n  ipcMain.handle('stream:alive',".to_owned();
+        let mut preload = "contextBridge.exposeInMainWorld('lilac', {\n  providerCatalog:\n  streamWarm:".to_owned();
         let mut changes = BTreeMap::new();
 
         add_adult_catalog(&mut html, &mut app).unwrap();
         add_adult_catalog_stylesheet(&mut html, &mut changes).unwrap();
         add_adult_metadata_bridge(&mut main, &mut preload, &mut changes).unwrap();
-        add_fast_buffer(&mut app).unwrap();
-
         assert!(html.contains("data-view=\"adultCatalog\""));
         assert!(html.contains("adult-catalog.css"));
         assert!(app.contains("adultCatalog"));
         assert!(app.contains("bindAdultClassificationControls"));
-        assert!(app.contains("updateFastHlsBuffer"));
-        assert!(app.contains("Hls.Events.LEVEL_LOADED"));
-        assert!(app.contains("playbackRate"));
+        assert!(!app.contains("updateFastHlsBuffer"));
         assert!(main.contains("adult-catalog:metadata"));
         assert!(preload.contains("adultCatalogMetadata"));
         assert_eq!(changes["electron/adult-catalog-metadata.cjs"], ADULT_METADATA_MODULE.as_bytes());
 
         assert!(add_adult_catalog(&mut html, &mut app).is_err());
         assert!(add_adult_metadata_bridge(&mut main, &mut preload, &mut changes).is_err());
-        assert!(add_fast_buffer(&mut app).is_err());
     }
 
     #[test]
@@ -661,11 +680,9 @@ mod tests {
             let html = String::from_utf8(changes["src/index.html"].clone()).unwrap();
             let app = String::from_utf8(changes["src/app.js"].clone()).unwrap();
             let adult = set.contains(PatchId::AdultOnlyTab);
-            let fast = set.contains(PatchId::DoubleSpeedBuffering);
-
             assert_eq!(html.contains("adult-catalog.css"), adult, "{}", set.id());
             assert_eq!(app.contains("adultCatalog"), adult, "{}", set.id());
-            assert_eq!(app.contains("updateFastHlsBuffer"), fast, "{}", set.id());
+            assert!(!app.contains("updateFastHlsBuffer"), "03 must not reapply the failed fixed-buffer policy: {}", set.id());
             assert_eq!(changes.contains_key("src/adult-catalog.css"), adult, "{}", set.id());
             assert_eq!(changes.contains_key("electron/adult-catalog-metadata.cjs"), adult, "{}", set.id());
             assert_eq!(changes.contains_key("electron/main.cjs"), adult || set.contains(PatchId::IntegratedSearchProviderSwitch), "{}", set.id());

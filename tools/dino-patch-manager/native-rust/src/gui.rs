@@ -1432,7 +1432,7 @@ impl DinoUi {
                 }
                 UpdateMessage::DownloadFinished { candidate, result } => match result {
                     Ok(digest) => {
-                        self.record(format!("{} 다운로드와 GitHub API SHA-256 확인 완료", candidate.tag));
+                        self.record(format!("{} 관리자 업데이트 파일 준비 완료 · GitHub API SHA-256 일치", candidate.tag));
                         self.update_state = UpdateState::ReadyToInstall { candidate, digest };
                     }
                     Err(error) if error == "다운로드가 취소되었습니다." => {
@@ -1496,7 +1496,7 @@ impl DinoUi {
             total: None,
             cancel: Arc::new(AtomicBool::new(false)),
         };
-        self.record(format!("{} 관리자 EXE 다운로드 시작", candidate.tag));
+        self.record(format!("{} 관리자 업데이트 파일 준비 시작", candidate.tag));
         let (sender, receiver) = mpsc::channel();
         self.update_receiver = Some(receiver);
         let worker_sender = sender.clone();
@@ -1510,14 +1510,25 @@ impl DinoUi {
             .name("dino-manager-update-download".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let staged = updater_engine::stage_path_for_current_manager()?;
-                    release_update::download_asset_to_cancellable(&candidate, &staged, &worker_cancel, |received, total| {
-                        let _ = worker_sender.send(UpdateMessage::DownloadProgress {
-                            tag: candidate.tag.clone(),
-                            received,
-                            total,
-                        });
-                    })
+                    match updater_engine::prepare_current_manager_stage(&candidate)? {
+                        updater_engine::ManagerStagePreparation::ReuseVerified(digest) => {
+                            Ok(digest)
+                        }
+                        updater_engine::ManagerStagePreparation::Download(staged) => {
+                            release_update::download_asset_to_cancellable(
+                                &candidate,
+                                &staged,
+                                &worker_cancel,
+                                |received, total| {
+                                    let _ = worker_sender.send(UpdateMessage::DownloadProgress {
+                                        tag: candidate.tag.clone(),
+                                        received,
+                                        total,
+                                    });
+                                },
+                            )
+                        }
+                    }
                 }))
                 .unwrap_or_else(|_| Err("관리자 다운로드 작업에서 내부 오류가 발생했습니다.".into()));
                 let _ = sender.send(UpdateMessage::DownloadFinished { candidate, result });
@@ -1542,7 +1553,7 @@ impl DinoUi {
             total: None,
             cancel: Arc::clone(&cancel),
         };
-        self.record(format!("{} updater 구성요소 다운로드 시작", candidate.tag));
+        self.record(format!("{} updater 파일 준비 시작", candidate.tag));
         let (sender, receiver) = mpsc::channel();
         self.update_receiver = Some(receiver);
         let progress_sender = sender.clone();
@@ -1552,19 +1563,27 @@ impl DinoUi {
             .name("dino-updater-migration-download".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let staged = updater_engine::stage_path_for_updater_migration(&candidate)?;
-                    release_update::download_updater_asset_to_cancellable(
-                        &candidate,
-                        &staged,
-                        &worker_cancel,
-                        |received, total| {
-                            let _ = progress_sender.send(UpdateMessage::UpdaterDownloadProgress {
-                                tag: candidate.tag.clone(),
-                                received,
-                                total,
-                            });
-                        },
-                    )
+                    match updater_engine::prepare_current_updater_stage(&candidate)? {
+                        updater_engine::UpdaterStagePreparation::ReuseVerified(digest) => {
+                            Ok(digest)
+                        }
+                        updater_engine::UpdaterStagePreparation::Download(staged) => {
+                            release_update::download_updater_asset_to_cancellable(
+                                &candidate,
+                                &staged,
+                                &worker_cancel,
+                                |received, total| {
+                                    let _ = progress_sender.send(
+                                        UpdateMessage::UpdaterDownloadProgress {
+                                            tag: candidate.tag.clone(),
+                                            received,
+                                            total,
+                                        },
+                                    );
+                                },
+                            )
+                        }
+                    }
                 }))
                 .unwrap_or_else(|_| Err("updater 다운로드 작업에서 내부 오류가 발생했습니다.".into()));
                 let _ = sender.send(UpdateMessage::UpdaterDownloadFinished { candidate, result });
