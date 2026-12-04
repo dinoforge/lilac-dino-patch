@@ -3,8 +3,10 @@
 //! release attestation or a signature.
 
 use serde_json::Value;
+use semver::Version;
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -38,79 +40,58 @@ pub const fn current_target() -> Target {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BetaVersion {
-    pub major: u64,
-    pub minor: u64,
-    pub patch: u64,
-    pub beta: Option<u64>,
+/// SemVer identity shared by installed markers, release discovery, approval
+/// requests, updater migration records, and recovery journals.
+#[derive(Clone, Debug)]
+pub struct BetaVersion(Version);
+
+impl PartialEq for BetaVersion {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_string() == other.0.to_string()
+    }
+}
+
+impl Eq for BetaVersion {}
+
+impl fmt::Display for BetaVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 impl BetaVersion {
     pub fn parse_installed(raw: &str) -> Result<Self, String> {
-        let (core, beta) = match raw.split_once("-beta.") {
-            Some((core, beta)) => (core, Some(parse_component(beta)?)),
-            None => (raw, None),
-        };
-        let mut parts = core.split('.');
-        let major = parts
-            .next()
-            .ok_or_else(|| "버전 형식이 올바르지 않습니다.".to_owned())?;
-        let minor = parts
-            .next()
-            .ok_or_else(|| "버전 형식이 올바르지 않습니다.".to_owned())?;
-        let patch = parts
-            .next()
-            .ok_or_else(|| "버전 형식이 올바르지 않습니다.".to_owned())?;
-        if parts.next().is_some() {
-            return Err("버전은 major.minor.patch 형식이어야 합니다.".into());
-        }
-        Ok(Self {
-            major: parse_component(major)?,
-            minor: parse_component(minor)?,
-            patch: parse_component(patch)?,
-            beta,
-        })
+        Version::parse(raw)
+            .map(Self)
+            .map_err(|_| "버전 형식이 올바르지 않습니다. SemVer major.minor.patch 형식을 사용하세요.".into())
     }
 
     pub fn parse_release_tag(tag: &str) -> Result<Self, String> {
-        let version = tag
+        let raw = tag
             .strip_prefix("dino-v")
             .ok_or_else(|| "릴리스 태그 접두사가 올바르지 않습니다.".to_owned())?;
-        let parsed = Self::parse_installed(version)?;
-        if parsed.beta.is_none() {
-            return Err("베타 업데이트 태그가 아닙니다.".into());
-        }
-        Ok(parsed)
+        Self::parse_installed(raw)
+    }
+
+    pub fn is_prerelease(&self) -> bool {
+        !self.0.pre.is_empty()
+    }
+
+    fn same_precedence(&self, other: &Self) -> bool {
+        self.0.cmp_precedence(&other.0) == Ordering::Equal
+    }
+
+    /// Stable installations stay on the stable channel by default. An
+    /// existing prerelease installation may advance through newer prereleases
+    /// and then to the corresponding stable release.
+    fn is_update_from(&self, installed: &Self) -> bool {
+        (installed.is_prerelease() || !self.is_prerelease())
+            && self.is_newer_than(installed)
     }
 
     pub fn is_newer_than(&self, current: &Self) -> bool {
-        match (self.major, self.minor, self.patch).cmp(&(
-            current.major,
-            current.minor,
-            current.patch,
-        )) {
-            Ordering::Greater => true,
-            Ordering::Less => false,
-            Ordering::Equal => match (self.beta, current.beta) {
-                (Some(candidate), Some(installed)) => candidate > installed,
-                (Some(_), None) => false,
-                (None, Some(_)) => true,
-                (None, None) => false,
-            },
-        }
+        self.0.cmp_precedence(&current.0) == Ordering::Greater
     }
-}
-
-fn parse_component(raw: &str) -> Result<u64, String> {
-    if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err("버전 구성 요소는 0 이상의 정수여야 합니다.".into());
-    }
-    if raw.len() > 1 && raw.starts_with('0') {
-        return Err("버전 구성 요소에 앞자리 0을 사용할 수 없습니다.".into());
-    }
-    raw.parse::<u64>()
-        .map_err(|_| "버전 구성 요소가 허용 범위를 벗어났습니다.".into())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,8 +132,8 @@ pub fn inspect_release(
 ) -> Result<ReleaseCandidate, String> {
     let candidate = parse_release(release, target)?;
     let installed = BetaVersion::parse_installed(installed_version)?;
-    if !candidate.version.is_newer_than(&installed) {
-        return Err("설치된 관리자보다 새로운 베타 릴리스가 아닙니다.".into());
+    if !candidate.version.is_update_from(&installed) {
+        return Err("설치된 관리자에 허용되는 새 버전이 아닙니다. 동일 버전, 다운그레이드 또는 채널 정책을 확인하세요.".into());
     }
     Ok(candidate)
 }
@@ -161,15 +142,19 @@ fn release_metadata(release: &Value) -> Result<(String, BetaVersion), String> {
     if release.get("draft").and_then(Value::as_bool) != Some(false) {
         return Err("초안이거나 draft 상태를 확인할 수 없는 릴리스입니다.".into());
     }
-    if release.get("prerelease").and_then(Value::as_bool) != Some(true) {
-        return Err("베타 사전 릴리스가 아닙니다.".into());
-    }
     let tag = required_text(release, "tag_name")?;
     let expected_page = format!("{RELEASES_BASE}/releases/tag/{tag}");
     if required_text(release, "html_url")? != expected_page {
         return Err("릴리스 페이지가 고정된 저장소와 일치하지 않습니다.".into());
     }
     let version = BetaVersion::parse_release_tag(&tag)?;
+    let declared_prerelease = release
+        .get("prerelease")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "GitHub 릴리스의 prerelease 상태를 확인할 수 없습니다.".to_owned())?;
+    if declared_prerelease != version.is_prerelease() {
+        return Err("릴리스 태그의 사전 릴리스 여부와 GitHub prerelease 상태가 일치하지 않습니다.".into());
+    }
     Ok((tag, version))
 }
 
@@ -205,7 +190,7 @@ pub fn parse_release(release: &Value, target: Target) -> Result<ReleaseCandidate
             .get("name")
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
-            .unwrap_or("DinoPatch 베타 업데이트")
+            .unwrap_or("DinoPatch 업데이트")
             .chars()
             .take(160)
             .collect(),
@@ -296,7 +281,7 @@ pub fn discover_updates(
     let manager = newest_update(releases, installed_version, target)?;
     let installed = BetaVersion::parse_installed(installed_version)?;
     let matching: Vec<&Value> = list.iter().filter(|release| {
-        release_metadata(release).is_ok_and(|(_, version)| version == installed)
+        release_metadata(release).is_ok_and(|(_, version)| version.same_precedence(&installed))
     }).collect();
     if matching.len() > 1 {
         return Err("현재 버전과 일치하는 GitHub 릴리스가 중복되어 업데이터를 확인하지 않았습니다.".into());
@@ -313,11 +298,12 @@ pub fn select_newest_release(
     let releases = releases
         .as_array()
         .ok_or_else(|| "GitHub 릴리스 목록이 배열이 아닙니다.".to_owned())?;
-    releases
+    let candidates = releases
         .iter()
         .filter_map(|release| inspect_release(release, installed_version, target).ok())
-        .max_by(|left, right| compare_versions(&left.version, &right.version))
-        .ok_or_else(|| "설치 가능한 Windows x64 DinoPatch 베타 릴리스가 없습니다.".into())
+        .collect::<Vec<_>>();
+    take_unique_newest(candidates)?
+        .ok_or_else(|| "설치 가능한 Windows x64 DinoPatch 릴리스가 없습니다.".into())
 }
 
 /// Returns `Ok(None)` when the accessible release list contains supported
@@ -334,15 +320,15 @@ pub fn newest_update(
         return Err("이 업데이트는 Windows x64에서만 지원됩니다.".into());
     }
     let installed = BetaVersion::parse_installed(installed_version)?;
-    let mut recognized_beta = false;
+    let mut recognized_release = false;
     let mut newer_release_without_asset = false;
     let mut supported_newer = Vec::new();
     for release in releases {
         let Ok((_, version)) = release_metadata(release) else {
             continue;
         };
-        recognized_beta = true;
-        if !version.is_newer_than(&installed) {
+        recognized_release = true;
+        if !version.is_update_from(&installed) {
             continue;
         }
         match parse_release(release, target) {
@@ -351,23 +337,32 @@ pub fn newest_update(
         }
     }
     if newer_release_without_asset {
-        return Err("새 베타 릴리스는 있지만 고정된 Windows x64 관리자 자산을 확인할 수 없습니다.".into());
+        return Err("새 릴리스는 있지만 고정된 Windows x64 관리자 자산을 확인할 수 없습니다.".into());
     }
-    if !recognized_beta {
-        return Err("지원되는 Windows x64 DinoPatch 베타 실행 파일 자산이 없습니다.".into());
+    if !recognized_release {
+        return Err("지원되는 Windows x64 DinoPatch 릴리스 실행 파일 자산이 없습니다.".into());
     }
-    Ok(supported_newer
-        .into_iter()
-        .max_by(|left, right| compare_versions(&left.version, &right.version)))
+    take_unique_newest(supported_newer)
 }
 
 fn compare_versions(left: &BetaVersion, right: &BetaVersion) -> Ordering {
-    (left.major, left.minor, left.patch, left.beta).cmp(&(
-        right.major,
-        right.minor,
-        right.patch,
-        right.beta,
-    ))
+    left.0.cmp_precedence(&right.0)
+}
+
+fn take_unique_newest(
+    mut candidates: Vec<ReleaseCandidate>,
+) -> Result<Option<ReleaseCandidate>, String> {
+    candidates.sort_by(|left, right| compare_versions(&left.version, &right.version));
+    let Some(newest) = candidates.pop() else {
+        return Ok(None);
+    };
+    if candidates
+        .last()
+        .is_some_and(|candidate| compare_versions(&candidate.version, &newest.version) == Ordering::Equal)
+    {
+        return Err("같은 SemVer 우선순위의 업데이트 릴리스가 중복되어 선택을 중단했습니다.".into());
+    }
+    Ok(Some(newest))
 }
 
 fn required_text(value: &Value, key: &str) -> Result<String, String> {
@@ -1058,10 +1053,13 @@ mod tests {
     }
 
     fn release(tag: &str, immutable: bool) -> Value {
+        let prerelease = BetaVersion::parse_release_tag(tag)
+            .map(|version| version.is_prerelease())
+            .unwrap_or(false);
         json!({
             "tag_name": tag,
             "draft": false,
-            "prerelease": true,
+            "prerelease": prerelease,
             "immutable": immutable,
             "name": format!("DinoPatch {tag}"),
             "body": "- 안정성 수정\n- 업데이트 흐름",
@@ -1156,7 +1154,7 @@ mod tests {
         )
         .unwrap()
         .expect("Beta 10 is newer than Beta 9");
-        assert_eq!(candidate.version.beta, Some(10));
+        assert_eq!(candidate.version.to_string(), "0.2.0-beta.10");
         assert!(newest_update(&json!([beta10]), "0.2.0-beta.10", Target::WindowsX64)
             .unwrap()
             .is_none());
@@ -1167,6 +1165,160 @@ mod tests {
         )
         .unwrap()
         .is_none());
+    }
+
+    #[test]
+    fn semver_orders_beta_rc_stable_and_numeric_components() {
+        let ordered = [
+            "0.2.0-beta.17",
+            "0.2.0-rc.1",
+            "0.2.0-rc.2",
+            "0.2.0",
+            "0.2.1",
+            "0.2.10",
+        ]
+        .map(|raw| BetaVersion::parse_installed(raw).unwrap());
+        for pair in ordered.windows(2) {
+            assert!(pair[1].is_newer_than(&pair[0]), "{} must be newer than {}", pair[1], pair[0]);
+        }
+        assert!(BetaVersion::parse_installed("0.2.0-rc.10")
+            .unwrap()
+            .is_newer_than(&BetaVersion::parse_installed("0.2.0-rc.2").unwrap()));
+        assert!(BetaVersion::parse_installed("0.2.0-alpha.10")
+            .unwrap()
+            .is_newer_than(&BetaVersion::parse_installed("0.2.0-alpha.9").unwrap()));
+
+        for invalid in [
+            "0.2",
+            "v0.2.0",
+            "0.02.0",
+            "0.2.0-rc.01",
+            "0.2.0-rc.",
+            "0.2.0-",
+            "0.2.0+",
+            "0.2.0-rc..1",
+        ] {
+            assert!(BetaVersion::parse_installed(invalid).is_err(), "accepted invalid version {invalid}");
+        }
+    }
+
+    #[test]
+    fn release_channel_transitions_cover_beta_rc_stable_and_next_patch() {
+        let cases = [
+            ("0.2.0-beta.9", "dino-v0.2.0-beta.10"),
+            ("0.2.0-beta.17", "dino-v0.2.0-rc.1"),
+            ("0.2.0-rc.1", "dino-v0.2.0-rc.2"),
+            ("0.2.0-rc.2", "dino-v0.2.0"),
+            ("0.2.0", "dino-v0.2.1"),
+        ];
+        for (installed, expected_tag) in cases {
+            let installed_tag = format!("dino-v{installed}");
+            let releases = json!([release(expected_tag, false), release(&installed_tag, false)]);
+            let selected = newest_update(&releases, installed, Target::WindowsX64)
+                .unwrap()
+                .expect("a newer allowed release should be selected");
+            assert_eq!(selected.tag, expected_tag, "installed version {installed}");
+        }
+    }
+
+    #[test]
+    fn stable_channel_skips_prereleases_even_when_their_core_version_is_higher() {
+        let releases = json!([
+            release("dino-v0.2.1", false),
+            release("dino-v0.2.2-rc.1", false),
+            release("dino-v0.2.1-rc.3", false),
+        ]);
+        let selected = newest_update(&releases, "0.2.0", Target::WindowsX64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.tag, "dino-v0.2.1");
+
+        let only_prerelease = json!([release("dino-v0.2.1-rc.1", false)]);
+        assert!(newest_update(&only_prerelease, "0.2.0", Target::WindowsX64)
+            .unwrap()
+            .is_none());
+        assert!(inspect_release(
+            &release("dino-v0.2.1-rc.1", false),
+            "0.2.0",
+            Target::WindowsX64,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn prerelease_user_can_take_the_highest_semver_candidate_not_feed_order() {
+        let releases = json!([
+            release("dino-v0.2.0-rc.2", false),
+            release("dino-v0.2.0-rc.10", false),
+            release("dino-v0.2.0-rc.3", false),
+            release("dino-v0.2.0-beta.17", false),
+        ]);
+        let selected = newest_update(&releases, "0.2.0-rc.1", Target::WindowsX64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.tag, "dino-v0.2.0-rc.10");
+        assert!(newest_update(&releases, "0.2.0-rc.10", Target::WindowsX64)
+            .unwrap()
+            .is_none());
+        assert!(newest_update(&releases, "0.2.0-rc.2", Target::WindowsX64)
+            .unwrap()
+            .unwrap()
+            .version
+            .is_newer_than(&BetaVersion::parse_installed("0.2.0-rc.2").unwrap()));
+    }
+
+    #[test]
+    fn release_metadata_requires_tag_prerelease_flag_and_non_draft_status_to_agree() {
+        assert!(inspect_release(
+            &release("dino-v0.2.0-rc.1", false),
+            "0.2.0-beta.17",
+            Target::WindowsX64,
+        )
+        .is_ok());
+        assert!(inspect_release(
+            &release("dino-v0.2.0", false),
+            "0.2.0-rc.2",
+            Target::WindowsX64,
+        )
+        .is_ok());
+
+        let mut stable_marked_prerelease = release("dino-v0.2.0", false);
+        stable_marked_prerelease["prerelease"] = json!(true);
+        assert!(parse_release(&stable_marked_prerelease, Target::WindowsX64).is_err());
+        let mut rc_marked_stable = release("dino-v0.2.0-rc.1", false);
+        rc_marked_stable["prerelease"] = json!(false);
+        assert!(parse_release(&rc_marked_stable, Target::WindowsX64).is_err());
+        let mut draft = release("dino-v0.2.0", false);
+        draft["draft"] = json!(true);
+        assert!(parse_release(&draft, Target::WindowsX64).is_err());
+        let mut missing_flag = release("dino-v0.2.0-rc.1", false);
+        missing_flag.as_object_mut().unwrap().remove("prerelease");
+        assert!(parse_release(&missing_flag, Target::WindowsX64).is_err());
+        for tag in ["v0.2.0-rc.1", "dino-v0.02.0", "dino-v0.2.0-rc.01"] {
+            assert!(BetaVersion::parse_release_tag(tag).is_err(), "accepted malformed tag {tag}");
+        }
+    }
+
+    #[test]
+    fn latest_selection_rejects_same_precedence_duplicate_releases() {
+        let duplicate_builds = json!([
+            release("dino-v0.2.0-rc.2+one", false),
+            release("dino-v0.2.0-rc.2+two", false),
+        ]);
+        assert!(newest_update(&duplicate_builds, "0.2.0-rc.1", Target::WindowsX64).is_err());
+    }
+
+    #[test]
+    fn current_release_updater_asset_supports_prerelease_and_stable_metadata() {
+        for (tag, installed) in [
+            ("dino-v0.2.0-rc.2", "0.2.0-rc.2"),
+            ("dino-v0.2.0", "0.2.0"),
+        ] {
+            let updater = with_updater_asset(release(tag, false));
+            let candidate = parse_current_release_updater(&updater, installed, Target::WindowsX64)
+                .unwrap();
+            assert_eq!(candidate.tag, tag);
+        }
     }
 
     #[test]
@@ -1185,7 +1337,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_draft_non_beta_but_does_not_require_immutability_field() {
+    fn rejects_draft_or_release_channel_mismatch_but_does_not_require_immutability_field() {
         let mut value = release("dino-v0.2.0-beta.8", true);
         value["draft"] = json!(true);
         assert!(inspect_release(&value, "0.2.0-beta.7", Target::WindowsX64).is_err());

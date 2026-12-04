@@ -2045,8 +2045,7 @@ pub fn read_update_result_for_manager() -> Option<String> {
 }
 
 fn format_version(version: &BetaVersion) -> String {
-    let base = format!("{}.{}.{}", version.major, version.minor, version.patch);
-    version.beta.map_or(base.clone(), |beta| format!("{base}-beta.{beta}"))
+    version.to_string()
 }
 
 fn validate_current_install(layout: &UpdateLayout) -> Result<(), String> {
@@ -4310,6 +4309,123 @@ mod production_authorization_tests {
         let mut tampered = request();
         tampered["stagedSha256"] = json!("00".repeat(32));
         assert!(VerifiedUpdateAuthorization::from_request(&tampered, NONCE).is_err());
+    }
+
+    #[test]
+    fn rc_versions_round_trip_through_approval_markers_migration_and_recovery_journal() {
+        let mut approved = request();
+        approved["releaseTag"] = json!("dino-v0.2.0-rc.2");
+        approved["oldVersion"] = json!("0.2.0-rc.1");
+        approved["newVersion"] = json!("0.2.0-rc.2");
+        approved["downloadUrl"] = json!(format!(
+            "{}/releases/download/dino-v0.2.0-rc.2/{}",
+            release_update::RELEASES_BASE,
+            release_update::WINDOWS_X64_ASSET
+        ));
+        let authorization = VerifiedUpdateAuthorization::from_request(&approved, NONCE).unwrap();
+        assert_eq!(authorization.old_version, "0.2.0-rc.1");
+        assert_eq!(authorization.new_version, "0.2.0-rc.2");
+        if !cfg!(feature = "updater-test-harness") {
+            assert!(authorization.validate().is_ok());
+        }
+        let local = VerifiedUpdateAuthorization {
+            product_id: compiled_product_id().into(),
+            release_tag: "dino-v0.2.0-rc.2".into(),
+            old_version: "0.2.0-rc.1".into(),
+            new_version: "0.2.0-rc.2".into(),
+            old_sha256: DIGEST.into(),
+            asset_sha256: DIGEST.into(),
+            staged_sha256: DIGEST.into(),
+            fixed_https_source: true,
+            api_digest_matches_file: true,
+            user_approved: true,
+            rollback_ready: true,
+            patch_root: None,
+        };
+        assert!(local.validate().is_ok());
+        assert_eq!(format_version(&release_update::BetaVersion::parse_installed("0.2.0-rc.2").unwrap()), "0.2.0-rc.2");
+
+        let root = TemporaryTestRoot::new();
+        let marker_path = root.0.join(INSTALL_MARKER_FILE);
+        for version in ["0.2.0-beta.17", "0.2.0-rc.1", "0.2.0-rc.2", "0.2.0"] {
+            let marker = json!({
+                "schemaVersion": SCHEMA_VERSION,
+                "productId": PRODUCT_ID,
+                "managerVersion": version,
+                "managerSha256": DIGEST
+            });
+            fs::write(&marker_path, serde_json::to_vec(&marker).unwrap()).unwrap();
+            assert_eq!(InstallMarker::read(&marker_path).unwrap().version, version);
+        }
+
+        let transaction_id = NONCE;
+        let migration = json!({
+            "schemaVersion": UPDATER_MIGRATION_SCHEMA,
+            "transactionId": transaction_id,
+            "state": "PREPARED",
+            "productId": PRODUCT_ID,
+            "managerVersion": "0.2.0-rc.2",
+            "managerSha256": DIGEST,
+            "releaseTag": "dino-v0.2.0-rc.2",
+            "oldVersion": "0.2.0-rc.1",
+            "newVersion": "0.2.0-rc.2",
+            "oldSha256": DIGEST,
+            "newSha256": DIGEST,
+            "oldMarkerSha256": "",
+            "backupName": format!("updater-{transaction_id}.exe"),
+            "markerBackupName": format!("updater-marker-{transaction_id}.json")
+        });
+        let migration_record = UpdaterMigrationRecord::from_value(&migration).unwrap();
+        assert_eq!(migration_record.old_version, "0.2.0-rc.1");
+        assert_eq!(migration_record.new_version, "0.2.0-rc.2");
+
+        let journal_path = root.0.join(JOURNAL_FILE);
+        let journal_record = JournalRecord {
+            seq: 0,
+            transaction_id: transaction_id.into(),
+            state: "PREPARED".into(),
+            product_id: PRODUCT_ID.into(),
+            old_version: "0.2.0-rc.1".into(),
+            new_version: "0.2.0-rc.2".into(),
+            old_sha256: DIGEST.into(),
+            new_sha256: DIGEST.into(),
+            old_marker_sha256: DIGEST.into(),
+            backup_name: format!("manager-{transaction_id}.exe"),
+            marker_backup_name: format!("install-marker-{transaction_id}.json"),
+        };
+        let bytes = serde_json::to_vec(&journal_record.to_value("").unwrap()).unwrap();
+        let mut terminated = bytes;
+        terminated.push(b'\n');
+        fs::write(&journal_path, terminated).unwrap();
+        let recovered_record = latest_record(&journal_path).unwrap().unwrap();
+        assert_eq!(recovered_record.old_version, "0.2.0-rc.1");
+        assert_eq!(recovered_record.new_version, "0.2.0-rc.2");
+    }
+
+    #[test]
+    fn in_place_manual_replacement_with_legacy_marker_fails_closed_without_touching_journal() {
+        let root = TemporaryTestRoot::new();
+        let layout = UpdateLayout::from_root(&root.0).unwrap();
+        layout.ensure_update_dirs().unwrap();
+        let running_exe = std::env::current_exe().unwrap();
+        fs::copy(&running_exe, &layout.manager).unwrap();
+        let manager_sha = sha256_file(&layout.manager).unwrap();
+        let marker_bytes = serde_json::to_vec(&json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "productId": PRODUCT_ID,
+            "managerVersion": "0.2.0-beta.17",
+            "managerSha256": manager_sha
+        }))
+        .unwrap();
+        fs::write(&layout.marker, &marker_bytes).unwrap();
+        let journal_bytes = b"pending legacy update recovery record\n";
+        fs::write(&layout.journal, journal_bytes).unwrap();
+
+        let result = validate_current_install(&layout);
+        assert!(result.is_err(), "a replaced executable must not inherit a legacy install marker");
+        assert_eq!(fs::read(&layout.marker).unwrap(), marker_bytes);
+        assert_eq!(fs::read(&layout.journal).unwrap(), journal_bytes);
+        assert_eq!(sha256_file(&layout.manager).unwrap(), manager_sha);
     }
 
     #[test]
