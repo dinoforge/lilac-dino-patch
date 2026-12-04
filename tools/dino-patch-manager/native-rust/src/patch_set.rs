@@ -1267,10 +1267,10 @@ mod tests {
             let id = set.id();
             let install_allowed = new_install_allowed(set);
             let (expected_result_sha256, expected_changed_files) = match id.as_str() {
-                "01" => (PATCH_01_V065_R4_SHA256, PATCH_01_R1_CHANGED_FILES),
-                "02" => (PATCH_02_V065_R6_SHA256, PATCH_02_R2_CHANGED_FILES),
+                "01" => (PATCH_01_V065_R5_SHA256, PATCH_01_R1_CHANGED_FILES),
+                "02" => (PATCH_02_V065_R7_SHA256, PATCH_02_R2_CHANGED_FILES),
                 "03" => (PATCH_03_V065_PREVIEW_SHA256, PATCH_03_CHANGED_FILES),
-                "01+02" => (PATCH_01_02_V065_R9_SHA256, PATCH_01_02_R2_CHANGED_FILES),
+                "01+02" => (PATCH_01_02_V065_R11_SHA256, PATCH_01_02_R2_CHANGED_FILES),
                 "01+03" => (PREVIEW_0103_V065_SHA256, PATCH_01_CHANGED_FILES),
                 "02+03" => (PATCH_02_03_V065_R2_SHA256, PATCH_02_R2_CHANGED_FILES),
                 "01+02+03" => (PATCH_01_02_03_V065_R2_SHA256, PATCH_01_02_R2_CHANGED_FILES),
@@ -1280,9 +1280,9 @@ mod tests {
             assert_eq!(fingerprint.changed_files, expected_changed_files);
             let revisions = registered_revisions(set);
             let expected_revision_count = match id.as_str() {
-                "01" => 4,
-                "02" => 6,
-                "01+02" => 9,
+                "01" => 5,
+                "02" => 7,
+                "01+02" => 11,
                 "03" | "01+03" => 1,
                 "02+03" | "01+02+03" => 2,
                 _ => panic!("unexpected patch combination: {id}"),
@@ -1293,9 +1293,9 @@ mod tests {
             assert!(revisions[0].installable);
             let latest = revisions.last().unwrap();
             let expected_latest_id = match id.as_str() {
-                "01" => "r4",
-                "02" => "r6",
-                "01+02" => "r9",
+                "01" => "r5",
+                "02" => "r7",
+                "01+02" => "r11",
                 "02+03" | "01+02+03" => "r2",
                 _ => "r1",
             };
@@ -1643,9 +1643,13 @@ mod tests {
         assert_eq!(verify_candidate(superseded_02_r5), CandidateCheck::VerifiedKnownOutput);
         assert!(!candidate_manager_install_supported(superseded_02_r5));
 
-        let latest_02_r6 = manifest("02", PATCH_02_V065_R6_SHA256);
-        assert_eq!(verify_candidate(latest_02_r6), CandidateCheck::VerifiedKnownOutput);
-        assert!(candidate_manager_install_supported(latest_02_r6));
+        let superseded_02_r6 = manifest("02", PATCH_02_V065_R6_SHA256);
+        assert_eq!(verify_candidate(superseded_02_r6), CandidateCheck::VerifiedKnownOutput);
+        assert!(!candidate_manager_install_supported(superseded_02_r6));
+
+        let latest_02_r7 = manifest("02", PATCH_02_V065_R7_SHA256);
+        assert_eq!(verify_candidate(latest_02_r7), CandidateCheck::VerifiedKnownOutput);
+        assert!(candidate_manager_install_supported(latest_02_r7));
 
         let subset_r5 = manifest("01+02", PATCH_01_02_V065_R5_SHA256);
         assert_eq!(verify_candidate(subset_r5), CandidateCheck::VerifiedKnownOutput);
@@ -1663,9 +1667,17 @@ mod tests {
         assert_eq!(verify_candidate(subset_r8), CandidateCheck::VerifiedKnownOutput);
         assert!(!candidate_manager_install_supported(subset_r8));
 
-        let latest_subset_r9 = manifest("01+02", PATCH_01_02_V065_R9_SHA256);
-        assert_eq!(verify_candidate(latest_subset_r9), CandidateCheck::VerifiedKnownOutput);
-        assert!(candidate_manager_install_supported(latest_subset_r9));
+        let superseded_subset_r9 = manifest("01+02", PATCH_01_02_V065_R9_SHA256);
+        assert_eq!(verify_candidate(superseded_subset_r9), CandidateCheck::VerifiedKnownOutput);
+        assert!(!candidate_manager_install_supported(superseded_subset_r9));
+
+        let superseded_subset_r10 = manifest("01+02", PATCH_01_02_V065_R10_SHA256);
+        assert_eq!(verify_candidate(superseded_subset_r10), CandidateCheck::VerifiedKnownOutput);
+        assert!(!candidate_manager_install_supported(superseded_subset_r10));
+
+        let latest_subset_r11 = manifest("01+02", PATCH_01_02_V065_R11_SHA256);
+        assert_eq!(verify_candidate(latest_subset_r11), CandidateCheck::VerifiedKnownOutput);
+        assert!(candidate_manager_install_supported(latest_subset_r11));
 
         let old_subset = CandidateManifest {
             revision_id: Some("r1"),
