@@ -185,7 +185,9 @@ async function lookupAdultCatalogMetadata(items, requestGraphql) {
       let searchIndex = 0;
       const malformed = requests.some(request => {
         if (request.kind === 'search') {
-          const page = data?.[`search${searchIndex++}`]?.Page;
+          // AniList aliases the root Page field directly, so data.search0 is the page
+          // object itself (pageInfo/media), not an object containing another Page.
+          const page = data?.[`search${searchIndex++}`];
           return !Array.isArray(page?.media) || typeof page?.pageInfo?.hasNextPage !== 'boolean';
         }
         return !Object.hasOwn(data || {}, `media${mediaIndex++}`);
@@ -213,7 +215,7 @@ async function lookupAdultCatalogMetadata(items, requestGraphql) {
           if (record) records.push(record);
           continue;
         }
-        const page = data[`search${searchIndex++}`].Page;
+        const page = data[`search${searchIndex++}`];
         const candidates = page.media;
         for (const identity of request.identities) {
           let bucket = sourceCandidates.get(identity.workKey);

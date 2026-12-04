@@ -37,7 +37,8 @@ const item = (overrides = {}) => ({
   title_english: 'Example English Title', synonyms: ['Example Alias'], year: 2021, season: 'FALL 2021',
   type: 'TV', anilistId: 100, malId: 200, genres: [], ...overrides
 });
-const searchPage = (media, hasNextPage = false) => ({ Page: { pageInfo: { hasNextPage }, media } });
+// A GraphQL root alias (search0: Page(...)) resolves directly to this Page value.
+const searchPage = (media, hasNextPage = false) => ({ pageInfo: { hasNextPage }, media });
 
 test('AniList adapter queries page-scoped numeric work IDs and emits explicit Hentai evidence', async () => {
   let received;

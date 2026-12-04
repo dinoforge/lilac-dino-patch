@@ -1364,8 +1364,8 @@ fn beta15_metadata_retry_revisions_install_upgrade_idempotently_and_restore() ->
 }
 
 #[test]
-#[ignore = "requires official, previous-revision and new preview ASARs plus a new isolated evidence root"]
-fn beta16_episode_identity_revisions_install_upgrade_transition_and_restore() -> Result<()> {
+#[ignore = "requires official, prior and new metadata preview ASARs plus a fresh isolated evidence root"]
+fn beta17_adult_metadata_alias_revisions_install_upgrade_transition_and_restore() -> Result<()> {
     use std::ffi::OsString;
 
     struct RestoreEnv(Option<OsString>);
@@ -1381,38 +1381,38 @@ fn beta16_episode_identity_revisions_install_upgrade_transition_and_restore() ->
 
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let evidence_root = repo.join("../../../validation-evidence").canonicalize()?;
-    let run_root = std::env::var_os("DINO_PATCH01_EPISODE_SAFETY_E2E_ROOT")
+    let run_root = std::env::var_os("DINO_BETA17_METADATA_ALIAS_E2E_ROOT")
         .map(PathBuf::from)
-        .ok_or_else(|| fail("DINO_PATCH01_EPISODE_SAFETY_E2E_ROOT is required"))?;
+        .ok_or_else(|| fail("DINO_BETA17_METADATA_ALIAS_E2E_ROOT is required"))?;
     let parent = run_root
         .parent()
         .ok_or_else(|| fail("test root must be a direct child of validation-evidence"))?
         .canonicalize()?;
     if parent != evidence_root || run_root.exists() {
-        return Err(fail("episode safety E2E root must be new and directly under validation-evidence"));
+        return Err(fail("Beta 17 metadata E2E root must be new and directly under validation-evidence"));
     }
 
     let official = repo.join(
         "../../../validation-evidence/beta15-metadata-retry-e2e-20261203/fresh-02/resources/app.asar",
     );
-    let old_01 = repo.join(
-        "../../../validation-evidence/beta15-final-20261203/publication-asar-check-exact-forced-20261204/01/combined.asar",
+    let old_02 = repo.join(
+        "../../../validation-evidence/beta15-metadata-retry-20261203/preview-02-registered-receipt/combined.asar",
     );
     let old_0102 = repo.join(
-        "../../../validation-evidence/beta15-final-20261203/publication-asar-check-exact-forced-20261204/01-02/combined.asar",
+        "../../../validation-evidence/beta16-patch01-episode-safety-20261204/preview-r10-01-02/combined.asar",
     );
-    let new_01 = repo.join(
-        "../../../validation-evidence/beta16-patch01-episode-safety-20261204/preview-r5-01/combined.asar",
+    let new_02 = repo.join(
+        "../../../validation-evidence/beta17-rc-readiness-20261204/preview-r7-02/combined.asar",
     );
     let new_0102 = repo.join(
-        "../../../validation-evidence/beta16-patch01-episode-safety-20261204/preview-r10-01-02/combined.asar",
+        "../../../validation-evidence/beta17-rc-readiness-20261204/preview-r11-01-02/combined.asar",
     );
     for (label, path, expected) in [
         ("official", official.as_path(), patch_set::OFFICIAL_V065_SHA256),
-        ("01 r4", old_01.as_path(), patch_set::PATCH_01_V065_R4_SHA256),
-        ("01+02 r9", old_0102.as_path(), patch_set::PATCH_01_02_V065_R9_SHA256),
-        ("01 r5", new_01.as_path(), patch_set::PATCH_01_V065_R5_SHA256),
-        ("01+02 r10", new_0102.as_path(), patch_set::PATCH_01_02_V065_R10_SHA256),
+        ("02 r6", old_02.as_path(), patch_set::PATCH_02_V065_R6_SHA256),
+        ("01+02 r10", old_0102.as_path(), patch_set::PATCH_01_02_V065_R10_SHA256),
+        ("02 r7", new_02.as_path(), patch_set::PATCH_02_V065_R7_SHA256),
+        ("01+02 r11", new_0102.as_path(), patch_set::PATCH_01_02_V065_R11_SHA256),
     ] {
         asar::file_only(path)?;
         let actual = transaction::sha(path)?;
@@ -1424,7 +1424,7 @@ fn beta16_episode_identity_revisions_install_upgrade_transition_and_restore() ->
     fs::create_dir(&run_root)?;
     let run_root = run_root.canonicalize()?;
     if !run_root.starts_with(&evidence_root) {
-        return Err(fail("episode safety E2E root escaped validation-evidence"));
+        return Err(fail("Beta 17 metadata E2E root escaped validation-evidence"));
     }
     let appdata = run_root.join("isolated-appdata");
     fs::create_dir(&appdata)?;
@@ -1436,24 +1436,24 @@ fn beta16_episode_identity_revisions_install_upgrade_transition_and_restore() ->
 
     let cases = [
         (
-            "01",
-            "r4",
-            4,
-            old_01.as_path(),
-            patch_set::PATCH_01_V065_R4_SHA256,
-            "r5",
-            5,
-            patch_set::PATCH_01_V065_R5_SHA256,
+            "02",
+            "r6",
+            6,
+            old_02.as_path(),
+            patch_set::PATCH_02_V065_R6_SHA256,
+            "r7",
+            7,
+            patch_set::PATCH_02_V065_R7_SHA256,
         ),
         (
             "01+02",
-            "r9",
-            9,
-            old_0102.as_path(),
-            patch_set::PATCH_01_02_V065_R9_SHA256,
             "r10",
             10,
+            old_0102.as_path(),
             patch_set::PATCH_01_02_V065_R10_SHA256,
+            "r11",
+            11,
+            patch_set::PATCH_01_02_V065_R11_SHA256,
         ),
     ];
     let mut results = Vec::new();
@@ -1551,32 +1551,32 @@ fn beta16_episode_identity_revisions_install_upgrade_transition_and_restore() ->
         }));
     }
 
-    let transition_root = run_root.join("01-02-r9-to-01-r5");
+    let transition_root = run_root.join("01-02-r10-to-02-r7");
     let transition_install = prepare_install(&transition_root, &official, patch_set::OFFICIAL_V065_SHA256)?;
     seed_registered_record(
         &transition_install,
         "01+02",
-        "r9",
-        9,
+        "r10",
+        10,
         &official,
         &old_0102,
         patch_set::OFFICIAL_V065_SHA256,
-        patch_set::PATCH_01_02_V065_R9_SHA256,
+        patch_set::PATCH_01_02_V065_R10_SHA256,
     )?;
     let transition = transaction::apply_selection(
         &transition_install,
-        PatchSet::parse_id("01").map_err(fail)?,
+        PatchSet::parse_id("02").map_err(fail)?,
         true,
     )?;
     if transition.status != "APPLIED"
         || transaction::sha(&transition_install.join("resources/app.asar"))?
-            != patch_set::PATCH_01_V065_R5_SHA256
+            != patch_set::PATCH_02_V065_R7_SHA256
     {
-        return Err(fail(format!("01+02 r9 -> 01 r5 transition failed: {}", transition.reason)));
+        return Err(fail(format!("01+02 r10 -> 02 r7 transition failed: {}", transition.reason)));
     }
     let transition_verified = verify_applied(
         &transition_install,
-        PatchSet::parse_id("01").map_err(fail)?,
+        PatchSet::parse_id("02").map_err(fail)?,
         patch_set::OFFICIAL_V065_SHA256,
     )?;
     let transition_restore = restore_and_verify(&transition_install, patch_set::OFFICIAL_V065_SHA256)?;
@@ -1588,8 +1588,8 @@ fn beta16_episode_identity_revisions_install_upgrade_transition_and_restore() ->
         "officialOriginalSha256": patch_set::OFFICIAL_V065_SHA256,
         "revisionCases": results,
         "compositionTransition": {
-            "from": "01+02 r9",
-            "to": "01 r5",
+            "from": "01+02 r10",
+            "to": "02 r7",
             "status": transition.status,
             "verified": transition_verified,
             "restore": transition_restore
@@ -1598,7 +1598,7 @@ fn beta16_episode_identity_revisions_install_upgrade_transition_and_restore() ->
         "applicationExecutableFixtureLaunched": false
     });
     fs::write(
-        run_root.join("beta16-patch01-episode-safety-e2e-results.json"),
+        run_root.join("beta17-adult-metadata-alias-e2e-results.json"),
         serde_json::to_vec_pretty(&report)?,
     )?;
     Ok(())
