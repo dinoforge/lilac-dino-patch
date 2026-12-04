@@ -7,8 +7,22 @@ let server=null;
 function kind(url){const p=new URL(url).pathname.toLowerCase();if(p.endsWith('.m3u8'))return'm3u8';if(p.endsWith('.png')||p.endsWith('.webp'))return'segment';return'other'}
 function encode(value){return Buffer.from(value).toString('base64url')}
 function proxyUrl(port,id,url){return `http://127.0.0.1:${port}/__flix/${id}/${encode(url)}`}
+// Keep a small history so late requests from refreshed playlists can still
+// trigger lookahead, without retaining every segment URL seen in a live session.
+const MAX_ORDER_SNAPSHOTS=3;
+function sameOrderList(left,right){return left.length===right.length&&left.every((url,index)=>url===right[index])}
+function rememberOrder(data,list){
+  const previous=Array.isArray(data.orderSnapshots)?data.orderSnapshots:[];
+  if(previous.length&&sameOrderList(previous[0],list))return;
+  const snapshots=[list,...previous].slice(0,MAX_ORDER_SNAPSHOTS),order=new Map();
+  snapshots.forEach((segments,snapshotIndex)=>segments.forEach((url,index)=>{
+    if(snapshotIndex===0||!order.has(url))order.set(url,{list:segments,index});
+  }));
+  data.orderSnapshots=snapshots;
+  data.order=order;
+}
 // Media playlists also note each segment's place, so the segments after the one asked for can be fetched ahead.
-function rewrite(text,base,id,port){const data=sessions.get(id),list=[];let aes128=false;const lines=text.split(/\r?\n/).map(line=>{const t=line.trim();if(!t)return line;if(t.startsWith('#')){if(t.startsWith('#EXT-X-KEY:'))aes128=/(?:^|,)METHOD=AES-128(?:,|$)/.test(t.slice(11));return line.replace(/URI="([^"]+)"/gi,(_,u)=>`URI="${proxyUrl(port,id,new URL(u,base).href)}"`)}const url=new URL(t,base).href;list.push(url);if(data){data.encrypted ||= new Set();if(aes128)data.encrypted.add(url);else data.encrypted.delete(url)}return proxyUrl(port,id,url)});if(data)list.forEach((url,index)=>data.order.set(url,{list,index}));return lines.join('\n')}
+function rewrite(text,base,id,port){const data=sessions.get(id),list=[];let aes128=false;const lines=text.split(/\r?\n/).map(line=>{const t=line.trim();if(!t)return line;if(t.startsWith('#')){if(t.startsWith('#EXT-X-KEY:'))aes128=/(?:^|,)METHOD=AES-128(?:,|$)/.test(t.slice(11));return line.replace(/URI="([^"]+)"/gi,(_,u)=>`URI="${proxyUrl(port,id,new URL(u,base).href)}"`)}const url=new URL(t,base).href;list.push(url);if(data){data.encrypted ||= new Set();if(aes128)data.encrypted.add(url);else data.encrypted.delete(url)}return proxyUrl(port,id,url)});if(data)rememberOrder(data,list);return lines.join('\n')}
 function decodeManifest(body,pk,url,id,port){let text=body.toString('latin1').trim();if(!text.startsWith('#EXTM3U')){const encrypted=Buffer.from(text,'base64'),key=Buffer.from(pk.trim(),'base64');if(!key.length)throw new Error('FlixCloud 키가 비어 있습니다.');const plain=Buffer.alloc(encrypted.length);for(let i=0;i<encrypted.length;i++)plain[i]=encrypted[i]^key[i%key.length];text=plain.toString('utf8').trim();if(!text.startsWith('#EXTM3U'))throw new Error('FlixCloud 재생목록 복호화에 실패했습니다.')}return Buffer.from(rewrite(text,url,id,port))}
 function decodeSegment(body){let payload;if(body.length>=12&&body.subarray(0,4).toString()==='RIFF'&&body.subarray(8,12).toString()==='WEBP')payload=Buffer.from(body.subarray(12));else if(body.length>=8&&body.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))payload=Buffer.from(body.subarray(8));else return body;if(!payload.length||payload[0]===71)return payload;const key=Buffer.from([157,42,241,71,179,142,92,112,166,25,228,59,216,98,15,197]);for(let i=0;i<payload.length;i++)payload[i]^=key[i%key.length];return payload}
 // A decoded media segment must be MPEG-TS (0x47 sync every 188 bytes) or fragmented MP4.

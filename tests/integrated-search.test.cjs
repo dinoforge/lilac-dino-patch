@@ -15,7 +15,8 @@ const loadCommonJs = source => {
   new Function('module', 'exports', source)(module, module.exports);
   return module.exports;
 };
-const { groupResults, filterGroups, chooseSource, searchProviders, mergeSearchResults } = loadCommonJs(readPackageFile('src/integrated-search.js'));
+const integratedSearch = loadCommonJs(readPackageFile('src/integrated-search.js'));
+const { groupResults, filterGroups, chooseSource, searchProviders, mergeSearchResults } = integratedSearch;
 const appSource = readPackageFile('src/app.js');
 const htmlSource = readPackageFile('src/index.html');
 const bridgeSource = readPackageFile('src/patch03-bridge.js');
@@ -346,7 +347,7 @@ test('search UI loads the grouping model before app code and routes source chang
 
 
 test('Dino work index behaves like the original local Korean title cache without mutating source settings', () => {
-  const {createWorkIndex,WORK_INDEX_KEY}=require('../src/integrated-search.js');
+  const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;
   const values=new Map([['contentSource','reanime'],['lilacDinoPatch.searchMode','integrated']]);
   const storage={getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,String(value))};
   let now=1900000000000;
@@ -381,7 +382,7 @@ test('Dino work index behaves like the original local Korean title cache without
 });
 
 test('corrupted work cache is isolated from official settings and conflicting seasons never merge', () => {
-  const {createWorkIndex,WORK_INDEX_KEY}=require('../src/integrated-search.js');
+  const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;
   const values=new Map([['contentSource','miruro'],[WORK_INDEX_KEY],['userTheme','dark']]);
   values.set(WORK_INDEX_KEY,'{invalid JSON');
   const storage={getItem:key=>values.get(key)||null,setItem:(key,v)=>values.set(key,String(v))};
@@ -400,7 +401,7 @@ test('corrupted work cache is isolated from official settings and conflicting se
 
 
 test('verified sources, missing matches and transient errors use distinct 30/7/3-day revalidation TTLs', () => {
-  const {createWorkIndex,WORK_INDEX_KEY}=require('../src/integrated-search.js');
+  const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;
   let now=1900000000000;
   const stored=new Map();
   const storage={getItem:key=>stored.get(key)||null,setItem:(key,value)=>stored.set(key,String(value))};
@@ -441,7 +442,7 @@ test('verified sources, missing matches and transient errors use distinct 30/7/3
 });
 
 test('old local-index entries without scan outcome stay readable and revalidate after 7 days', () => {
-  const {createWorkIndex,WORK_INDEX_KEY}=require('../src/integrated-search.js');
+  const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;
   const DAY=24*60*60*1000,now=1900000000000;
   const anchor=item('reanime','older',{title:'Legacy Work',anilistId:987654,year:2024,type:'TV'});
   const old={version:1,works:[{id:'reanime:older',sources:[anchor],names:['Legacy Work'],checkedAt:now-8*DAY,updatedAt:now-8*DAY}],searches:[]};
@@ -453,7 +454,7 @@ test('old local-index entries without scan outcome stay readable and revalidate 
 
 
 test('five-source observed catalog cards share one work without being counted as verified', () => {
-  const {createWorkIndex,PROVIDERS,WORK_INDEX_KEY}=require('../src/integrated-search.js');
+  const {createWorkIndex,PROVIDERS,WORK_INDEX_KEY}=integratedSearch;
   const backing=new Map();
   const storage={getItem:key=>backing.get(key)||null,setItem:(key,value)=>backing.set(key,String(value))};
   let now=1900000000000;
@@ -481,7 +482,7 @@ test('five-source observed catalog cards share one work without being counted as
 });
 
 test('identical raw source IDs across providers are namespaced in search snapshots', () => {
-  const {createWorkIndex,WORK_INDEX_KEY}=require('../src/integrated-search.js');
+  const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;
   const backing=new Map();
   const storage={getItem:key=>backing.get(key)||null,setItem:(key,value)=>backing.set(key,String(value))};
   const one={provider:'reanime',id:'a',mal_id:'same-id',anilistId:900101,title:'Shared ID',year:2026,type:'TV'};
@@ -508,7 +509,7 @@ test('identical raw source IDs across providers are namespaced in search snapsho
 
 
 test('work index can retain 1200 distinct local works across restart without changing official settings', () => {
-  const {createWorkIndex,WORK_INDEX_KEY}=require('../src/integrated-search.js');
+  const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;
   const backing=new Map([['contentSource','reanime'],['lilacDinoPatch.searchMode','integrated']]);
   const storage={getItem:key=>backing.get(key)||null,setItem:(key,value)=>backing.set(key,String(value))};
   const index=createWorkIndex(storage);
@@ -526,7 +527,7 @@ test('work index can retain 1200 distinct local works across restart without cha
 });
 
 test('work index reports disk quota errors and retains retryable in-memory changes', () => {
-  const {createWorkIndex,WORK_INDEX_KEY}=require('../src/integrated-search.js');
+  const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;
   const backing=new Map();
   let blocked=true;
   const storage={getItem:key=>backing.get(key)||null,setItem:(key,value)=>{
@@ -544,7 +545,7 @@ test('work index reports disk quota errors and retains retryable in-memory chang
 
 
 test('one work keeps shared Korean, English and Japanese titles above all five suppliers', () => {
-  const {createWorkIndex,PROVIDERS,WORK_INDEX_KEY}=require('../src/integrated-search.js');
+  const {createWorkIndex,PROVIDERS,WORK_INDEX_KEY}=integratedSearch;
   const map=new Map([['contentSource','reanime'],['userTheme','dark']]);
   let now=1900000000000;
   const storage={getItem:k=>map.get(k)||null,setItem:(k,v)=>map.set(k,String(v))};
@@ -588,7 +589,7 @@ test('one work keeps shared Korean, English and Japanese titles above all five s
 });
 
 test('user-edited Korean title is authoritative and reset allows original resolver again', () => {
-  const {createWorkIndex,WORK_INDEX_KEY}=require('../src/integrated-search.js');
+  const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;
   const raw=new Map();
   let now=1900000000000;
   const storage={getItem:k=>raw.get(k)||null,setItem:(k,v)=>raw.set(k,String(v))};
@@ -624,7 +625,7 @@ test('user-edited Korean title is authoritative and reset allows original resolv
 });
 
 test('legacy v1 work caches gain a conservative Korean representative without losing provider IDs', () => {
-  const {createWorkIndex,WORK_INDEX_KEY}=require('../src/integrated-search.js');
+  const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;
   const anchor={provider:'ohli24',id:'old',mal_id:'ohli24:old',title:'기존의 한국어 제목',
     title_english:'Older English Name',anilistId:448899,year:2024,type:'TV'};
   const other={provider:'linkani',id:'other',mal_id:'linkani:other',title:'Older English Name',
@@ -645,7 +646,7 @@ test('legacy v1 work caches gain a conservative Korean representative without lo
 
 
 test('per-source episode refresh persists independently of work title and provider verification',()=>{
-  const {createWorkIndex,WORK_INDEX_KEY}=require('../src/integrated-search.js');
+  const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;
   const map=new Map(), storage={getItem:k=>map.get(k)||null,setItem:(k,v)=>map.set(k,String(v))};
   let now=1900000000000;
   const idx=createWorkIndex(storage,{clock:()=>now});
@@ -686,7 +687,7 @@ test('per-source episode refresh persists independently of work title and provid
 });
 
 test('SQLite hydration preserves the newer per-supplier episode snapshot',()=>{
-  const {createWorkIndex}=require('../src/integrated-search.js');
+  const {createWorkIndex}=integratedSearch;
   const cache={getItem:()=>null,setItem:()=>{}};
   let now=1900000000000;
   const idx=createWorkIndex(cache,{clock:()=>now});
@@ -708,7 +709,7 @@ test('SQLite hydration preserves the newer per-supplier episode snapshot',()=>{
 });
 
 test('multilingual title variants reserve Latin and Japanese slots despite many Korean aliases', () => {
-  const {titleVariantTerms}=require('../src/integrated-search.js');
+  const {titleVariantTerms}=integratedSearch;
   const terms=titleVariantTerms({
     query:'보랏빛 작품',limit:3,
     displayTitles:['보라 제목 1','보라 제목 2','Purple Anime','紫のアニメ','Violet Anime'],
@@ -720,20 +721,44 @@ test('multilingual title variants reserve Latin and Japanese slots despite many 
     ['紫のアニメ','보랏빛 작품','English Variant']);
 });
 
-test('provider playback only selects a unique same-number and same-dub episode', () => {
-  const {uniqueSameEpisode}=require('../src/integrated-search.js');
+test('provider playback requires corroborating episode identity beyond provider-local numbers', () => {
+  const {uniqueSameEpisode}=integratedSearch;
   const reference={provider:'reanime',number:7,dub:false};
   const right={number:7,dub:false,url:'https://video.example/episode-7'};
-  assert.equal(uniqueSameEpisode([right,{number:7,dub:true}],reference,'miruro').provider,'miruro');
-  assert.equal(uniqueSameEpisode([right,{...right,url:'https://video.example/episode-7-alt'}],
-    reference,'miruro'),null,'same episode number in two editions is ambiguous');
+  assert.equal(uniqueSameEpisode([right,{number:7,dub:true}],reference,'miruro'),null,
+    'matching numbers alone do not identify the same video');
+  assert.equal(uniqueSameEpisode([{...right,title:'Episode 7'}],reference,'miruro'),null,
+    'provider-generated episode labels are not descriptive identity');
+  assert.equal(uniqueSameEpisode([{...right,title:'The Beginning'}],
+    {...reference,title:'The Beginning'},'miruro').provider,'miruro');
+  assert.equal(uniqueSameEpisode([{...right,number:8,title:'The Beginning'}],
+    {...reference,title:'Episode 7: The Beginning'},'miruro').number,8,
+    'matching descriptive titles can bridge different numbering schemes');
+  assert.equal(uniqueSameEpisode([{...right,number:8,airedDate:'2026-10-03'}],
+    {...reference,airedDate:'2026-10-03'},'miruro').number,8,
+    'the same verified air date can bridge different numbering schemes');
+  assert.equal(uniqueSameEpisode([{...right,title:'The Beginning',url:'https://video.example/episode-7-alt'},
+    {...right,title:'The Beginning',url:'https://video.example/episode-7-alt-2'}],
+    {...reference,title:'The Beginning'},'miruro'),null,'ambiguous corroborated matches are rejected');
+  assert.equal(uniqueSameEpisode([{...right,title:'The Beginning'},
+    {...right,title:'The Beginning',dub:true,url:'https://video.example/episode-7-dub'}],
+    {...reference,title:'The Beginning'},'miruro').url,'https://video.example/episode-7',
+    'a unique matching edition remains selectable');
   assert.equal(uniqueSameEpisode([{...right,provider:'linkani'}],reference,'miruro'),null);
   assert.equal(uniqueSameEpisode([{...right,special:true}],reference,'miruro'),null);
   assert.equal(uniqueSameEpisode([{...right,number:8}],reference,'miruro'),null);
+  assert.equal(uniqueSameEpisode([{...right,season:1,title:'The Beginning'}],
+    {...reference,season:2,title:'The Beginning'},'miruro'),null,
+    'conflicting seasons override matching episode titles');
+  assert.equal(uniqueSameEpisode([{...right,season:2}],
+    {...reference,season:2},'miruro').provider,'miruro',
+    'matching explicit season and episode number is sufficient');
+  assert.equal(uniqueSameEpisode([right],{...reference,dub:undefined},'miruro'),null,
+    'unknown audio edition is not assumed to be subtitles');
 });
 
 test('rapid manual title edits and reset receive increasing durable timestamps', () => {
-  const {createWorkIndex}=require('../src/integrated-search.js');
+  const {createWorkIndex}=integratedSearch;
   const bag=new Map();
   const storage={getItem:key=>bag.get(key)||null,setItem:(key,v)=>bag.set(key,String(v))};
   const anchor=item('reanime','rapid-title',{year:2026,anilistId:987654,type:'TV'});
@@ -747,12 +772,12 @@ test('rapid manual title edits and reset receive increasing durable timestamps',
   assert.equal(index.resetManualKoreanTitle(anchor),true);
   assert.ok(index.find(anchor).titles.koCheckedAt>second);
   assert.equal(index.flush(),true);
-  assert.equal(JSON.parse(bag.get(require('../src/integrated-search.js').WORK_INDEX_KEY))
+  assert.equal(JSON.parse(bag.get(integratedSearch.WORK_INDEX_KEY))
     .works[0].titles.manual,false);
 });
 
 test('all five suppliers show distinct connection reasons rather than treating search hits as links',()=>{
-  const {providerConnectionDiagnostics}=require('../src/integrated-search.js');
+  const {providerConnectionDiagnostics}=integratedSearch;
   const rows=providerConnectionDiagnostics({
     linked:[{provider:'animenosub'}],
     statuses:[
@@ -779,7 +804,7 @@ test('all five suppliers show distinct connection reasons rather than treating s
 });
 
 test('partially successful provider lookups can try another official title before giving up',()=>{
-  const {providersNeedingTitleVariants}=require('../src/integrated-search.js');
+  const {providersNeedingTitleVariants}=integratedSearch;
   assert.deepEqual(providersNeedingTitleVariants({statuses:[
     {provider:'miruro',state:'partial',resultCount:0},
     {provider:'reanime',state:'failed',resultCount:0},
@@ -788,7 +813,7 @@ test('partially successful provider lookups can try another official title befor
 });
 
 test('episode zero, specials, OVA, previews and false episode numbers are excluded from regular counts',()=>{
-  const {excludedEpisode,playableEpisodeNumber,episodeMetrics}=require('../src/integrated-search.js');
+  const {excludedEpisode,playableEpisodeNumber,episodeMetrics}=integratedSearch;
   assert.equal(excludedEpisode({number:0}),true);
   assert.equal(excludedEpisode({name:'0화'}),true);
   assert.equal(excludedEpisode({name:'Episode 0'}),true);
@@ -798,30 +823,32 @@ test('episode zero, specials, OVA, previews and false episode numbers are exclud
   assert.equal(excludedEpisode({name:'특별편 1화'}),true);
   assert.equal(excludedEpisode({name:'OVA 1',number:1}),true);
   assert.equal(excludedEpisode({kind:'special',number:1}),true);
+  assert.equal(excludedEpisode({number:7,isRecap:true}),true);
+  assert.equal(excludedEpisode({number:7,is_recap:true}),true);
   assert.equal(playableEpisodeNumber({name:'0화'}),null);
   assert.equal(playableEpisodeNumber({number:7}),7);
   assert.equal(playableEpisodeNumber({number:0}),null);
   const facts=episodeMetrics({episodes:[
-    {number:0},{name:'특별편 1화'},{type:'OVA',number:2},
+    {number:0},{name:'특별편 1화'},{type:'OVA',number:2},{number:9,isRecap:true},
     {number:1},{number:2},{number:2,dub:true},{name:'3화'}
   ]});
   assert.deepEqual(facts,{count:3,latest:3});
 });
 
 test('season and cour identity prevents incorrect automatic episode switching',()=>{
-  const {episodeSegment,uniqueSameEpisode}=require('../src/integrated-search.js');
+  const {episodeSegment,uniqueSameEpisode}=integratedSearch;
   assert.equal(episodeSegment({season:'시즌 2'}),'part:2');
   assert.equal(episodeSegment({cour:2}),'part:2');
   const reference={number:3,dub:false,season:2};
   assert.equal(uniqueSameEpisode([{number:3,season:1}],reference,'miruro'),null);
   assert.equal(uniqueSameEpisode([{number:3}],reference,'miruro'),null,
     'unknown season is not enough evidence for automatic playback switching');
-  assert.equal(uniqueSameEpisode([{number:3,season:2}],reference,'miruro').number,3);
+  assert.equal(uniqueSameEpisode([{number:3,season:2,dub:false}],reference,'miruro').number,3);
   assert.equal(uniqueSameEpisode([{number:3,season:2,isSpecial:true}],reference,'miruro'),null);
 });
 
 test('diagnostic explanations distinguish ID, season, year and format without authorizing unsafe links',()=>{
-  const {identityDifference,identityMatch}=require('../src/integrated-search.js');
+  const {identityDifference,identityMatch}=integratedSearch;
   const a={provider:'reanime',id:'a',title:'Same Work',year:2026,type:'TV',season:1};
   assert.equal(identityDifference(a,{provider:'miruro',title:'Same Work',year:2025,type:'TV',season:1}),'year-different');
   assert.equal(identityDifference(a,{provider:'miruro',title:'Same Work',year:2026,type:'TV',season:2}),'season-different');
