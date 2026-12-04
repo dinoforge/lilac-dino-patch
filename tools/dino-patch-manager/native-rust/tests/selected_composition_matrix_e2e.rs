@@ -862,6 +862,196 @@ fn beta13_02_r4_and_0102_r6_upgrade_to_current_revisions_and_restore() -> Result
 }
 
 #[test]
+fn patch01_external_id_alias_r4_and_0102_r8_install_transition_and_restore() -> Result<()> {
+    use std::ffi::OsString;
+
+    struct RestoreEnv(Option<OsString>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            if let Some(value) = self.0.take() {
+                std::env::set_var("APPDATA", value);
+            } else {
+                std::env::remove_var("APPDATA");
+            }
+        }
+    }
+
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let evidence_root = repo.join("../../../validation-evidence").canonicalize()?;
+    let run_root = std::env::var_os("DINO_PATCH01_ALIAS_FIX_E2E_ROOT")
+        .map(PathBuf::from)
+        .ok_or_else(|| fail("DINO_PATCH01_ALIAS_FIX_E2E_ROOT is required"))?;
+    let parent = run_root
+        .parent()
+        .ok_or_else(|| fail("test root must be a direct child of validation-evidence"))?
+        .canonicalize()?;
+    if parent != evidence_root || run_root.exists() {
+        return Err(fail("Patch 01 alias-fix E2E root must be new and directly under validation-evidence"));
+    }
+    fs::create_dir(&run_root)?;
+    let run_root = run_root.canonicalize()?;
+    if !run_root.starts_with(&evidence_root) {
+        return Err(fail("Patch 01 alias-fix E2E root escaped validation-evidence"));
+    }
+
+    let original = repo.join(
+        "../../../validation-evidence/beta13-final-20261202/registered-asar-r5-r7-final-r2/01/original.asar",
+    );
+    let old_01_r3 = repo.join(
+        "../../../validation-evidence/beta13-final-20261202/probe/composition-01-r3/combined.asar",
+    );
+    let old_0102_r7 = repo.join(
+        "../../../validation-evidence/beta13-release-final-20261202/readonly-probe-lf/selection-previews/01-02-r6/combined.asar",
+    );
+    let original_sha = patch_set::OFFICIAL_V065_SHA256;
+    let old_01_sha = patch_set::PATCH_01_V065_R3_SHA256;
+    let old_0102_sha = patch_set::PATCH_01_02_V065_R7_SHA256;
+    if transaction::sha(&original)? != original_sha
+        || transaction::sha(&old_01_r3)? != old_01_sha
+        || transaction::sha(&old_0102_r7)? != old_0102_sha
+    {
+        return Err(fail("official source or prior registered revision fixture does not match its pinned fingerprint"));
+    }
+
+    let appdata = run_root.join("isolated-appdata");
+    fs::create_dir(&appdata)?;
+    let sentinel = appdata.join("unrelated-settings-sentinel.json");
+    fs::write(&sentinel, br#"{"mustRemain":"unchanged"}"#)?;
+    let sentinel_sha = transaction::sha(&sentinel)?;
+    let _restore_env = RestoreEnv(std::env::var_os("APPDATA"));
+    std::env::set_var("APPDATA", &appdata);
+
+    let set01 = PatchSet::parse_id("01").map_err(fail)?;
+    let install01 = prepare_install(&run_root.join("01-r3-to-r4-install"), &original, original_sha)?;
+    seed_registered_record(
+        &install01,
+        "01",
+        "r3",
+        3,
+        &original,
+        &old_01_r3,
+        original_sha,
+        old_01_sha,
+    )?;
+    let before01 = transaction::inspect(&install01);
+    if before01.status != "REVISION_UPDATE_AVAILABLE" || before01.revision_id.as_deref() != Some("r3") {
+        return Err(fail(format!("existing 01 r3 was not recognized: {}", before01.reason)));
+    }
+    let upgraded01 = transaction::apply_selection(&install01, set01, true)?;
+    if upgraded01.status != "APPLIED"
+        || transaction::sha(&install01.join("resources/app.asar"))? != patch_set::PATCH_01_V065_R4_SHA256
+    {
+        return Err(fail(format!("01 r3 -> r4 transition failed: {}", upgraded01.reason)));
+    }
+    let installed01 = verify_applied(&install01, set01, original_sha)?;
+    let state01 = read_state(&install01)?;
+    if state01["revisionId"] != "r4" || state01["revisionNumber"] != 4 {
+        return Err(fail("01 r4 install record does not match the registered revision"));
+    }
+    let repeated01 = transaction::apply_selection(&install01, set01, true)?;
+    if repeated01.status != "ALREADY_APPLIED" {
+        return Err(fail("01 r4 reapply was not idempotent"));
+    }
+    let restored01 = restore_and_verify(&install01, original_sha)?;
+
+    let set0102 = PatchSet::parse_id("01+02").map_err(fail)?;
+    let install0102 = prepare_install(&run_root.join("0102-r8-fresh-install"), &original, original_sha)?;
+    let applied0102 = transaction::apply_selection(&install0102, set0102, true)?;
+    if applied0102.status != "APPLIED"
+        || transaction::sha(&install0102.join("resources/app.asar"))? != patch_set::PATCH_01_02_V065_R8_SHA256
+    {
+        return Err(fail(format!("fresh 01+02 r8 install failed: {}", applied0102.reason)));
+    }
+    let installed0102 = verify_applied(&install0102, set0102, original_sha)?;
+    let state0102 = read_state(&install0102)?;
+    if state0102["revisionId"] != "r8" || state0102["revisionNumber"] != 8 {
+        return Err(fail("01+02 r8 install record does not match the registered revision"));
+    }
+    let repeated0102 = transaction::apply_selection(&install0102, set0102, true)?;
+    if repeated0102.status != "ALREADY_APPLIED" {
+        return Err(fail("01+02 r8 reapply was not idempotent"));
+    }
+
+    let install0102_r7 = prepare_install(&run_root.join("0102-r7-to-r8-install"), &original, original_sha)?;
+    seed_registered_record(
+        &install0102_r7,
+        "01+02",
+        "r7",
+        7,
+        &original,
+        &old_0102_r7,
+        original_sha,
+        old_0102_sha,
+    )?;
+    let before0102_r7 = transaction::inspect(&install0102_r7);
+    if before0102_r7.status != "REVISION_UPDATE_AVAILABLE"
+        || before0102_r7.revision_id.as_deref() != Some("r7")
+    {
+        return Err(fail(format!("existing 01+02 r7 was not recognized: {}", before0102_r7.reason)));
+    }
+    let upgraded0102_r8 = transaction::apply_selection(&install0102_r7, set0102, true)?;
+    if upgraded0102_r8.status != "APPLIED"
+        || transaction::sha(&install0102_r7.join("resources/app.asar"))?
+            != patch_set::PATCH_01_02_V065_R8_SHA256
+    {
+        return Err(fail(format!("01+02 r7 -> r8 transition failed: {}", upgraded0102_r8.reason)));
+    }
+    let installed0102_r8 = verify_applied(&install0102_r7, set0102, original_sha)?;
+    let repeated0102_r8 = transaction::apply_selection(&install0102_r7, set0102, true)?;
+    if repeated0102_r8.status != "ALREADY_APPLIED" {
+        return Err(fail("upgraded 01+02 r8 reapply was not idempotent"));
+    }
+    let restored0102_r7 = restore_and_verify(&install0102_r7, original_sha)?;
+
+    let transitioned01 = transaction::apply_selection(&install0102, set01, true)?;
+    if transitioned01.status != "APPLIED"
+        || transaction::sha(&install0102.join("resources/app.asar"))? != patch_set::PATCH_01_V065_R4_SHA256
+    {
+        return Err(fail(format!("01+02 r8 -> 01 r4 transition failed: {}", transitioned01.reason)));
+    }
+    let transitioned01 = verify_applied(&install0102, set01, original_sha)?;
+    let restored0102 = restore_and_verify(&install0102, original_sha)?;
+
+    if transaction::sha(&sentinel)? != sentinel_sha {
+        return Err(fail("isolated unrelated-data sentinel changed"));
+    }
+    let report = json!({
+        "officialOriginalSha256": original_sha,
+        "previous01R3Sha256": old_01_sha,
+        "previous0102R7Sha256": old_0102_sha,
+        "new01R4Sha256": patch_set::PATCH_01_V065_R4_SHA256,
+        "new0102R8Sha256": patch_set::PATCH_01_02_V065_R8_SHA256,
+        "01": {
+            "oldStatus": before01.status,
+            "upgrade": upgraded01.status,
+            "installed": installed01,
+            "sameSelection": repeated01.status,
+            "restore": restored01
+        },
+        "01+02": {
+            "installed": installed0102,
+            "sameSelection": repeated0102.status,
+            "transitionTo01": transitioned01,
+            "restore": restored0102
+        },
+        "01+02 r7 upgrade": {
+            "oldStatus": before0102_r7.status,
+            "upgrade": upgraded0102_r8.status,
+            "installed": installed0102_r8,
+            "sameSelection": repeated0102_r8.status,
+            "restore": restored0102_r7
+        },
+        "isolatedSentinelSha256": sentinel_sha,
+        "applicationExecutableFixtureLaunched": false
+    });
+    fs::write(
+        run_root.join("patch01-alias-fix-revision-results.json"),
+        serde_json::to_vec_pretty(&report)?,
+    )?;
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the official v0.5.65 ASAR and a new isolated APPDATA/evidence root"]
 fn fresh_r2_compositions_install_idempotently_and_restore_the_official_source() -> Result<()> {
     use std::ffi::OsString;
@@ -957,6 +1147,458 @@ fn fresh_r2_compositions_install_idempotently_and_restore_the_official_source() 
     });
     fs::write(
         run_root.join("fresh-r2-install-results.json"),
+        serde_json::to_vec_pretty(&report)?,
+    )?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires preserved official, previous-revision and Beta 15 preview ASARs plus a new isolated evidence root"]
+fn beta15_metadata_retry_revisions_install_upgrade_idempotently_and_restore() -> Result<()> {
+    use std::ffi::OsString;
+
+    struct RestoreEnv(Option<OsString>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            if let Some(value) = self.0.take() {
+                std::env::set_var("APPDATA", value);
+            } else {
+                std::env::remove_var("APPDATA");
+            }
+        }
+    }
+
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let evidence_root = repo.join("../../../validation-evidence").canonicalize()?;
+    let run_root = std::env::var_os("DINO_PATCH02_METADATA_RETRY_E2E_ROOT")
+        .map(PathBuf::from)
+        .ok_or_else(|| fail("DINO_PATCH02_METADATA_RETRY_E2E_ROOT is required"))?;
+    let parent = run_root
+        .parent()
+        .ok_or_else(|| fail("test root must be a direct child of validation-evidence"))?
+        .canonicalize()?;
+    if parent != evidence_root || run_root.exists() {
+        return Err(fail("metadata retry E2E root must be new and directly under validation-evidence"));
+    }
+
+    let original = repo.join(
+        "../../../validation-evidence/beta14-patch01-alias-fix-registered-final-20261203/02/original.asar",
+    );
+    let old_02 = repo.join(
+        "../../../validation-evidence/beta14-patch01-alias-fix-registered-final-20261203/02/combined.asar",
+    );
+    let old_0102 = repo.join(
+        "../../../validation-evidence/beta14-patch01-alias-fix-registered-final-20261203/01-02/combined.asar",
+    );
+    let new_02 = repo.join(
+        "../../../validation-evidence/beta15-metadata-retry-20261203/preview-02-export/combined.asar",
+    );
+    let new_0102 = repo.join(
+        "../../../validation-evidence/beta15-metadata-retry-20261203/preview-0102-export/combined.asar",
+    );
+    let fixtures = [
+        ("official original", original.as_path(), patch_set::OFFICIAL_V065_SHA256),
+        ("02 r5", old_02.as_path(), patch_set::PATCH_02_V065_R5_SHA256),
+        ("01+02 r8", old_0102.as_path(), patch_set::PATCH_01_02_V065_R8_SHA256),
+        ("02 r6", new_02.as_path(), patch_set::PATCH_02_V065_R6_SHA256),
+        ("01+02 r9", new_0102.as_path(), patch_set::PATCH_01_02_V065_R9_SHA256),
+    ];
+    for (label, path, expected_sha) in fixtures {
+        asar::file_only(path)?;
+        let actual_sha = transaction::sha(path)?;
+        if actual_sha != expected_sha {
+            return Err(fail(format!("{label} fixture SHA-256 mismatch: {actual_sha}")));
+        }
+    }
+
+    fs::create_dir(&run_root)?;
+    let run_root = run_root.canonicalize()?;
+    if !run_root.starts_with(&evidence_root) {
+        return Err(fail("metadata retry E2E root escaped validation-evidence"));
+    }
+    let appdata = run_root.join("isolated-appdata");
+    fs::create_dir(&appdata)?;
+    let sentinel = appdata.join("unrelated-settings-sentinel.json");
+    fs::write(&sentinel, br#"{"mustRemain":"unchanged"}"#)?;
+    let sentinel_sha = transaction::sha(&sentinel)?;
+    let _restore_env = RestoreEnv(std::env::var_os("APPDATA"));
+    std::env::set_var("APPDATA", &appdata);
+
+    let cases = [
+        (
+            "02",
+            "r5",
+            5,
+            old_02.as_path(),
+            patch_set::PATCH_02_V065_R5_SHA256,
+            "r6",
+            6,
+            patch_set::PATCH_02_V065_R6_SHA256,
+        ),
+        (
+            "01+02",
+            "r8",
+            8,
+            old_0102.as_path(),
+            patch_set::PATCH_01_02_V065_R8_SHA256,
+            "r9",
+            9,
+            patch_set::PATCH_01_02_V065_R9_SHA256,
+        ),
+    ];
+    let mut results = Vec::new();
+    for (
+        composition_id,
+        old_id,
+        old_number,
+        old_archive,
+        old_sha,
+        new_id,
+        new_number,
+        new_sha,
+    ) in cases
+    {
+        let composition = PatchSet::parse_id(composition_id).map_err(fail)?;
+
+        let fresh_install = prepare_install(
+            &run_root.join(format!("fresh-{}", composition_id.replace('+', "-"))),
+            &original,
+            patch_set::OFFICIAL_V065_SHA256,
+        )?;
+        let fresh_applied = transaction::apply_selection(&fresh_install, composition, true)?;
+        if fresh_applied.status != "APPLIED"
+            || transaction::sha(&fresh_install.join("resources/app.asar"))? != new_sha
+        {
+            return Err(fail(format!("fresh {composition_id} {new_id} install failed: {}", fresh_applied.reason)));
+        }
+        let fresh_state = read_state(&fresh_install)?;
+        if fresh_state["revisionId"] != new_id || fresh_state["revisionNumber"] != new_number {
+            return Err(fail(format!("fresh {composition_id} install record did not identify {new_id}")));
+        }
+        let fresh_verified = verify_applied(
+            &fresh_install,
+            composition,
+            patch_set::OFFICIAL_V065_SHA256,
+        )?;
+        let fresh_repeat = transaction::apply_selection(&fresh_install, composition, true)?;
+        if fresh_repeat.status != "ALREADY_APPLIED" {
+            return Err(fail(format!("fresh {composition_id} {new_id} reapply was not idempotent")));
+        }
+        let fresh_restore = restore_and_verify(&fresh_install, patch_set::OFFICIAL_V065_SHA256)?;
+
+        let upgrade_install = prepare_install(
+            &run_root.join(format!("{}-{}-to-{}", composition_id.replace('+', "-"), old_id, new_id)),
+            &original,
+            patch_set::OFFICIAL_V065_SHA256,
+        )?;
+        seed_registered_record(
+            &upgrade_install,
+            composition_id,
+            old_id,
+            old_number,
+            &original,
+            old_archive,
+            patch_set::OFFICIAL_V065_SHA256,
+            old_sha,
+        )?;
+        let old_status = transaction::inspect(&upgrade_install);
+        if old_status.status != "REVISION_UPDATE_AVAILABLE"
+            || old_status.revision_id.as_deref() != Some(old_id)
+        {
+            return Err(fail(format!("existing {composition_id} {old_id} was not recognized: {}", old_status.reason)));
+        }
+        let upgraded = transaction::apply_selection(&upgrade_install, composition, true)?;
+        if upgraded.status != "APPLIED"
+            || transaction::sha(&upgrade_install.join("resources/app.asar"))? != new_sha
+        {
+            return Err(fail(format!("{composition_id} {old_id} -> {new_id} transition failed: {}", upgraded.reason)));
+        }
+        let upgraded_state = read_state(&upgrade_install)?;
+        if upgraded_state["revisionId"] != new_id || upgraded_state["revisionNumber"] != new_number {
+            return Err(fail(format!("{composition_id} upgrade record did not identify {new_id}")));
+        }
+        let upgraded_verified = verify_applied(
+            &upgrade_install,
+            composition,
+            patch_set::OFFICIAL_V065_SHA256,
+        )?;
+        let upgrade_repeat = transaction::apply_selection(&upgrade_install, composition, true)?;
+        if upgrade_repeat.status != "ALREADY_APPLIED" {
+            return Err(fail(format!("{composition_id} {new_id} upgrade reapply was not idempotent")));
+        }
+        let upgrade_restore = restore_and_verify(&upgrade_install, patch_set::OFFICIAL_V065_SHA256)?;
+
+        results.push(json!({
+            "compositionId": composition_id,
+            "newRevision": new_id,
+            "newSha256": new_sha,
+            "freshInstall": {
+                "status": fresh_applied.status,
+                "verified": fresh_verified,
+                "sameSelection": fresh_repeat.status,
+                "restore": fresh_restore
+            },
+            "previousRevision": old_id,
+            "oldStatus": old_status.status,
+            "transition": upgraded.status,
+            "upgraded": upgraded_verified,
+            "sameSelectionAfterUpgrade": upgrade_repeat.status,
+            "restoreAfterUpgrade": upgrade_restore
+        }));
+    }
+
+    if transaction::sha(&sentinel)? != sentinel_sha {
+        return Err(fail("isolated APPDATA sentinel changed during metadata retry E2E"));
+    }
+    let report = json!({
+        "officialOriginalSha256": patch_set::OFFICIAL_V065_SHA256,
+        "revisionCases": results,
+        "isolatedSentinelSha256": sentinel_sha,
+        "applicationExecutableFixtureLaunched": false
+    });
+    fs::write(
+        run_root.join("beta15-metadata-retry-revision-results.json"),
+        serde_json::to_vec_pretty(&report)?,
+    )?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires official, previous-revision and new preview ASARs plus a new isolated evidence root"]
+fn beta16_episode_identity_revisions_install_upgrade_transition_and_restore() -> Result<()> {
+    use std::ffi::OsString;
+
+    struct RestoreEnv(Option<OsString>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            if let Some(value) = self.0.take() {
+                std::env::set_var("APPDATA", value);
+            } else {
+                std::env::remove_var("APPDATA");
+            }
+        }
+    }
+
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let evidence_root = repo.join("../../../validation-evidence").canonicalize()?;
+    let run_root = std::env::var_os("DINO_PATCH01_EPISODE_SAFETY_E2E_ROOT")
+        .map(PathBuf::from)
+        .ok_or_else(|| fail("DINO_PATCH01_EPISODE_SAFETY_E2E_ROOT is required"))?;
+    let parent = run_root
+        .parent()
+        .ok_or_else(|| fail("test root must be a direct child of validation-evidence"))?
+        .canonicalize()?;
+    if parent != evidence_root || run_root.exists() {
+        return Err(fail("episode safety E2E root must be new and directly under validation-evidence"));
+    }
+
+    let official = repo.join(
+        "../../../validation-evidence/beta15-metadata-retry-e2e-20261203/fresh-02/resources/app.asar",
+    );
+    let old_01 = repo.join(
+        "../../../validation-evidence/beta15-final-20261203/publication-asar-check-exact-forced-20261204/01/combined.asar",
+    );
+    let old_0102 = repo.join(
+        "../../../validation-evidence/beta15-final-20261203/publication-asar-check-exact-forced-20261204/01-02/combined.asar",
+    );
+    let new_01 = repo.join(
+        "../../../validation-evidence/beta16-patch01-episode-safety-20261204/preview-r5-01/combined.asar",
+    );
+    let new_0102 = repo.join(
+        "../../../validation-evidence/beta16-patch01-episode-safety-20261204/preview-r10-01-02/combined.asar",
+    );
+    for (label, path, expected) in [
+        ("official", official.as_path(), patch_set::OFFICIAL_V065_SHA256),
+        ("01 r4", old_01.as_path(), patch_set::PATCH_01_V065_R4_SHA256),
+        ("01+02 r9", old_0102.as_path(), patch_set::PATCH_01_02_V065_R9_SHA256),
+        ("01 r5", new_01.as_path(), patch_set::PATCH_01_V065_R5_SHA256),
+        ("01+02 r10", new_0102.as_path(), patch_set::PATCH_01_02_V065_R10_SHA256),
+    ] {
+        asar::file_only(path)?;
+        let actual = transaction::sha(path)?;
+        if actual != expected {
+            return Err(fail(format!("{label} fixture SHA-256 mismatch: {actual}")));
+        }
+    }
+
+    fs::create_dir(&run_root)?;
+    let run_root = run_root.canonicalize()?;
+    if !run_root.starts_with(&evidence_root) {
+        return Err(fail("episode safety E2E root escaped validation-evidence"));
+    }
+    let appdata = run_root.join("isolated-appdata");
+    fs::create_dir(&appdata)?;
+    let sentinel = appdata.join("unrelated-settings-sentinel.json");
+    fs::write(&sentinel, br#"{"mustRemain":"unchanged"}"#)?;
+    let sentinel_sha = transaction::sha(&sentinel)?;
+    let _restore_env = RestoreEnv(std::env::var_os("APPDATA"));
+    std::env::set_var("APPDATA", &appdata);
+
+    let cases = [
+        (
+            "01",
+            "r4",
+            4,
+            old_01.as_path(),
+            patch_set::PATCH_01_V065_R4_SHA256,
+            "r5",
+            5,
+            patch_set::PATCH_01_V065_R5_SHA256,
+        ),
+        (
+            "01+02",
+            "r9",
+            9,
+            old_0102.as_path(),
+            patch_set::PATCH_01_02_V065_R9_SHA256,
+            "r10",
+            10,
+            patch_set::PATCH_01_02_V065_R10_SHA256,
+        ),
+    ];
+    let mut results = Vec::new();
+    for (
+        composition_id,
+        old_id,
+        old_number,
+        old_archive,
+        old_sha,
+        new_id,
+        new_number,
+        new_sha,
+    ) in cases
+    {
+        let composition = PatchSet::parse_id(composition_id).map_err(fail)?;
+        let fresh_install = prepare_install(
+            &run_root.join(format!("fresh-{}", composition_id.replace('+', "-"))),
+            &official,
+            patch_set::OFFICIAL_V065_SHA256,
+        )?;
+        let fresh_applied = transaction::apply_selection(&fresh_install, composition, true)?;
+        if fresh_applied.status != "APPLIED"
+            || transaction::sha(&fresh_install.join("resources/app.asar"))? != new_sha
+        {
+            return Err(fail(format!("fresh {composition_id} {new_id} install failed: {}", fresh_applied.reason)));
+        }
+        let fresh_verified = verify_applied(
+            &fresh_install,
+            composition,
+            patch_set::OFFICIAL_V065_SHA256,
+        )?;
+        let fresh_repeat = transaction::apply_selection(&fresh_install, composition, true)?;
+        if fresh_repeat.status != "ALREADY_APPLIED" {
+            return Err(fail(format!("fresh {composition_id} {new_id} reapply was not idempotent")));
+        }
+        let fresh_restore = restore_and_verify(&fresh_install, patch_set::OFFICIAL_V065_SHA256)?;
+
+        let upgrade_install = prepare_install(
+            &run_root.join(format!("{}-{}-to-{}", composition_id.replace('+', "-"), old_id, new_id)),
+            &official,
+            patch_set::OFFICIAL_V065_SHA256,
+        )?;
+        seed_registered_record(
+            &upgrade_install,
+            composition_id,
+            old_id,
+            old_number,
+            &official,
+            old_archive,
+            patch_set::OFFICIAL_V065_SHA256,
+            old_sha,
+        )?;
+        let old_status = transaction::inspect(&upgrade_install);
+        if old_status.status != "REVISION_UPDATE_AVAILABLE"
+            || old_status.revision_id.as_deref() != Some(old_id)
+        {
+            return Err(fail(format!("existing {composition_id} {old_id} was not recognized: {}", old_status.reason)));
+        }
+        let upgraded = transaction::apply_selection(&upgrade_install, composition, true)?;
+        if upgraded.status != "APPLIED"
+            || transaction::sha(&upgrade_install.join("resources/app.asar"))? != new_sha
+        {
+            return Err(fail(format!("{composition_id} {old_id} -> {new_id} transition failed: {}", upgraded.reason)));
+        }
+        let upgraded_state = read_state(&upgrade_install)?;
+        if upgraded_state["revisionId"] != new_id || upgraded_state["revisionNumber"] != new_number {
+            return Err(fail(format!("{composition_id} upgrade record did not identify {new_id}")));
+        }
+        let upgraded_verified = verify_applied(
+            &upgrade_install,
+            composition,
+            patch_set::OFFICIAL_V065_SHA256,
+        )?;
+        let upgrade_repeat = transaction::apply_selection(&upgrade_install, composition, true)?;
+        if upgrade_repeat.status != "ALREADY_APPLIED" {
+            return Err(fail(format!("{composition_id} {new_id} upgrade reapply was not idempotent")));
+        }
+        let upgrade_restore = restore_and_verify(&upgrade_install, patch_set::OFFICIAL_V065_SHA256)?;
+        results.push(json!({
+            "compositionId": composition_id,
+            "newRevision": new_id,
+            "newSha256": new_sha,
+            "freshInstall": {
+                "status": fresh_applied.status,
+                "verified": fresh_verified,
+                "sameSelection": fresh_repeat.status,
+                "restore": fresh_restore
+            },
+            "previousRevision": old_id,
+            "oldStatus": old_status.status,
+            "transition": upgraded.status,
+            "upgraded": upgraded_verified,
+            "sameSelectionAfterUpgrade": upgrade_repeat.status,
+            "restoreAfterUpgrade": upgrade_restore
+        }));
+    }
+
+    let transition_root = run_root.join("01-02-r9-to-01-r5");
+    let transition_install = prepare_install(&transition_root, &official, patch_set::OFFICIAL_V065_SHA256)?;
+    seed_registered_record(
+        &transition_install,
+        "01+02",
+        "r9",
+        9,
+        &official,
+        &old_0102,
+        patch_set::OFFICIAL_V065_SHA256,
+        patch_set::PATCH_01_02_V065_R9_SHA256,
+    )?;
+    let transition = transaction::apply_selection(
+        &transition_install,
+        PatchSet::parse_id("01").map_err(fail)?,
+        true,
+    )?;
+    if transition.status != "APPLIED"
+        || transaction::sha(&transition_install.join("resources/app.asar"))?
+            != patch_set::PATCH_01_V065_R5_SHA256
+    {
+        return Err(fail(format!("01+02 r9 -> 01 r5 transition failed: {}", transition.reason)));
+    }
+    let transition_verified = verify_applied(
+        &transition_install,
+        PatchSet::parse_id("01").map_err(fail)?,
+        patch_set::OFFICIAL_V065_SHA256,
+    )?;
+    let transition_restore = restore_and_verify(&transition_install, patch_set::OFFICIAL_V065_SHA256)?;
+
+    if transaction::sha(&sentinel)? != sentinel_sha {
+        return Err(fail("isolated APPDATA sentinel changed during episode safety E2E"));
+    }
+    let report = json!({
+        "officialOriginalSha256": patch_set::OFFICIAL_V065_SHA256,
+        "revisionCases": results,
+        "compositionTransition": {
+            "from": "01+02 r9",
+            "to": "01 r5",
+            "status": transition.status,
+            "verified": transition_verified,
+            "restore": transition_restore
+        },
+        "isolatedSentinelSha256": sentinel_sha,
+        "applicationExecutableFixtureLaunched": false
+    });
+    fs::write(
+        run_root.join("beta16-patch01-episode-safety-e2e-results.json"),
         serde_json::to_vec_pretty(&report)?,
     )?;
     Ok(())

@@ -621,7 +621,8 @@
   // if a supplier's detail API omitted its usual special flag.
   function excludedEpisode(episode) {
     if (!episode || episode.playable === false || episode.special === true
-      || episode.isSpecial === true || episode.is_special === true) return true;
+      || episode.isSpecial === true || episode.is_special === true
+      || episode.isRecap === true || episode.is_recap === true) return true;
     if (episode.number != null && episode.number !== '' && Number(episode.number) === 0) return true;
     const category = String(episode.type || episode.kind || episode.category || '').trim();
     if (/^(?:special|sp|ova|oad|trailer|preview|recap|movie|film|특별편|총집편|극장판|予告|特別編)$/i.test(category)) return true;
@@ -636,6 +637,25 @@
     const match = segment.match(/^(?:(?:season|cour|part|시즌|파트)\s*)?(\d{1,3})(?:\s*(?:기|期))?$/i);
     return match ? 'part:' + Number(match[1]) : segment.slice(0, 40);
   }
+  function episodeTitleKeys(episode) {
+    const values = [episode?.title, episode?.nativeTitle, episode?.title_japanese,
+      episode?.title_native, episode?.episodeTitle, episode?.episode_title, episode?.name];
+    const keys = new Set();
+    for (const value of values) {
+      if (typeof value !== 'string') continue;
+      const raw = value.normalize('NFKC').trim();
+      if (!raw || /^(?:(?:episode|ep)\.?\s*#?\s*)?(?:(?:제\s*|第\s*)?)\d{1,4}(?:\.\d+)?\s*(?:화|회|話)?$/i.test(raw)) continue;
+      const descriptive = raw.replace(/^(?:(?:episode|ep)\.?\s*#?\s*)?(?:(?:제\s*|第\s*)?)\d{1,4}(?:\.\d+)?\s*(?:화|회|話)?(?:\s*[-:：.)]\s*|\s+)(.+)$/i, '$1');
+      const key = titleKey(descriptive);
+      if (key.length >= 2) keys.add(key);
+    }
+    return keys;
+  }
+  function episodeDateKey(episode) {
+    const value = String(episode?.airedDate ?? episode?.aired_on ?? episode?.aired ?? '').trim();
+    const match = value.match(/^(\d{4}-\d{2}-\d{2})(?:$|[T\s])/);
+    return match ? match[1] : '';
+  }
   function playableEpisodeNumber(episode) {
     if (excludedEpisode(episode)) return null;
     const numeric = Number(episode.number);
@@ -645,17 +665,34 @@
     const match = label.match(/^(?:제\s*|第\s*)?(?:ep(?:isode)?\.?\s*#?\s*)?(\d{1,4})(?=\s*(?:화|회|話|$|[-:]))/i);
     return match && Number(match[1]) > 0 ? Number(match[1]) : null;
   }
-  // If only one supplier reports a season/cour, do not assume that episode
-  // numbering is the same on the other supplier.
+  // Episode numbers are provider-local. A matching number alone cannot identify
+  // the same video; require the same explicit season and number, an exact
+  // descriptive episode title, or the same aired date. This also allows a
+  // verified title/date to bridge season-local and cumulative numbering.
   function uniqueSameEpisode(episodes, reference, provider) {
     const number = playableEpisodeNumber(reference);
     if (!number || !PROVIDERS.includes(provider) || !Array.isArray(episodes)) return null;
     const segment = episodeSegment(reference);
-    const matches = episodes.filter(item => item && !excludedEpisode(item)
-      && playableEpisodeNumber(item) === number
-      && Boolean(item.dub) === Boolean(reference.dub)
-      && ((!segment && !episodeSegment(item)) || (segment && segment === episodeSegment(item)))
-      && (!item.provider || item.provider === provider));
+    const referenceTitles = episodeTitleKeys(reference);
+    const referenceDate = episodeDateKey(reference);
+    const referenceDub = typeof reference.dub === 'boolean' ? reference.dub : null;
+    if (referenceDub == null) return null;
+    const matches = episodes.filter(item => {
+      if (!item || excludedEpisode(item) || playableEpisodeNumber(item) == null
+        || typeof item.dub !== 'boolean' || item.dub !== referenceDub
+        || (item.provider && item.provider !== provider)) return false;
+      const candidateSegment = episodeSegment(item);
+      if (segment && candidateSegment && segment !== candidateSegment) return false;
+      const sameSegment = Boolean(segment && candidateSegment === segment);
+      const sameSeasonNumber = Boolean(sameSegment && playableEpisodeNumber(item) === number);
+      const candidateTitles = episodeTitleKeys(item);
+      const segmentsComparable = Boolean(segment) === Boolean(candidateSegment);
+      const sameTitle = segmentsComparable
+        && [...referenceTitles].some(title => candidateTitles.has(title));
+      const candidateDate = episodeDateKey(item);
+      const sameDate = Boolean(referenceDate && candidateDate && referenceDate === candidateDate);
+      return sameSeasonNumber || sameTitle || sameDate;
+    });
     return matches.length === 1 ? { ...matches[0], provider } : null;
   }
 
