@@ -1,6 +1,6 @@
 [package]
 name = "dino-native-manager"
-version = "0.2.0-rc.1"
+version = "0.2.0-rc.2"
 edition = "2021"
 publish = false
 description = "Native Rust LilacAnime patch manager (independent from upstream Electron)"
@@ -13,6 +13,7 @@ updater-test-harness = []
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
+semver = "1.0"
 sha2 = "0.10"
 sha1 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

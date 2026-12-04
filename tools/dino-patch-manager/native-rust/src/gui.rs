@@ -2572,7 +2572,7 @@ impl DinoUi {
             UpdateState::Checking => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    label(ui, "GitHub에서 최신 베타 릴리스 확인 중");
+                    label(ui, "GitHub에서 최신 업데이트 확인 중");
                 });
             }
             UpdateState::UpToDate => {
