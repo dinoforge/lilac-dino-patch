@@ -3,6 +3,8 @@
 # Preserve A35 source payload bytes across Windows checkouts for provenance hashes.
 /src/integrated-search.js -text
 /src/integrated-search.css -text whitespace=cr-at-eol
+/src/adult-catalog.css -text
+/electron/adult-catalog-metadata.cjs -text
 /src/dino-sqlite-sync.js -text
 /patches/patch03/** -text
 /scripts/validate-patch03-clean-source.cjs -text
