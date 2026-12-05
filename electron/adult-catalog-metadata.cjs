@@ -54,13 +54,20 @@ function sourceIdentity(item) {
 }
 
 function catalogQueries(items) {
-  if (!Array.isArray(items) || items.length > MAX_CATALOG_ITEMS) return { valid: false, requests: [] };
+  if (!Array.isArray(items) || items.length > MAX_CATALOG_ITEMS) {
+    return { valid: false, requests: [], diagnostics: [{ code: 'REQUEST_INPUT_INVALID', count: 1 }] };
+  }
   const requests = new Map();
   const titleCandidates = [];
+  const diagnostics = new Map();
+  const count = (code, amount = 1) => diagnostics.set(code, (diagnostics.get(code) || 0) + amount);
   for (const item of items) {
-    if (item?.provider !== 'reanime' || typeof item.id !== 'string' ||
-      !/^[\p{L}\p{N}._~-]{1,200}$/u.test(item.id) || item.mal_id !== `reanime:${item.id}` ||
-      hasExplicitHentaiGenre(item.genres)) continue;
+    if (item?.provider !== 'reanime' || hasExplicitHentaiGenre(item.genres)) continue;
+    if (typeof item.id !== 'string' || !/^[\p{L}\p{N}._~-]{1,200}$/u.test(item.id) ||
+      item.mal_id !== `reanime:${item.id}`) {
+      count('IDENTITY_UNRESOLVED');
+      continue;
+    }
     const anilistId = positiveId(item.anilistId);
     const malId = positiveId(item.malId);
     const kind = anilistId ? 'id' : malId ? 'idMal' : null;
@@ -75,6 +82,7 @@ function catalogQueries(items) {
     }
     const identity = sourceIdentity(item);
     if (identity) titleCandidates.push(identity);
+    else count('IDENTITY_UNRESOLVED');
   }
 
   // If the provider has duplicate entries with the same title/year/format/season,
@@ -88,6 +96,12 @@ function catalogQueries(items) {
     const key = [normalized(identity.titles[0]), identity.year, identity.format, identity.season].join('|');
     return identityCounts.get(key) === 1;
   }).slice(0, MAX_TITLE_LOOKUP_ITEMS);
+  const selectedKeys = new Set(selected.map(identity => identity.workKey));
+  for (const identity of titleCandidates) {
+    const key = [normalized(identity.titles[0]), identity.year, identity.format, identity.season].join('|');
+    if (identityCounts.get(key) > 1) count('IDENTITY_AMBIGUOUS');
+    else if (!selectedKeys.has(identity.workKey)) count('IDENTITY_LOOKUP_DEFERRED');
+  }
   const searchRequests = new Map();
   for (const identity of selected) {
     for (const title of identity.titles) {
@@ -97,7 +111,11 @@ function catalogQueries(items) {
       if (!request.identities.some(existing => existing.workKey === identity.workKey)) request.identities.push(identity);
     }
   }
-  return { valid: true, requests: [...requests.values(), ...searchRequests.values()] };
+  return {
+    valid: true,
+    requests: [...requests.values(), ...searchRequests.values()],
+    diagnostics: [...diagnostics].map(([code, count]) => ({ code, count }))
+  };
 }
 
 function buildQuery(requests) {
@@ -167,11 +185,62 @@ function exactTitleYearFormatMatch(media, identity, requestedTitle) {
   return true;
 }
 
-async function lookupAdultCatalogMetadata(items, requestGraphql) {
-  if (typeof requestGraphql !== 'function') return { available: false, requested: 0, records: [] };
+function safeDiagnostic(code, requested, { count = 1, httpStatus, phase = 'lookup' } = {}) {
+  const result = { code, count, requested, phase };
+  if (Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599) result.httpStatus = httpStatus;
+  return result;
+}
+
+function diagnoseMetadataError(error) {
+  const message = typeof error?.message === 'string' ? error.message : '';
+  const rawStatus = error?.httpStatus ?? error?.status ?? error?.statusCode;
+  const parsedStatus = Number(rawStatus) || Number(/(?:AniList\s+)?HTTP\s+(\d{3})/i.exec(message)?.[1]);
+  const httpStatus = Number.isInteger(parsedStatus) && parsedStatus >= 100 && parsedStatus <= 599 ? parsedStatus : undefined;
+  const code = typeof error?.code === 'string' ? error.code.toUpperCase() : '';
+  const name = typeof error?.name === 'string' ? error.name.toLowerCase() : '';
+  const lowerMessage = message.toLowerCase();
+  if (httpStatus === 429 || code === 'ANILIST_RATE_LIMITED' || code === 'HTTP_429') return { code: 'HTTP_429', httpStatus: 429 };
+  if (code.includes('GRAPHQL') || /graphql(?: response)? error/.test(lowerMessage)) return { code: 'GRAPHQL_ERROR' };
+  if (name === 'syntaxerror' || ['RESPONSE', 'ANILIST_RESPONSE', 'RESPONSE_FORMAT_ERROR'].includes(code)) {
+    return { code: 'RESPONSE_FORMAT_ERROR' };
+  }
+  if (name === 'timeouterror' || name === 'aborterror' ||
+    ['TIMEOUT', 'ANILIST_TIMEOUT', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ERR_REQUEST_TIMEOUT'].includes(code) || /timed? ?out|timeout/.test(lowerMessage)) {
+    return { code: 'NETWORK_TIMEOUT' };
+  }
+  if (httpStatus) return { code: 'HTTP_REQUEST_FAILED', httpStatus };
+  return { code: 'NETWORK_ERROR' };
+}
+
+function emitMetadataDiagnostics(onDiagnostic, diagnostics, requested, phase = 'lookup') {
+  if (typeof onDiagnostic !== 'function') return;
+  for (const entry of diagnostics) {
+    try {
+      onDiagnostic(safeDiagnostic(entry.code, requested, {
+        count: entry.count,
+        httpStatus: entry.httpStatus,
+        phase: entry.phase || phase
+      }));
+    } catch { /* diagnostic logging must not affect classification */ }
+  }
+}
+
+async function lookupAdultCatalogMetadata(items, requestGraphql, { onDiagnostic } = {}) {
+  const unavailable = (code, requested, options = {}) => {
+    const diagnostic = safeDiagnostic(code, requested, { ...options, phase: options.phase || 'request' });
+    emitMetadataDiagnostics(onDiagnostic, [diagnostic], requested);
+    return { available: false, requested, records: [], diagnostics: [diagnostic] };
+  };
+  if (typeof requestGraphql !== 'function') return unavailable('HTTP_REQUEST_FAILED', 0, { phase: 'client' });
   const catalog = catalogQueries(items);
-  if (!catalog.valid) return { available: false, requested: 0, records: [] };
-  if (!catalog.requests.length) return { available: true, requested: 0, records: [], revalidated: { anilistIds: [], malIds: [], sourceWorkKeys: [] } };
+  if (!catalog.valid) return unavailable('REQUEST_INPUT_INVALID', 0, { phase: 'input' });
+  if (!catalog.requests.length) {
+    emitMetadataDiagnostics(onDiagnostic, catalog.diagnostics, 0);
+    return {
+      available: true, requested: 0, records: [], diagnostics: catalog.diagnostics,
+      revalidated: { anilistIds: [], malIds: [], sourceWorkKeys: [] }
+    };
+  }
 
   try {
     const batches = [];
@@ -180,26 +249,45 @@ async function lookupAdultCatalogMetadata(items, requestGraphql) {
     for (let offset = 0; offset < catalog.requests.length; offset += MAX_REQUESTS_PER_QUERY) {
       const requests = catalog.requests.slice(offset, offset + MAX_REQUESTS_PER_QUERY);
       const { query, variables } = buildQuery(requests);
-      const data = await requestGraphql(query, variables, { maxWait: 8000 });
+      let data;
+      try {
+        data = await requestGraphql(query, variables, {
+          maxWait: 8000,
+          maxAttempts: 1,
+          rejectGraphqlErrors: true,
+          rejectHttpNotFound: true
+        });
+      } catch (error) {
+        const diagnosis = diagnoseMetadataError(error);
+        const phase = ['GRAPHQL_ERROR', 'RESPONSE_FORMAT_ERROR'].includes(diagnosis.code) ? 'response' : 'request';
+        return unavailable(diagnosis.code, catalog.requests.length, { httpStatus: diagnosis.httpStatus, phase });
+      }
+      if (Array.isArray(data?.errors) && data.errors.length) {
+        return unavailable('GRAPHQL_ERROR', catalog.requests.length, { phase: 'response' });
+      }
       let mediaIndex = 0;
       let searchIndex = 0;
-      const malformed = requests.some(request => {
+      const malformed = !data || typeof data !== 'object' || requests.some(request => {
         if (request.kind === 'search') {
           // AniList aliases the root Page field directly, so data.search0 is the page
           // object itself (pageInfo/media), not an object containing another Page.
-          const page = data?.[`search${searchIndex++}`];
-          return !Array.isArray(page?.media) || typeof page?.pageInfo?.hasNextPage !== 'boolean';
+          const page = data[`search${searchIndex++}`];
+          return !page || typeof page !== 'object' || Array.isArray(page) ||
+            !Array.isArray(page.media) || !page.media.every(media => media && typeof media === 'object' && !Array.isArray(media)) ||
+            typeof page.pageInfo?.hasNextPage !== 'boolean';
         }
-        return !Object.hasOwn(data || {}, `media${mediaIndex++}`);
+        const key = `media${mediaIndex++}`;
+        return !Object.hasOwn(data, key) ||
+          (data[key] !== null && (typeof data[key] !== 'object' || Array.isArray(data[key])));
       });
-      if (!data || typeof data !== 'object' || malformed) {
-        return { available: false, requested: catalog.requests.length, records: [] };
-      }
+      if (malformed) return unavailable('RESPONSE_FORMAT_ERROR', catalog.requests.length, { phase: 'response' });
       batches.push({ requests, data });
     }
 
     const records = [];
     const sourceCandidates = new Map();
+    const outcomeCounts = new Map(catalog.diagnostics.map(entry => [entry.code, entry.count]));
+    const countOutcome = code => outcomeCounts.set(code, (outcomeCounts.get(code) || 0) + 1);
     for (const { requests, data } of batches) {
       let mediaIndex = 0;
       let searchIndex = 0;
@@ -211,8 +299,13 @@ async function lookupAdultCatalogMetadata(items, requestGraphql) {
           const returnedAniListId = positiveId(media?.id), returnedMalId = positiveId(media?.idMal);
           if (returnedAniListId) revalidatedAniListIds.add(returnedAniListId);
           if (returnedMalId) revalidatedMalIds.add(returnedMalId);
+          if (!media) {
+            countOutcome('METADATA_NOT_REGISTERED');
+            continue;
+          }
           const record = toHentaiRecord(media);
           if (record) records.push(record);
+          else countOutcome(hasExplicitHentaiGenre(media.genres) ? 'METADATA_INCOMPLETE' : 'NO_EXPLICIT_HENTAI_EVIDENCE');
           continue;
         }
         const page = data[`search${searchIndex++}`];
@@ -225,7 +318,6 @@ async function lookupAdultCatalogMetadata(items, requestGraphql) {
             continue;
           }
           const matches = candidates.filter(media => exactTitleYearFormatMatch(media, identity, request.title));
-          if (!matches.length) continue;
           for (const media of matches) {
             const id = positiveId(media?.id);
             if (id) bucket.media.set(id, media);
@@ -236,28 +328,44 @@ async function lookupAdultCatalogMetadata(items, requestGraphql) {
     const revalidatedSourceKeys = [];
     for (const { identity, media, incomplete } of sourceCandidates.values()) {
       if (!incomplete) revalidatedSourceKeys.push(identity.workKey);
-      if (media.size !== 1 || incomplete) continue;
+      if (incomplete || media.size === 0) {
+        countOutcome('IDENTITY_UNRESOLVED');
+        continue;
+      }
+      if (media.size !== 1) {
+        countOutcome('IDENTITY_AMBIGUOUS');
+        continue;
+      }
       const [candidate] = media.values();
       const matchingTitle = identity.titles.find(title => {
         const names = [candidate.title?.romaji, candidate.title?.english, candidate.title?.native,
           ...(Array.isArray(candidate.synonyms) ? candidate.synonyms : [])];
         return names.some(name => normalized(name) === normalized(title));
       });
-      if (!matchingTitle) continue;
+      if (!matchingTitle) {
+        countOutcome('IDENTITY_UNRESOLVED');
+        continue;
+      }
       const record = toHentaiRecord(candidate, {
         provider: identity.provider, id: identity.id, workKey: identity.workKey,
         title: matchingTitle, year: identity.year, format: identity.format, season: identity.season
       });
       if (record) records.push(record);
+      else countOutcome(hasExplicitHentaiGenre(candidate.genres) ? 'METADATA_INCOMPLETE' : 'NO_EXPLICIT_HENTAI_EVIDENCE');
     }
+    const diagnostics = [...outcomeCounts].filter(([, count]) => count > 0)
+      .map(([code, count]) => ({ code, count }));
+    emitMetadataDiagnostics(onDiagnostic, diagnostics, catalog.requests.length);
     return {
-      available: true, requested: catalog.requests.length, records,
+      available: true, requested: catalog.requests.length, records, diagnostics,
       revalidated: {
         anilistIds: [...revalidatedAniListIds], malIds: [...revalidatedMalIds], sourceWorkKeys: revalidatedSourceKeys
       }
     };
-  } catch {
-    return { available: false, requested: catalog.requests.length, records: [] };
+  } catch (error) {
+    const diagnosis = diagnoseMetadataError(error);
+    const phase = ['GRAPHQL_ERROR', 'RESPONSE_FORMAT_ERROR'].includes(diagnosis.code) ? 'response' : 'request';
+    return unavailable(diagnosis.code, catalog.requests.length, { httpStatus: diagnosis.httpStatus, phase });
   }
 }
 
