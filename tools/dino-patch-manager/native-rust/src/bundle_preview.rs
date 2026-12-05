@@ -15,7 +15,13 @@ const FLIX_PROXY_CANDIDATE: &str = include_str!("../../../../patches/patch03/fli
 const ADULT_METADATA_MAIN: &str = r#"const { lookupAdultCatalogMetadata } = require('./adult-catalog-metadata.cjs');
 ipcMain.handle('adult-catalog:metadata', async (event, items) => {
   if (event.sender !== mainWindow?.webContents) return { available: false, requested: 0, records: [] };
-  return lookupAdultCatalogMetadata(items, (query, variables, options) => anilist(query, variables, options));
+  return lookupAdultCatalogMetadata(items, (query, variables, options) => anilist(query, variables, options), {
+    onDiagnostic: diagnostic => {
+      const safe = { code: diagnostic.code, count: diagnostic.count, requested: diagnostic.requested, phase: diagnostic.phase };
+      if (Number.isInteger(diagnostic.httpStatus)) safe.httpStatus = diagnostic.httpStatus;
+      console.warn(`[DinoPatch adult-catalog:metadata] ${JSON.stringify(safe)}`);
+    }
+  });
 });
 "#;
 const ADULT_METADATA_PRELOAD: &str =
@@ -44,6 +50,12 @@ fn canonical_template_line_endings(source: &str) -> String {
 fn insert(text: &mut String, anchor: &str, payload: &str) -> Result<()> {
     let index = unique(text, anchor)?;
     text.insert_str(index, payload);
+    Ok(())
+}
+
+fn replace_unique(text: &mut String, anchor: &str, replacement: &str) -> Result<()> {
+    let index = unique(text, anchor)?;
+    text.replace_range(index..index + anchor.len(), replacement);
     Ok(())
 }
 
@@ -121,14 +133,27 @@ fn add_adult_catalog_stylesheet(
 fn add_adult_metadata_bridge(
     main: &mut String,
     preload: &mut String,
+    anilist_client: &mut String,
     changes: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<()> {
     if main.contains("adult-catalog:metadata") || preload.contains("adultCatalogMetadata")
-        || changes.contains_key("electron/adult-catalog-metadata.cjs") {
+        || changes.contains_key("electron/adult-catalog-metadata.cjs")
+        || changes.contains_key("electron/anilist-client.cjs") {
         return Err(fail("야애니 메타데이터 IPC가 이미 연결되어 있습니다."));
     }
     if !main.contains("createAnilistClient") || !main.contains("const anilist =") || !main.contains("mainWindow") {
         return Err(fail("공식 AniList 클라이언트 또는 메인 창 연결을 확인할 수 없습니다."));
+    }
+    for (anchor, replacement) in [
+        ("async function send(body, limit) {", "async function send(body, limit, maxAttempts, rejectGraphqlErrors, rejectHttpNotFound) {"),
+        ("if (root.data && typeof root.data === 'object') return root.data;", "if (root.data && typeof root.data === 'object' && !(rejectGraphqlErrors && errors.length)) return root.data;"),
+        ("if (errors.some(error => Number(error?.status) === 404)) return {};", "if (!rejectHttpNotFound && errors.some(error => Number(error?.status) === 404)) return {};"),
+        ("if (status === 404) { try { await response.body?.cancel?.(); } catch {} return {}; }", "if (status === 404) { try { await response.body?.cancel?.(); } catch {} if (!rejectHttpNotFound) return {}; }"),
+        ("if (!transient || attempt >= 2) throw failure;", "if (!transient || attempt >= maxAttempts - 1) throw failure;"),
+        ("function request(query, variables = {}, { cache: keep = true, maxWait: limit = maxWait } = {}) {", "function request(query, variables = {}, { cache: keep = true, maxWait: limit = maxWait, maxAttempts: requestedAttempts = 3, rejectGraphqlErrors = false, rejectHttpNotFound = false } = {}) {"),
+        ("const promise = send(body, limit).then(value => {", "const attempts = Number.isInteger(requestedAttempts) ? Math.min(3, Math.max(1, requestedAttempts)) : 3; const promise = send(body, limit, attempts, rejectGraphqlErrors, rejectHttpNotFound).then(value => {"),
+    ] {
+        replace_unique(anilist_client, anchor, replacement)?;
     }
     insert(main, "ipcMain.handle('provider:catalog'", ADULT_METADATA_MAIN)?;
     insert(preload, "  providerCatalog:", ADULT_METADATA_PRELOAD)?;
@@ -136,6 +161,7 @@ fn add_adult_metadata_bridge(
         "electron/adult-catalog-metadata.cjs".into(),
         ADULT_METADATA_MODULE.as_bytes().to_vec(),
     );
+    changes.insert("electron/anilist-client.cjs".into(), anilist_client.as_bytes().to_vec());
     Ok(())
 }
 
@@ -216,9 +242,12 @@ fn add_selected_features(
             .ok_or_else(|| fail("선택 조합 main 프로세스 누락"))?)?;
         let mut preload = String::from_utf8(changes.remove("electron/preload.cjs")
             .ok_or_else(|| fail("선택 조합 preload 누락"))?)?;
-        add_adult_metadata_bridge(&mut main, &mut preload, &mut changes)?;
+        let mut anilist_client = String::from_utf8(changes.remove("electron/anilist-client.cjs")
+            .ok_or_else(|| fail("선택 조합 AniList 클라이언트 누락"))?)?;
+        add_adult_metadata_bridge(&mut main, &mut preload, &mut anilist_client, &mut changes)?;
         changes.insert("electron/main.cjs".into(), main.into_bytes());
         changes.insert("electron/preload.cjs".into(), preload.into_bytes());
+        changes.insert("electron/anilist-client.cjs".into(), anilist_client.into_bytes());
     }
     changes.insert("src/index.html".into(), html.into_bytes());
     changes.insert("src/app.js".into(), app.into_bytes());
@@ -237,7 +266,7 @@ pub(crate) fn compose_selection(archive: &Archive, set: PatchSet) -> Result<BTre
     };
     let mut required_paths = vec!["src/app.js", "src/index.html"];
     if set.contains(PatchId::AdultOnlyTab) {
-        required_paths.extend(["electron/main.cjs", "electron/preload.cjs"]);
+        required_paths.extend(["electron/main.cjs", "electron/preload.cjs", "electron/anilist-client.cjs"]);
     }
     for path in required_paths {
         if !changes.contains_key(path) {
@@ -651,11 +680,12 @@ mod tests {
         let mut app = "function toggleLibrary(\n  if(name==='player'&&current&&current!=='player')\n  if (name === 'history') renderHistory();\n    $('#detailContent').innerHTML=`<div class=\"detail-hero\"<p class=\"detail-synopsis\"\n    if(art?.banner)applyDetailArtwork(\nfunction play(src,\n      enableWorker:true,\n    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,\n$('#speed').onchange=".to_owned();
         let mut main = "const { app, BrowserWindow, ipcMain } = require('electron');\nconst path = require('path');\nconst { createAnilistClient } = require('./anilist-client.cjs');\nconst anilist = createAnilistClient({});\nlet mainWindow = null;\nconst { createFlixProxyUrl, createFlixAvProxyUrl, closeFlixProxy, primeFlix, flixReadable } = require('./flix-proxy.cjs');\napp.whenReady().then(async () => {\n  if (!singleInstanceLock) return;\n});\nipcMain.handle('provider:catalog',\n  ipcMain.handle('stream:alive',".to_owned();
         let mut preload = "contextBridge.exposeInMainWorld('lilac', {\n  providerCatalog:\n  streamWarm:".to_owned();
+        let mut anilist_client = "async function send(body, limit) {\nif (root.data && typeof root.data === 'object') return root.data;\nif (errors.some(error => Number(error?.status) === 404)) return {};\nif (status === 404) { try { await response.body?.cancel?.(); } catch {} return {}; }\nif (!transient || attempt >= 2) throw failure;\nfunction request(query, variables = {}, { cache: keep = true, maxWait: limit = maxWait } = {}) {\nconst promise = send(body, limit).then(value => {".to_owned();
         let mut changes = BTreeMap::new();
 
         add_adult_catalog(&mut html, &mut app).unwrap();
         add_adult_catalog_stylesheet(&mut html, &mut changes).unwrap();
-        add_adult_metadata_bridge(&mut main, &mut preload, &mut changes).unwrap();
+        add_adult_metadata_bridge(&mut main, &mut preload, &mut anilist_client, &mut changes).unwrap();
         assert!(html.contains("data-view=\"adultCatalog\""));
         assert!(html.contains("adult-catalog.css"));
         assert!(app.contains("adultCatalog"));
@@ -664,9 +694,14 @@ mod tests {
         assert!(main.contains("adult-catalog:metadata"));
         assert!(preload.contains("adultCatalogMetadata"));
         assert_eq!(changes["electron/adult-catalog-metadata.cjs"], ADULT_METADATA_MODULE.as_bytes());
+        assert!(anilist_client.contains("maxAttempts: requestedAttempts = 3"));
+        assert!(anilist_client.contains("maxAttempts - 1"));
+        assert!(anilist_client.contains("rejectGraphqlErrors && errors.length"));
+        assert!(anilist_client.contains("rejectHttpNotFound"));
+        assert_eq!(changes["electron/anilist-client.cjs"], anilist_client.as_bytes());
 
         assert!(add_adult_catalog(&mut html, &mut app).is_err());
-        assert!(add_adult_metadata_bridge(&mut main, &mut preload, &mut changes).is_err());
+        assert!(add_adult_metadata_bridge(&mut main, &mut preload, &mut anilist_client, &mut changes).is_err());
     }
 
     #[test]
@@ -695,6 +730,9 @@ mod tests {
                 base.insert("electron/main.cjs".to_owned(), b"const { createAnilistClient } = require('./anilist-client.cjs');\nconst anilist = createAnilistClient({});\nlet mainWindow = null;\nipcMain.handle('provider:catalog',".to_vec());
                 base.insert("electron/preload.cjs".to_owned(), b"  providerCatalog:".to_vec());
             }
+            if set.contains(PatchId::AdultOnlyTab) {
+                base.insert("electron/anilist-client.cjs".to_owned(), b"async function send(body, limit) {\nif (root.data && typeof root.data === 'object') return root.data;\nif (errors.some(error => Number(error?.status) === 404)) return {};\nif (status === 404) { try { await response.body?.cancel?.(); } catch {} return {}; }\nif (!transient || attempt >= 2) throw failure;\nfunction request(query, variables = {}, { cache: keep = true, maxWait: limit = maxWait } = {}) {\nconst promise = send(body, limit).then(value => {".to_vec());
+            }
             let changes = add_selected_features(set, base).unwrap();
             let html = String::from_utf8(changes["src/index.html"].clone()).unwrap();
             let app = String::from_utf8(changes["src/app.js"].clone()).unwrap();
@@ -704,6 +742,7 @@ mod tests {
             assert!(!app.contains("updateFastHlsBuffer"), "03 must not reapply the failed fixed-buffer policy: {}", set.id());
             assert_eq!(changes.contains_key("src/adult-catalog.css"), adult, "{}", set.id());
             assert_eq!(changes.contains_key("electron/adult-catalog-metadata.cjs"), adult, "{}", set.id());
+            assert_eq!(changes.contains_key("electron/anilist-client.cjs"), adult, "{}", set.id());
             assert_eq!(changes.contains_key("electron/main.cjs"), adult || set.contains(PatchId::IntegratedSearchProviderSwitch), "{}", set.id());
             assert_eq!(changes.contains_key("electron/preload.cjs"), adult || set.contains(PatchId::IntegratedSearchProviderSwitch), "{}", set.id());
             if adult {

@@ -58,6 +58,24 @@ function adultCatalogMetadataCacheFunctions() {
   return {normalize,hydrate,cache,key,adultCatalogMetadataCacheKey,ADULT_CATALOG_METADATA_CACHE_MAX,ADULT_CATALOG_METADATA_CACHE_TTL};
 }
 
+test('Adult Catalog shows bounded and sanitized AniList failure reasons', () => {
+  const diagnosticText = loadFunction('adultCatalogDiagnosticText', 'renderAdultCatalog');
+  const labels = diagnosticText([
+    { code: 'HTTP_REQUEST_FAILED', httpStatus: 503 },
+    { code: 'HTTP_429' },
+    { code: 'NETWORK_TIMEOUT' },
+    { code: 'GRAPHQL_ERROR' },
+    { code: 'RESPONSE_FORMAT_ERROR' },
+    { code: 'IDENTITY_UNRESOLVED' },
+    { code: 'METADATA_NOT_REGISTERED' }
+  ]);
+  for (const label of ['HTTP 요청 실패 (503)', '요청 제한(429)', '자동 재시도하지 않습니다',
+    '응답 시간 초과', 'GraphQL 오류', '응답 형식 오류', '작품 식별 정보 부족', '작품 정보 미등록']) {
+    assert.match(labels, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  }
+  assert.doesNotMatch(labels, /https?:|token|response body/i);
+});
+
 test('catalog route reuses app navigation and cards without changing the All view', () => {
   const html = readRenderer('src/index.html');
   assert.match(html, /data-view="all"[\s\S]+data-view="adultCatalog"[\s\S]+data-view="history"/);
@@ -231,6 +249,7 @@ test('detail classification actions persist provider-scoped choices and hydrate 
   const render=loadFunction('renderAdultCatalog','loadAdultCatalogPage',{
     adultCatalog:restored,$,normalizeSearchText:value=>String(value||'').toLowerCase(),
     normalizeAdultCatalogText:value=>String(value||'').toLowerCase(),titleOf:item=>item.title,
+    adultCatalogDiagnosticText:loadFunction('adultCatalogDiagnosticText','renderAdultCatalog'),
     renderCards:(_,items)=>rendered.splice(0,rendered.length,...items.map(item=>item.mal_id))
   });
   render();
@@ -452,7 +471,7 @@ test('adult catalog keeps failed metadata retryable after pagination ends and pr
       providerCatalog:async()=>{providerCalls++;return {data:pageItems,total:pageItems.length,done:true};},
       adultCatalogMetadata:async()=>{
         metadataCalls++;
-        if(metadataCalls===1)return {available:false,records:[]};
+        if(metadataCalls===1)return {available:false,records:[],diagnostics:[{code:'HTTP_429',count:2,requested:2,phase:'request',httpStatus:429}]};
         if(metadataCalls===2)return new Promise(resolve=>{retryMetadata=resolve;});
         return {available:true,records:[{source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:101,year:2020,
           format:'TV',season:'SUMMER',titles:['Automatic Work'],evidence:{field:'genres',value:'Hentai'}}]};
@@ -470,6 +489,8 @@ test('adult catalog keeps failed metadata retryable after pagination ends and pr
   assert.equal($('#adultCatalogMetadataRetry').disabled,false);
   assert.equal(vm.runInContext('adultCatalog.metadataUnavailable',vmContext),true);
   assert.match($('#adultCatalogStatus').textContent,/분류/);
+  assert.match($('#adultCatalogStatus').textContent,/요청 제한\(429\)/);
+  assert.match($('#adultCatalogStatus').textContent,/자동 재시도하지 않습니다/);
 
   const firstRetry=$('#adultCatalogMetadataRetry').onclick();
   const duplicateRetry=$('#adultCatalogMetadataRetry').onclick();

@@ -63,7 +63,9 @@ test('AniList adapter queries page-scoped numeric work IDs and emits explicit He
   assert.equal(received.variables.media1Id, 101);
   assert.match(received.query, /Media\(id: \$media0Id, type: ANIME\)/);
   assert.doesNotMatch(received.query, /isAdult/);
-  assert.equal(received.options.maxWait, 8000);
+  assert.deepEqual(received.options, {
+    maxWait: 8000, maxAttempts: 1, rejectGraphqlErrors: true, rejectHttpNotFound: true
+  });
   assert.equal(result.records.length, 2);
   assert.equal(result.records[0].source, 'AniList GraphQL');
   assert.deepEqual(result.records[0].titles, ['Example Japanese Title', 'Example English Title', '日本語題名', 'Example Alias']);
@@ -142,7 +144,8 @@ test('title lookup rejects wrong year, format, season, near titles, and ambiguou
     source, { ...source, id: 'same-work-other-slug', mal_id: 'reanime:same-work-other-slug' }
   ], async () => { throw new Error('duplicate identity must be skipped without querying'); });
   assert.deepEqual(duplicateSources, {
-    available: true, requested: 0, records: [], revalidated: { anilistIds: [], malIds: [], sourceWorkKeys: [] }
+    available: true, requested: 0, records: [], diagnostics: [{ code: 'IDENTITY_AMBIGUOUS', count: 2 }],
+    revalidated: { anilistIds: [], malIds: [], sourceWorkKeys: [] }
   });
 });
 
@@ -197,16 +200,113 @@ test('adult rating, Ecchi, missing genres, unsafe identifiers, and overlarge pag
   assert.equal(calls, 1);
 
   const unavailable = await lookupAdultCatalogMetadata(Array(37).fill(item()), query);
-  assert.deepEqual(unavailable, { available: false, requested: 0, records: [] });
+  assert.deepEqual(unavailable, {
+    available: false, requested: 0, records: [],
+    diagnostics: [{ code: 'REQUEST_INPUT_INVALID', count: 1, requested: 0, phase: 'input' }]
+  });
   assert.equal(calls, 1);
 });
 
-test('AniList failures remain unavailable and do not become empty confirmed results', async () => {
-  const result = await lookupAdultCatalogMetadata([item()], async () => { throw new Error('429'); });
+test('AniList failures retain a sanitized diagnostic category and never become confirmed results', async () => {
+  const sensitiveError = Object.assign(new Error('token=secret https://graphql.anilist.co/private response body'), {
+    code: 'rate-limit', status: 429
+  });
+  const logged = [];
+  const result = await lookupAdultCatalogMetadata([item()], async () => { throw sensitiveError; }, {
+    onDiagnostic: entry => logged.push(entry)
+  });
   assert.equal(result.available, false);
   assert.equal(result.records.length, 0);
   assert.equal(result.requested, 1);
   assert.equal(Object.hasOwn(result, 'revalidated'), false);
+  assert.deepEqual(result.diagnostics, [{
+    code: 'HTTP_429', count: 1, requested: 1, phase: 'request', httpStatus: 429
+  }]);
+  assert.deepEqual(logged, result.diagnostics);
+  assert.doesNotMatch(JSON.stringify({ result, logged }), /secret|graphql\.anilist\.co|response body/);
+});
+
+test('AniList transport, GraphQL, timeout, and parse errors are classified without copying their text', async () => {
+  const cases = [
+    { error: Object.assign(new Error('server response https://private.example/a?key=x'), { code: 'http', status: 503 }), code: 'HTTP_REQUEST_FAILED', httpStatus: 503 },
+    { error: Object.assign(new Error('too many requests'), { code: 'rate-limit', status: 429 }), code: 'HTTP_429', httpStatus: 429 },
+    { error: Object.assign(new Error('request timed out secret'), { code: 'timeout' }), code: 'NETWORK_TIMEOUT' },
+    { error: Object.assign(new Error('AniList GraphQL details with private payload'), { code: 'graphql' }), code: 'GRAPHQL_ERROR' },
+    { error: Object.assign(new SyntaxError('Unexpected token in private response'), { code: 'ERR_BODY_PARSE_FAILURE' }), code: 'RESPONSE_FORMAT_ERROR' },
+    { error: Object.assign(new Error('invalid JSON private payload'), { code: 'response' }), code: 'RESPONSE_FORMAT_ERROR' },
+    { error: new Error('socket unavailable https://private.example/token=secret'), code: 'NETWORK_ERROR' }
+  ];
+  for (const expected of cases) {
+    let calls = 0;
+    const result = await lookupAdultCatalogMetadata([item()], async () => {
+      calls++;
+      throw expected.error;
+    });
+    assert.equal(calls, 1, 'one metadata query attempt per explicit action');
+    assert.equal(result.available, false);
+    assert.equal(result.diagnostics[0].code, expected.code);
+    if (expected.httpStatus) assert.equal(result.diagnostics[0].httpStatus, expected.httpStatus);
+    assert.doesNotMatch(JSON.stringify(result), /private|secret|payload|graphql\.anilist\.co/);
+  }
+});
+
+test('GraphQL response errors, malformed shape, missing metadata, and failed identity stay distinct', async () => {
+  const graphql = await lookupAdultCatalogMetadata([item()], async () => ({
+    errors: [{ message: 'private GraphQL payload' }]
+  }));
+  assert.deepEqual(graphql.diagnostics, [{ code: 'GRAPHQL_ERROR', count: 1, requested: 1, phase: 'response' }]);
+
+  const malformed = await lookupAdultCatalogMetadata([item()], async () => ({ other: null }));
+  assert.deepEqual(malformed.diagnostics, [{ code: 'RESPONSE_FORMAT_ERROR', count: 1, requested: 1, phase: 'response' }]);
+
+  const malformedArray = await lookupAdultCatalogMetadata([item()], async () => ({ media0: [] }));
+  assert.deepEqual(malformedArray.diagnostics, [{ code: 'RESPONSE_FORMAT_ERROR', count: 1, requested: 1, phase: 'response' }]);
+
+  const missing = await lookupAdultCatalogMetadata([item()], async () => ({ media0: null }));
+  assert.deepEqual(missing.diagnostics, [{ code: 'METADATA_NOT_REGISTERED', count: 1 }]);
+
+  const unresolved = await lookupAdultCatalogMetadata([item({
+    id: 'no-identity', mal_id: 'reanime:no-identity', anilistId: null, malId: null, year: null
+  })], async () => { throw new Error('must not query without an exact identity'); });
+  assert.deepEqual(unresolved.diagnostics, [{ code: 'IDENTITY_UNRESOLVED', count: 1 }]);
+});
+
+test('official patched AniList client bounds metadata retries and exposes GraphQL failures', {
+  skip: !runtimeAsar
+}, async () => {
+  const source = readRuntimeFile('electron/anilist-client.cjs');
+  const module = { exports: {} };
+  new Function('module', 'exports', source)(module, module.exports);
+  let calls = 0;
+  const client = module.exports.createAnilistClient({
+    interval: 0,
+    fetch: async () => {
+      calls++;
+      return {
+        ok: false, status: 429,
+        headers: { get: name => name === 'retry-after' ? '60' : null },
+        body: { cancel: async () => {} }
+      };
+    }
+  });
+  const options = { cache: false, maxWait: 50, maxAttempts: 1, rejectGraphqlErrors: true, rejectHttpNotFound: true };
+  await assert.rejects(client('query { Media(id: 1) { id } }', {}, options), error => error.status === 429);
+  assert.equal(calls, 1, '429 is not retried inside a metadata lookup');
+  await assert.rejects(client('query { Media(id: 1) { id } }', {}, options), error => error.status === 429);
+  assert.equal(calls, 1, 'shared Retry-After cooldown rejects repeated clicks before another HTTP request');
+
+  const graphqlClient = module.exports.createAnilistClient({
+    interval: 0,
+    fetch: async () => ({
+      ok: true, status: 200,
+      headers: { get: () => null },
+      json: async () => ({ data: { media0: null }, errors: [{ message: 'private partial error' }] })
+    })
+  });
+  await assert.rejects(
+    graphqlClient('query { Media(id: 1) { id } }', {}, options),
+    error => error.code === 'graphql'
+  );
 });
 
 test('metadata records require exact Hentai genre plus stable identity, year, and title fields', async () => {
