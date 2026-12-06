@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 const MANIFEST: &str = include_str!("../../../../patches/patch03/manifest.json");
 const INTEGRATED_JS: &[u8] = include_bytes!("../../../../src/integrated-search.js");
+const KOREAN_SEARCH: &[u8] = include_bytes!("../../../../electron/dino-korean-search.cjs");
 const INTEGRATED_CSS: &[u8] = include_bytes!("../../../../src/integrated-search.css");
 const PATCH_BRIDGE: &[u8] = include_bytes!("../../../../patches/patch03/patch03-bridge.js");
 const SQLITE_SYNC: &[u8] = include_bytes!("../../../../src/dino-sqlite-sync.js");
@@ -238,6 +239,7 @@ pub fn replacements(archive:&Archive, version:&str)->Result<BTreeMap<String,Vec<
     }
     for (path,data) in [
         ("src/integrated-search.js",INTEGRATED_JS),
+        ("electron/dino-korean-search.cjs",KOREAN_SEARCH),
         ("src/integrated-search.css",INTEGRATED_CSS),
         ("src/patch03-bridge.js",PATCH_BRIDGE),
         ("src/dino-sqlite-sync.js",SQLITE_SYNC),

@@ -4,6 +4,7 @@
 .search-provider-chip[aria-pressed="true"]{border-color:var(--lilac);background:color-mix(in srgb,var(--lilac) 18%,var(--panel));color:var(--text)}
 .search-provider-chip[data-state="failed"],.search-provider-chip[data-state="partial"]{border-color:color-mix(in srgb,#e9a6a6 55%,var(--line));color:#e9a6a6}
 .source-count-badge{position:absolute;z-index:2;right:8px;bottom:8px;padding:5px 8px;border:1px solid #ffffff2b;border-radius:7px;background:#111e;color:#fff;font-size:10px;font-weight:750;pointer-events:none}
+.search-match-badge{position:absolute;z-index:2;left:8px;top:8px;padding:5px 8px;border:1px solid #ffffff3b;border-radius:7px;background:#241d39e8;color:#fff;font-size:10px;font-weight:750;pointer-events:none}
 .detail-source-picker{margin:13px 0 16px;padding:12px 13px;border:1px solid var(--line);border-radius:12px;background:color-mix(in srgb,var(--panel) 86%,transparent)}
 .detail-source-picker>b{display:block;margin-bottom:9px;color:var(--muted);font-size:11px}
 .detail-source-picker>div{display:flex;flex-wrap:wrap;gap:7px}
