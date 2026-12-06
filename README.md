@@ -1,30 +1,37 @@
 # LilacAnime DinoPatch
 
-DinoPatch는 LilacAnime Desktop과 별도로 동작하는 비공식 Windows x64 패치 관리자입니다. 이 저장소에는 upstream 앱 소스도 있으므로 DinoPatch 버전과 LilacAnime 버전을 구분하세요.
+DinoPatch는 LilacAnime Desktop과 별도로 동작하는 비공식 Windows x64 패치 관리자입니다. 공식 LilacAnime 설치 파일이나 전체 소스를 대체하지 않습니다.
 
-## 현재 상태
+## 정식 버전 다운로드
 
-- 최신 공개 prerelease: [`0.2.0-rc.1`](https://github.com/dinoforge/lilac-dino-patch/releases/tag/dino-v0.2.0-rc.1)
-- 검증 기준: LilacAnime Desktop v0.5.65의 공식 `app.asar`
-- RC1 신규 설치 지원: 01 r5, 02 r7, 01+02 r11
-- 패치 03 신규 설치: 보류. 기존 등록 설치는 검증된 상태 확인·안전 전환·해제·복원 용도로만 인식합니다.
+- 최신 정식 버전: [DinoPatch v0.2.0 다운로드](https://github.com/dinoforge/lilac-dino-patch/releases/tag/dino-v0.2.0)
+- [Windows x64 ZIP 직접 다운로드](https://github.com/dinoforge/lilac-dino-patch/releases/download/dino-v0.2.0/DinoPatch-v0.2.0-Windows-x64.zip)
+- 호환 기준: 공식 LilacAnime Desktop v0.5.65의 검증된 `app.asar`
 
-RC1은 Beta 17 이후 기능을 동결한 정식 출시 전 최종 실사용 검증 후보입니다. 실제 LilacAnime GUI, 공급원 검색·재생, 작품 자동 분류, Beta 17→RC1 온라인 바이너리 교체 및 실패 복구는 아직 검증되지 않았습니다. 정식 v0.2.0 출시는 이 검증이 끝날 때까지 보류합니다. 관리자 검사나 지원 제한을 우회하지 마세요.
+지원 패치 개정판은 01 r5, 02 r8, 01+02 r12입니다. 패치 03 신규 적용은 차단되어 있습니다. 과거 적용된 개정판은 검증된 설치 기록과 백업이 일치하는 경우에만 검사·전환·해제·원본 복원에 활용됩니다.
 
-## 설치 및 사용
+## 확인된 동작과 제한
 
-1. 공개된 Windows x64 패키지를 풉니다.
+실제 테스트 복사본에서 검색 결과, 작품 상세, 회차 목록을 확인했고 한 회차의 재생 시간이 00:00에서 00:48까지 진행했습니다. 테스트 복사본에서 패치 적용·전환·해제·공식 원본 복원도 확인했습니다. RC2→RC3 업데이트는 패치가 적용되지 않은 테스트 관리자 프로필에서 관리자와 updater 교체·재실행까지 확인했고 해당 설정 해시가 유지됐습니다.
+
+수동 제외 결정은 테스트 저장소에 기록됐고 앱 코드와 회귀 검사에서 저장된 결정을 다시 읽어 적용하는 동작을 확인했습니다. 다만 변경 후 재실행한 앱 화면에서의 표시까지는 확인하지 않았습니다. AniList 오류 진단은 개선됐지만 실제 자동 분류 성공을 확인한 것은 아닙니다.
+
+아직 확인되지 않은 항목은 실제 자동 분류 성공, 복수 공급원 전환, 패치 적용 상태의 온라인 업데이트와 설치 기록 보존, 배포용 updater의 실패 롤백, RC3→정식 v0.2.0 실제 온라인 교체입니다. 모든 기능의 실사용 검증이 끝난 것으로 보지 마세요.
+
+자세한 내용은 [사용자 안내서](docs/USER_GUIDE.md)와 [v0.2.0 릴리스 노트](docs/releases/dino-v0.2.0.md)를 확인하세요.
+
+## 설치 및 복원
+
+1. Windows x64 ZIP을 별도 폴더에 풉니다.
 2. `dino-native-manager.exe`와 `dino-native-updater.exe`를 같은 폴더에 둡니다.
 3. LilacAnime를 종료한 뒤 관리자를 실행하고 `LilacAnime.exe`와 `resources/app.asar`가 있는 설치 폴더를 선택합니다.
-4. 검사 결과와 경로를 확인한 뒤 지원 조합만 적용합니다. 자동 상태 검사는 읽기 전용이며, 자동 적용은 확정된 지원 구성과 안전 검사에 한정됩니다.
-5. 해제·복원이 필요하면 관리자에 표시되는 기록과 백업을 사용합니다. 파일이나 백업을 직접 바꾸거나 삭제하지 마세요.
-
-자세한 내용은 [사용자 설명서](docs/USER_GUIDE.md), RC1 범위와 검증 상태는 [릴리스 기록](docs/releases/dino-v0.2.0-rc.1.md)을 확인하세요.
+4. 검사 결과를 확인한 뒤 지원되는 조합만 적용합니다. 자동 상태 검사는 읽기 전용이며 자동 적용은 확정된 조합과 안전 검사에 한정됩니다.
+5. 해제와 복원은 관리자에 표시되는 설치 기록 및 백업을 사용합니다. ASAR나 백업을 직접 수정하거나 삭제하지 마세요.
 
 ## 프로젝트 및 권리
 
 - [LilacAnime Desktop](https://github.com/whispelyn-byte/LilacAnime-desktop)
-- [LilacAnime DinoPatch](https://github.com/dinoforge/lilac-dino-patch)
+- [DinoPatch 저장소](https://github.com/dinoforge/lilac-dino-patch)
 - [권리 검토 상태](docs/RIGHTS_REVIEW.md)
 
 DinoPatch는 LilacAnime의 공식 배포물이 아닙니다. 프로젝트 전체 재배포 권한은 확인되지 않았습니다.
