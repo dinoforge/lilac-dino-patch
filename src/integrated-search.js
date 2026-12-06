@@ -185,13 +185,30 @@
   }
 
   const titleKey = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+  const KOREAN_TITLE_FIELDS = ['title_korean', 'title_ko', 'korean_title', 'titleKo'];
+  function koreanDisplayTitle(item = {}) {
+    return [...KOREAN_TITLE_FIELDS.map(field => item?.[field]), item.displayTitle, item.title]
+      .map(value => String(value || '').trim()).find(value => /[가-힣]/u.test(value)) || '';
+  }
   function aliases(item = {}) {
-    const values = [item.displayTitle, item.title, item.title_english, item.title_japanese, item.title_native, item.title_original,
+    const values = [...KOREAN_TITLE_FIELDS.map(field => item[field]), item.displayTitle, item.title, item.title_english, item.title_japanese, item.title_native, item.title_original,
       item.title_romaji, item.romaji, item.originalTitle, item.original_title];
     const synonyms = item.synonyms;
     if (Array.isArray(synonyms)) values.push(...synonyms);
     else if (typeof synonyms === 'string') values.push(...synonyms.split(/[,|/]/));
     return [...new Set(values.map(titleKey).filter(Boolean))];
+  }
+
+  function identityAliases(item = {}) {
+    const explicit = [...KOREAN_TITLE_FIELDS.map(field => item[field]), item.displayTitle, item.title,
+      item.title_english, item.title_japanese, item.title_native, item.title_original,
+      item.title_romaji, item.romaji, item.originalTitle, item.original_title];
+    const synonyms = Array.isArray(item.synonyms) ? item.synonyms
+      : typeof item.synonyms === 'string' ? item.synonyms.split(/[,|/]/) : [];
+    // Short synonyms are useful search aliases, but are too ambiguous to join
+    // provider records without a shared external ID.
+    return [...new Set([...explicit, ...synonyms.filter(value => Array.from(titleKey(value)).length >= 4)]
+      .map(titleKey).filter(Boolean))];
   }
 
   function year(item = {}) {
@@ -201,7 +218,7 @@
   }
 
   function part(item = {}) {
-    const title = [item.displayTitle, item.title, item.title_english, item.title_japanese, item.title_native, item.title_original,
+    const title = [...KOREAN_TITLE_FIELDS.map(field => item[field]), item.displayTitle, item.title, item.title_english, item.title_japanese, item.title_native, item.title_original,
       item.title_romaji, item.romaji].filter(Boolean).join(' ').normalize('NFKC');
     const value = String(item.season || item.part || item.seasonNumber || '').normalize('NFKC').toLowerCase();
     const titleMarker = title.match(/(?:part|season|cour|시즌|파트|第)\s*[-:]?\s*(\d+)|(\d+)\s*(?:기|期)(?=$|[^\p{L}\p{N}])|\bs(\d{1,2})\b/i);
@@ -246,8 +263,8 @@
     const aYear = year(a), bYear = year(b);
     if (!aYear || !bYear || aYear !== bYear) return false;
     if (!metadataCompatible(a, b, { aliasMatch: true })) return false;
-    const right = new Set(aliases(b));
-    return aliases(a).some(alias => right.has(alias));
+    const right = new Set(identityAliases(b));
+    return identityAliases(a).some(alias => right.has(alias));
   }
 
   function identityMatch(a, b) {
@@ -324,6 +341,7 @@
         return (providerRank.get(a.provider) ?? PROVIDERS.length) - (providerRank.get(b.provider) ?? PROVIDERS.length);
       });
       const primary = sourceItems[0];
+      const koreanTitle = sourceItems.map(koreanDisplayTitle).find(Boolean) || '';
       const anilistIds = new Set(items.map(item => stableIdAlias(item, 'anilistId', 'anilist_id')).filter(Boolean));
       const malIds = new Set(items.map(item => stableIdAlias(item, 'malId', 'mal_id_external')).filter(Boolean));
       let groupKey = anilistIds.size === 1 ? `anilist:${[...anilistIds][0]}`
@@ -336,6 +354,7 @@
       if (!groupKey) groupKey = `source:${primary.provider}:${String(primary.mal_id)}`;
       return {
         ...primary,
+        ...(koreanTitle ? { title_korean: koreanTitle } : {}),
         sourceItems,
         sourceCount: new Set(sourceItems.map(item => item.provider)).size,
         groupKey,
@@ -369,6 +388,95 @@
     return (Array.isArray(groups) ? groups : []).filter(group => group.sourceItems?.some(item => item.provider === provider));
   }
 
+  const COMPAT_INITIALS = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+  const LEADING_INITIALS = 'ᄀᄁᄂᄃᄄᄅᄆᄇᄈᄉᄊᄋᄌᄍᄎᄏᄐᄑᄒ';
+  const LEADING_TO_COMPAT = new Map(Array.from(LEADING_INITIALS, (value, index) => [value, COMPAT_INITIALS[index]]));
+  const COMPAT_TO_COMPAT = new Map(Array.from(COMPAT_INITIALS, value => [value.normalize('NFKC'), value]));
+  function initialFor(char) {
+    const code = char.codePointAt(0);
+    if (code >= 0xAC00 && code <= 0xD7A3) return COMPAT_INITIALS[Math.floor((code - 0xAC00) / 588)];
+    return LEADING_TO_COMPAT.get(char) || COMPAT_TO_COMPAT.get(char) || '';
+  }
+  function initialQueryKey(query) {
+    const chars = Array.from(String(query || '').normalize('NFKC')).filter(char => !/[\s\p{P}\p{S}]/u.test(char));
+    return chars.length >= 2 && chars.every(char => Boolean(initialFor(char)))
+      ? chars.map(initialFor).join('') : '';
+  }
+  function editDistanceAtMostOne(left, right) {
+    const a = Array.from(left), b = Array.from(right);
+    if (Math.abs(a.length - b.length) > 1) return false;
+    let i = 0, j = 0, edits = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) { i++; j++; continue; }
+      if (++edits > 1) return false;
+      if (a.length > b.length) i++;
+      else if (b.length > a.length) j++;
+      else { i++; j++; }
+    }
+    if (i < a.length || j < b.length) edits++;
+    return edits <= 1;
+  }
+  function editDistanceAtMostOneInSubstring(query, candidate) {
+    const needle = Array.from(query), haystack = Array.from(candidate);
+    if (needle.length < 4 || haystack.length < needle.length - 1) return false;
+    const minLength = Math.max(1, needle.length - 1), maxLength = Math.min(haystack.length, needle.length + 1);
+    for (let start = 0; start <= haystack.length - minLength; start++) {
+      for (let length = minLength; length <= maxLength && start + length <= haystack.length; length++) {
+        const fragment = haystack.slice(start, start + length).join('');
+        if (fragment === query) continue;
+        if (editDistanceAtMostOne(query, fragment)) return true;
+      }
+    }
+    return false;
+  }
+  function searchAliasValues(item = {}) {
+    return ['synonyms', 'aliases', 'titleVariants', 'title_variants'].flatMap(field => {
+      const value = item?.[field];
+      return Array.isArray(value) ? value.slice(0, 24)
+        : typeof value === 'string' ? value.split(/[,|/]/).slice(0, 24) : [];
+    }).map(value => String(value || '').trim().slice(0, 240)).filter(Boolean);
+  }
+  function itemSearchMatch(item, query) {
+    const key = titleKey(query);
+    if (!key) return '';
+    const explicit = [...KOREAN_TITLE_FIELDS.map(field => item?.[field]), item?.displayTitle,
+      item?.title, item?.title_original, item?.title_native, item?.title_english,
+      item?.title_japanese, item?.title_romaji, item?.romaji]
+      .map(value => String(value || '').trim()).filter(Boolean);
+    const aliasesForSearch = searchAliasValues(item);
+    const titleKeys = explicit.map(titleKey).filter(Boolean);
+    const aliasKeys = aliasesForSearch.map(titleKey).filter(Boolean);
+    if (titleKeys.includes(key)) return 'exact';
+    if (aliasKeys.includes(key)) return 'alias';
+    if (Array.from(key).length >= 3
+      && (titleKeys.some(value => value.includes(key)) || aliasKeys.some(value => value.includes(key)))) return 'contains';
+
+    const initialKey = initialQueryKey(query);
+    if (initialKey) {
+      const candidateInitials = explicit.filter(value => /[가-힣]/u.test(value)).map(value =>
+        Array.from(value.normalize('NFKC')).map(initialFor).filter(Boolean).join(''));
+      return candidateInitials.some(value => value.includes(initialKey)) || item?.dinoKoreanSearchMatch === 'chosung'
+        ? 'chosung' : '';
+    }
+    if (/[가-힣]/u.test(String(query || '')) && Array.from(key).length >= 4) {
+      const candidates = [...explicit, ...aliasesForSearch]
+        .filter(value => /[가-힣]/u.test(String(value || ''))).map(titleKey);
+      if (candidates.some(value => editDistanceAtMostOneInSubstring(key, value)) || item?.dinoKoreanSearchMatch === 'typo') return 'typo';
+    }
+    return item?.dinoKoreanSearchMatch === 'title' ? 'exact' : item?.dinoKoreanSearchMatch || '';
+  }
+  const SEARCH_MATCH_RANK = { exact: 5, alias: 4, contains: 3, chosung: 2, typo: 1 };
+  function rankGroups(groups, query) {
+    const rows = (Array.isArray(groups) ? groups : []).map((group, index) => {
+      const matches = (Array.isArray(group?.sourceItems) ? group.sourceItems : [group])
+        .map(item => itemSearchMatch(item, query));
+      const kind = matches.sort((a, b) => (SEARCH_MATCH_RANK[b] || 0) - (SEARCH_MATCH_RANK[a] || 0))[0] || '';
+      return { ...group, searchMatchKind: kind, _searchMatchRank: SEARCH_MATCH_RANK[kind] || 0, _searchOrder: index };
+    });
+    return rows.sort((a, b) => b._searchMatchRank - a._searchMatchRank || a._searchOrder - b._searchOrder)
+      .map(({ _searchMatchRank, _searchOrder, ...group }) => group);
+  }
+
   function chooseSource(group, { provider = 'all', preferredProvider = '', sourceId = '', preferredSourceProvider = '' } = {}) {
     const items = Array.isArray(group?.sourceItems) ? group.sourceItems : [];
     if (sourceId) {
@@ -390,7 +498,8 @@
     if (typeof search !== 'function') throw new TypeError('search must be a function');
     const selectedProviders = [...new Set(providers)].filter(provider => PROVIDERS.includes(provider));
     const seenTerms = new Set(), searchTerms = [];
-    for (const value of [...(query ? [query] : []), ...terms]) {
+    const initialOnly = Boolean(initialQueryKey(query));
+    for (const value of [...(!initialOnly && query ? [query] : []), ...terms.filter(value => !initialQueryKey(value))]) {
       const term = String(value || '').trim(), key = term.normalize('NFKC').toLocaleLowerCase();
       if (!term || seenTerms.has(key)) continue;
       seenTerms.add(key); searchTerms.push(term);
@@ -578,12 +687,25 @@
     });
   }
 
-  function providersNeedingTitleVariants(result, providers = PROVIDERS) {
+  function providersNeedingTitleVariants(result, providers = PROVIDERS, query = '') {
+    if (initialQueryKey(query)) return [];
     const statuses = new Map((result?.statuses || []).map(status => [status.provider, status]));
+    const itemsByProvider = new Map();
+    for (const item of Array.isArray(result?.items) ? result.items : []) {
+      if (!PROVIDERS.includes(item?.provider)) continue;
+      if (!itemsByProvider.has(item.provider)) itemsByProvider.set(item.provider, []);
+      itemsByProvider.get(item.provider).push(item);
+    }
+    const koreanQuery = /[가-힣]/u.test(String(query || ''));
     return [...new Set(providers)].filter(provider => {
       const status = statuses.get(provider);
-      return ['ready', 'partial', 'skipped'].includes(status?.state)
-        && Number(status.resultCount) === 0;
+      if (!['ready', 'partial', 'skipped'].includes(status?.state)) return false;
+      if (!koreanQuery) return Number(status.resultCount) === 0;
+      // A supplier may return unrelated hits for a Korean query. Retry it with
+      // verified title variants unless at least one returned card matches the
+      // Korean query/title alias; matching here never joins provider identities.
+      return !(itemsByProvider.get(provider) || []).some(item =>
+        ['exact', 'alias', 'contains'].includes(itemSearchMatch(item, query)));
     });
   }
 
@@ -604,7 +726,7 @@
     }
     const queryScript = /[가-힣]/.test(query) ? 'korean'
       : /[\u3040-\u30ff\u3400-\u9fff]/u.test(query) ? 'japanese' : 'latin';
-    const priority = queryScript === 'korean' ? ['latin', 'japanese', 'korean', 'other']
+    const priority = queryScript === 'korean' ? ['korean', 'latin', 'japanese', 'other']
       : queryScript === 'japanese' ? ['latin', 'korean', 'japanese', 'other']
         : ['japanese', 'korean', 'latin', 'other'];
     const result = [];
@@ -1332,6 +1454,7 @@
     saveSourceSelection,
     officialSourceForState,
     groupResults,
+    rankGroups,
     filterGroups,
     chooseSource,
     searchProviders,
@@ -1346,6 +1469,8 @@
     metadataCompatible,
     identityMatch,
     providersNeedingTitleVariants,
+    itemSearchMatch,
+    isKoreanInitialQuery: value => Boolean(initialQueryKey(value)),
     providerConnectionDiagnostics,
     identityDifference,
     titleVariantTerms,

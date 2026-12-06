@@ -47,12 +47,17 @@
     {
       "source": "src/integrated-search.js",
       "destination": "src/integrated-search.js",
-      "sha256": "6ABFE3C82C7C617AE21E642CEB9014070C45AA39F2526CE4E792AD3E621647C0"
+      "sha256": "D100F790EF8A713EBCD759D4995F18216CBEF35DA4CDFB478FF5A3568509EEC9"
+    },
+    {
+      "source": "electron/dino-korean-search.cjs",
+      "destination": "electron/dino-korean-search.cjs",
+      "sha256": "C059010B095521B84BC2A7C956862DF2D26297210B78AE0F6CF45645B021D4D7"
     },
     {
       "source": "src/integrated-search.css",
       "destination": "src/integrated-search.css",
-      "sha256": "7628C11EC8A017EEFDA84E14C14F9197B75BDC3BB48F826CB884884236727784"
+      "sha256": "6CBFFCABCD38DEEFA5E4787CBD1B5B6AF3A430C2B50EF3C7BA2D223B5AF142B7"
     },
     {
       "source": "patches/patch03/patch03-bridge.js",

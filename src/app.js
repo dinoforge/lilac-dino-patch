@@ -169,6 +169,8 @@ function card(a) {
   if(latestEpisode)el.classList.add('latest-episode-card');
   const episodeMeta=LilacAnimeMeta.episodeLabel(a),regularMeta=[a.year,a.type,episodeMeta].filter(Boolean).map(value=>escapeHtml(String(value))).join(' · '),latestMeta=[latestDate?`방영 ${latestDate}`:'',episodeMeta].filter(Boolean).map(value=>escapeHtml(String(value))).join(' · '),weekdayDate=Number(a.weekdayAiringAt)?new Intl.DateTimeFormat('ko-KR',{month:'numeric',day:'numeric'}).format(new Date(Number(a.weekdayAiringAt)*1000)):'',weekdayMeta=a.weekdayEpisodeNumber?[`EP.${Number(a.weekdayEpisodeNumber)}`,weekdayDate?`방영 ${weekdayDate}`:''].filter(Boolean).join(' · '):regularMeta;
   el.innerHTML=`<div class="poster"><button class="heart ${isCardSaved?'saved':''}" title="내 목록">${heartIcon()}</button>${a.score?`<span class="score">★ ${escapeHtml(String(a.score))}</span>`:''}${a.adultCatalogManual?'<span class="adult-catalog-manual-badge">직접 지정</span>':''}${libraryNew?'<span class="library-new-badge">NEW</span>':''}${latestEpisode?`<span class="latest-episode-badge">EP.${escapeHtml(String(latestEpisode))}</span>`:''}${a.sourceCount>1?`<span class="source-count-badge">${a.sourceCount}개 소스</span>`:''}</div><h3 ${titleAttr(a)}>${escapeHtml(titleOf(a))}</h3>${originalTitleMarkup(a,'anime-card-native')}<p>${a.weekdaySchedule?weekdayMeta:latestEpisode?latestMeta:regularMeta}</p>`;
+  const searchMatchLabel={alias:'별칭 일치',chosung:'초성 일치',typo:'오타 유사'}[a.searchMatchKind];
+  if(searchMatchLabel){const badge=document.createElement('span');badge.className='search-match-badge';badge.textContent=searchMatchLabel;el.querySelector('.poster')?.append(badge)}
   setBackgroundImage(el.querySelector('.poster'),imageOf(a));
   // The whole card opens the anime (its title and facts too, the row in 인기 순위), with Enter or Space as well.
   el.tabIndex=0;el.setAttribute('role','button');el.setAttribute('aria-label',[titleOf(a),originalTitleOf(a),latestEpisode?`${latestEpisode}화 ${a.latestEpisodeKind==='updated'?'최신 업데이트':'최신 방영'} 회차 재생`:'',libraryNew?'새 회차 있음':''].filter(Boolean).join(' '));
@@ -1168,7 +1170,8 @@ function applyIntegratedSearchResult(result){
     return;
   }
   const matchItems=items.map(item=>({...item,displayTitle:titleOf(item)}));
-  currentSearchGroups=LilacIntegratedSearch.groupResults(matchItems,state.source);
+  currentSearchGroups=LilacIntegratedSearch.rankGroups(
+    LilacIntegratedSearch.groupResults(matchItems,state.source),currentSearchQuery);
   for(const group of currentSearchGroups)searchGroupsByKey.set(group.groupKey,group);
   renderIntegratedSearchFilters();renderIntegratedSearchCards();updateIntegratedSearchStatus();
 }
@@ -1240,7 +1243,7 @@ async function doSearch(query) {
       localSearch:searchKoreanCatalog
     };
     const first=await LilacIntegratedSearch.searchProviders({...searchOptions,query});if(token!==doSearch.token)return;
-    const missingProviders=LilacIntegratedSearch.providersNeedingTitleVariants(first,searchOptions.providers);
+    const missingProviders=LilacIntegratedSearch.providersNeedingTitleVariants(first,searchOptions.providers,query);
     if(!missingProviders.length){applyIntegratedSearchResult(first);return}
     $('#searchStatus').textContent+=' · 다른 제목 표기 준비 중';
     const variants=await window.lilac.titleVariants(query).then(values=>Array.isArray(values)?values:[]).catch(()=>[]);if(token!==doSearch.token)return;
@@ -2197,7 +2200,7 @@ const calendarWatcher=LilacQuarterSelection.createCalendarWatcher();
 let homeCalendarReady=false,homeCalendarRefreshRequest=0;
 const catalogIndexActivationPending=new Set();
 function searchKoreanCatalog(provider,text){
-  if(!/[가-힣]/.test(String(text||''))||!['reanime','animenosub'].includes(provider))return null;
+  if(!/[가-힣]/u.test(String(text||''))&&!LilacIntegratedSearch.isKoreanInitialQuery(text)||!['reanime','animenosub'].includes(provider))return null;
   if(provider===state.source&&!catalogIndexActivationPending.has(provider)){
     catalogIndexActivationPending.add(provider);
     window.lilac.activateCatalog(provider).then(renderCatalogIndex).catch(()=>catalogIndexActivationPending.delete(provider));
