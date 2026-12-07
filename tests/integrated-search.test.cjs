@@ -302,7 +302,7 @@ test('generated preview search and AniList paths execute the packaged helper', {
   const start = generatedMain.indexOf('async function searchCatalogIndex(provider,query){');
   const end = generatedMain.indexOf('\n// Other-language spellings', start);
   assert.ok(start >= 0 && end > start, 'generated main contains the patched catalog search function');
-  const rows = [
+  let rows = [
     { provider: 'reanime', mal_id: 'reanime:frieren', title: 'Frieren', title_korean: '장송의 프리렌', anilistId: 100 }
   ];
   let variantCalls = 0, displayStoreReads = 0;
@@ -326,6 +326,19 @@ test('generated preview search and AniList paths execute the packaged helper', {
   assert.equal(variantCalls, 0, 'explicit consonant-only input skips title-variant lookup');
   assert.equal(displayStoreReads, 2, 'each subsequent query takes one fresh title-cache snapshot');
   assert.equal(initials[0].mal_id, 'reanime:frieren');
+
+  rows = [
+    ...Array.from({ length: 60 }, () => ({
+      provider: 'reanime', id: 'frieren-tv', mal_id: 'reanime:frieren', title: 'Frieren', title_korean: '장송의 프리렌'
+    })),
+    { provider: 'reanime', id: 'frieren-season-2', mal_id: 'reanime:frieren-s2', title: 'Frieren Season 2', title_korean: '장송의 프리렌 2기' },
+    { provider: 'reanime', id: 'frieren-special', mal_id: 'reanime:frieren-special', title: 'Frieren Special', title_korean: '프리렌 특별편' }
+  ];
+  const deduplicated = await searchContext.runSearch('reanime', '장송의 프리렌');
+  assert.deepEqual(Array.from(deduplicated, row => row.id), ['frieren-tv', 'frieren-season-2', 'frieren-special'],
+    'provider work IDs deduplicate cloned Korean hits without losing other seasons or English-variant hits to the cap');
+  assert.equal(deduplicated[0].title_korean, '장송의 프리렌', 'the Korean-enriched result wins duplicate resolution');
+  assert.equal(deduplicated[1].title_korean, '장송의 프리렌 2기', 'a distinct season remains separate');
 
   const aniStart = generatedMain.indexOf('function titleCompareKey(value=\'\'){');
   const aniEnd = generatedMain.indexOf('\nasync function wikidataKoreanTitles', aniStart);

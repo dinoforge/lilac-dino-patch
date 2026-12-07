@@ -1694,8 +1694,16 @@ async function searchCatalogIndex(provider,query){
   const key=titleCompareKey(query);if(!key||!CATALOGS[provider])return [];
   const items=catalogIndex(provider).items,titleStore=displayTitleStore(),korean=items.filter(item=>{const ko=indexKorean(provider,item,titleStore);return ko&&titleCompareKey(ko).includes(key)});
   const english=CATALOGS[provider].wikidata?[]:(await titleSearchVariants(query).catch(()=>[])).filter(value=>!hasHangul(value)).map(titleCompareKey).filter(value=>value.length>=6);
-  const seen=new Set(korean),byEnglish=english.length?items.filter(item=>!seen.has(item)&&english.some(value=>titleCompareKey(item.title).includes(value))):[];
-  return [...korean,...byEnglish].slice(0,60).map(({slugTitle,popularity,...item})=>item);
+  const byEnglish=english.length?items.filter(item=>english.some(value=>titleCompareKey(item.title).includes(value))):[];
+  const seenIds=new Set(),ordered=[];
+  for(const item of [...korean,...byEnglish]){
+    const rawId=item?.id,id=typeof rawId==='string'||typeof rawId==='number'?String(rawId).trim():'';
+    if(!id){ordered.push(item);continue}
+    const key=JSON.stringify([String(provider),id]);
+    if(seenIds.has(key))continue;
+    seenIds.add(key);ordered.push(item);
+  }
+  return ordered.slice(0,60).map(({slugTitle,popularity,...item})=>item);
 }
 // Other-language spellings of a search query, so Korean and English searches both reach every source. The
 // renderer and the catalog search ask for the same query at once, so lookups are shared for a few minutes.
