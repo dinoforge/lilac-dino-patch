@@ -288,6 +288,16 @@ fn add_korean_catalog_search(changes: &mut BTreeMap<String, Vec<u8>>) -> Result<
     )?;
     replace_unique(
         &mut main,
+        "const seen=new Set(korean),byEnglish=english.length?items.filter(item=>!seen.has(item)&&english.some(value=>titleCompareKey(item.title).includes(value))):[];",
+        "const byEnglish=english.length?items.filter(item=>english.some(value=>titleCompareKey(item.title).includes(value))):[];",
+    )?;
+    replace_unique(
+        &mut main,
+        "return [...korean,...byEnglish].slice(0,60).map(({slugTitle,popularity,...item})=>item);",
+        "const seenIds=new Set(),ordered=[];for(const item of [...korean,...byEnglish]){const rawId=item?.id,id=typeof rawId==='string'||typeof rawId==='number'?String(rawId).trim():'';if(!id){ordered.push(item);continue}const key=JSON.stringify([String(provider),id]);if(seenIds.has(key))continue;seenIds.add(key);ordered.push(item)}return ordered.slice(0,60).map(({slugTitle,popularity,...item})=>item);",
+    )?;
+    replace_unique(
+        &mut main,
         "async function anilistMedia(title,anime){",
         &format!("async function anilistMedia(title,anime){{{newline}  const dinoKoreanSearch = require('./dino-korean-search.cjs');"),
     )?;
