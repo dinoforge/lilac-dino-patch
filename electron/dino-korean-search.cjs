@@ -16,10 +16,14 @@ function initialFor(char) {
   return LEADING_TO_INITIAL.get(char) || COMPAT_TO_INITIAL.get(char) || '';
 }
 
-function isInitialQuery(value) {
+function isInitialConsonant(char) {
+  return LEADING_TO_INITIAL.has(char) || COMPAT_TO_INITIAL.has(char);
+}
+
+function isKoreanInitialQuery(value) {
   const chars = Array.from(String(value || '').normalize('NFKC'))
     .filter(char => !/[\s\p{P}\p{S}]/u.test(char));
-  return chars.length >= 2 && chars.every(char => Boolean(initialFor(char)));
+  return chars.length >= 2 && chars.every(isInitialConsonant);
 }
 
 function initials(value) {
@@ -81,7 +85,7 @@ function koreanTitles(item, primaryTitle) {
 function matchKind(query, titles) {
   const key = normalizeKey(query);
   if (!key) return '';
-  const initialQuery = isInitialQuery(query)
+  const initialQuery = isKoreanInitialQuery(query)
     ? Array.from(String(query).normalize('NFKC')).map(initialFor).filter(Boolean).join('') : '';
   if (initialQuery) {
     return titles.some(title => initials(title).includes(initialQuery)) ? 'chosung' : '';
@@ -94,7 +98,7 @@ function matchKind(query, titles) {
 
 function searchCatalogKorean(query, items, primaryTitle, { limit = 60 } = {}) {
   if (!Array.isArray(items) || !items.length || !/[가-힣ㄱ-ㅎᄀ-ᇂ]/u.test(String(query || ''))
-    || normalizeKey(query).length < 2 && !isInitialQuery(query)) return [];
+    || normalizeKey(query).length < 2 && !isKoreanInitialQuery(query)) return [];
   const rows = [];
   for (let index = 0; index < items.length; index++) {
     const item = items[index];
@@ -104,7 +108,7 @@ function searchCatalogKorean(query, items, primaryTitle, { limit = 60 } = {}) {
 
   // A typo fallback is considered only when there are no exact, alias or chosung
   // hits in the local catalog; it never changes identity or provider IDs.
-  if (!rows.length && !isInitialQuery(query) && Array.from(normalizeKey(query)).length >= 4
+  if (!rows.length && !isKoreanInitialQuery(query) && Array.from(normalizeKey(query)).length >= 4
     && /[가-힣]/u.test(String(query || ''))) {
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
@@ -130,4 +134,94 @@ function searchCatalogKorean(query, items, primaryTitle, { limit = 60 } = {}) {
   });
 }
 
-module.exports = { normalizeKey, isInitialQuery, initials, boundedEditDistance, searchCatalogKorean };
+function positiveId(value) {
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number > 0 ? number : null;
+}
+
+function releaseYear(value) {
+  const match = String(value || '').match(/(?:^|\D)((?:19|20)\d{2})(?:\D|$)/u);
+  return match ? Number(match[1]) : null;
+}
+
+function seasonCode(value) {
+  const text = String(value || '').normalize('NFKC').toUpperCase();
+  for (const season of ['WINTER', 'SPRING', 'SUMMER', 'FALL']) {
+    if (text.includes(season)) return season;
+  }
+  return '';
+}
+
+function anilistFormat(value) {
+  const text = String(value || '').normalize('NFKC').toUpperCase().replace(/[\s_-]/g, '');
+  if (/MOVIE|FILM|극장판|영화/u.test(text)) return 'MOVIE';
+  if (/TVSHORT|SHORT/u.test(text)) return 'TV_SHORT';
+  if (/^TV$/u.test(text)) return 'TV';
+  if (/OVA/u.test(text)) return 'OVA';
+  if (/ONA/u.test(text)) return 'ONA';
+  if (/SPECIAL|스페셜|특별편|총집편/u.test(text)) return 'SPECIAL';
+  if (/MUSIC/u.test(text)) return 'MUSIC';
+  return '';
+}
+
+function metadataCompatible(anime, media) {
+  const sourceYear = releaseYear(anime?.year) || releaseYear(anime?.season);
+  const mediaYear = positiveId(media?.seasonYear) || positiveId(media?.startDate?.year);
+  if (sourceYear && mediaYear && sourceYear !== mediaYear) return false;
+
+  const sourceFormat = [anime?.format, anime?.type].map(anilistFormat).find(Boolean) || '';
+  const mediaFormat = anilistFormat(media?.format);
+  if (sourceFormat && mediaFormat && sourceFormat !== mediaFormat) return false;
+
+  const sourceSeason = seasonCode(anime?.season);
+  const mediaSeason = seasonCode(media?.season);
+  if (sourceSeason && mediaSeason && sourceSeason !== mediaSeason) return false;
+  return true;
+}
+
+function resolveAniListTitleCandidate(items, { title = '', anime = {}, anilistId = null } = {}) {
+  if (!Array.isArray(items)) return null;
+  const candidates = items.filter(item => item && typeof item === 'object');
+  const expectedAniListId = positiveId(anilistId) || positiveId(anime?.anilistId);
+  // Only the adapter's canonical malId field is trusted. `mal_id` belongs to
+  // the selected provider and may be that provider's own opaque or numeric ID.
+  const expectedMalId = positiveId(anime?.malId);
+
+  if (expectedAniListId) {
+    const matches = candidates.filter(item => positiveId(item.id) === expectedAniListId);
+    if (matches.length !== 1) return null;
+    const match = matches[0];
+    const actualMalId = positiveId(match.idMal);
+    if (expectedMalId && actualMalId && expectedMalId !== actualMalId) return null;
+    return metadataCompatible(anime, match) ? match : null;
+  }
+
+  if (expectedMalId) {
+    const matches = candidates.filter(item => positiveId(item.idMal) === expectedMalId);
+    if (matches.length !== 1 || !metadataCompatible(anime, matches[0])) return null;
+    return matches[0];
+  }
+
+  const expectedTitles = new Set([
+    title, anime?.title, anime?.title_korean, anime?.title_english,
+    anime?.title_japanese, anime?.title_native, anime?.title_original,
+    anime?.romaji, anime?.nativeTitle
+  ].map(normalizeKey).filter(value => value.length >= 2));
+  if (!expectedTitles.size) return null;
+
+  const exact = candidates.filter(item => {
+    const mediaTitles = [item.title?.native, item.title?.english, item.title?.romaji,
+      ...(Array.isArray(item.synonyms) ? item.synonyms : [])];
+    return mediaTitles.some(value => expectedTitles.has(normalizeKey(value)));
+  }).filter(item => metadataCompatible(anime, item));
+  return exact.length === 1 ? exact[0] : null;
+}
+
+module.exports = {
+  normalizeKey,
+  isKoreanInitialQuery,
+  initials,
+  boundedEditDistance,
+  searchCatalogKorean,
+  resolveAniListTitleCandidate
+};

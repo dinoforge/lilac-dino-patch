@@ -15,8 +15,9 @@ const loadCommonJs = source => {
   new Function('module', 'exports', source)(module, module.exports);
   return module.exports;
 };
+const koreanSearch = loadCommonJs(readPackageFile('electron/dino-korean-search.cjs'));
 const integratedSearch = loadCommonJs(readPackageFile('src/integrated-search.js'));
-const { groupResults, filterGroups, chooseSource, searchProviders, mergeSearchResults } = integratedSearch;
+const { groupResults, rankGroups, filterGroups, chooseSource, searchProviders, mergeSearchResults } = integratedSearch;
 const appSource = readPackageFile('src/app.js');
 const htmlSource = readPackageFile('src/index.html');
 const bridgeSource = readPackageFile('src/patch03-bridge.js');
@@ -199,6 +200,132 @@ test('Korean query uses the local Korean catalog and skips providers that return
   assert.deepEqual(localCalls, ['reanime', 'animenosub', 'miruro']);
   assert.equal(result.items.some(anime => anime.mal_id === 'reanime:local'), true);
   assert.equal(result.statuses.find(status => status.provider === 'animenosub').state, 'ready');
+});
+
+test('completed Hangul titles stay normal searches while explicit consonant queries use initials', () => {
+  for (const query of ['장송의 프리렌', '장송의프리렌', '프리렌', '프리렌 2기']) {
+    assert.equal(koreanSearch.isKoreanInitialQuery(query), false, `${query} is a title, not an initial query`);
+    assert.equal(integratedSearch.isKoreanInitialQuery(query), false, `${query} reaches provider and title-variant search`);
+  }
+  for (const query of ['ㅈㅅㅇㅍㄹㄹ', 'ᄌᄉᄋᄑᄅᄅ']) {
+    assert.equal(koreanSearch.isKoreanInitialQuery(query), true);
+    assert.equal(integratedSearch.isKoreanInitialQuery(query), true);
+  }
+
+  const catalog = [
+    { provider: 'reanime', mal_id: 'reanime:frieren', title: 'Frieren', title_korean: '장송의 프리렌', anilistId: 100 },
+    { provider: 'reanime', mal_id: 'reanime:season-2', title: 'Frieren Season 2', title_korean: '프리렌 2기', anilistId: 200 }
+  ];
+  assert.deepEqual(koreanSearch.searchCatalogKorean('장송의 프리렌', catalog).map(row => row.anilistId), [100]);
+  assert.deepEqual(koreanSearch.searchCatalogKorean('장송의프리렌', catalog).map(row => row.anilistId), [100]);
+  assert.deepEqual(koreanSearch.searchCatalogKorean('프리렌', catalog).map(row => row.anilistId), [100, 200]);
+  assert.deepEqual(koreanSearch.searchCatalogKorean('프리렌 2기', catalog).map(row => row.anilistId), [200]);
+  assert.deepEqual(koreanSearch.searchCatalogKorean('ㅈㅅㅇㅍㄹㄹ', catalog).map(row => row.anilistId), [100]);
+  assert.deepEqual(koreanSearch.searchCatalogKorean('장송의 프리랜', catalog).map(row => row.anilistId), [100]);
+
+  const calls = [];
+  return searchProviders({
+    providers: ['reanime'], query: '장송의 프리렌',
+    search: async (provider, query) => { calls.push(`${provider}:${query}`); return { data: [] }; }
+  }).then(() => {
+    assert.ok(calls.includes('reanime:장송의 프리렌'), 'the raw Korean title reaches its provider');
+  });
+});
+
+test('exact Korean titles rank above typo candidates and similar works remain separate', () => {
+  const ranked = rankGroups([
+    groupResults([item('reanime', 'typo', { title: '장송의 프리랜', title_korean: '장송의 프리랜' })])[0],
+    groupResults([item('reanime', 'exact', { title: '장송의 프리렌', title_korean: '장송의 프리렌' })])[0]
+  ], '장송의 프리렌');
+  assert.equal(ranked[0].sourceItems[0].mal_id, 'reanime:exact');
+  assert.equal(ranked[0].searchMatchKind, 'exact');
+  assert.equal(ranked[1].searchMatchKind, 'typo');
+
+  const distinct = groupResults([
+    item('reanime', 'one', { title: '프리렌', anilistId: 101 }),
+    item('miruro', 'two', { title: '프리렌 2기', anilistId: 102 })
+  ], 'reanime');
+  assert.equal(distinct.length, 2, 'title similarity never merges separate AniList identities');
+});
+
+test('AniList title resolver requires stable identity or an exact compatible title', () => {
+  const resolve = koreanSearch.resolveAniListTitleCandidate;
+  const media = (id, extra = {}) => ({ id, idMal: id + 1000, format: 'TV', season: 'FALL', seasonYear: 2024,
+    title: { native: '葬送のフリーレン', english: 'Frieren: Beyond Journey’s End', romaji: 'Sousou no Frieren' },
+    synonyms: ['장송의 프리렌'], ...extra });
+  const target = media(1);
+
+  assert.equal(resolve([{ ...target, title: { ...target.title, english: 'The Frieren Side Story' } }], { title: 'Frieren' }), null,
+    'a unique partial title match is insufficient');
+  assert.equal(resolve([target], { title: '장송의 프리렌', anime: { year: 2024, type: 'TV', season: 'Fall 2024' } }), target);
+  assert.equal(resolve([media(2), media(3)], { title: '장송의 프리렌', anime: { mal_id: 1003 } }), null,
+    'a provider-local mal_id cannot break an exact-title collision');
+  assert.equal(resolve([target, media(4)], { title: '무관한 이름', anime: { malId: 1004 } })?.id, 4,
+    'the normalized canonical MAL ID selects the actual MAL-linked media');
+  assert.equal(resolve([target], { title: '장송의 프리렌', anime: { malId: 9999 } }), null,
+    'a canonical MAL ID conflict does not fall back to title');
+  assert.equal(resolve([target], { title: 'wrong title', anime: { anilistId: 1, year: 2023 } }), null,
+    'known year mismatch rejects an AniList ID candidate');
+  assert.equal(resolve([media(7, { seasonYear: null, startDate: { year: 2022 } })],
+    { title: '장송의 프리렌', anime: { year: 2024 } }), null,
+    'startDate.year is used when AniList has no seasonYear');
+  assert.equal(resolve([media(5, { format: 'MOVIE' })], { title: '장송의 프리렌', anime: { type: 'TV' } }), null,
+    'series and movie formats do not cross-match');
+  assert.equal(resolve([media(8, { format: 'TV' })],
+    { title: '장송의 프리렌', anime: { format: 'ANIME', type: 'Movie' } }), null,
+    'an unsupported format field does not hide a known source type');
+  assert.equal(resolve([media(6, { season: 'WINTER' })], { title: '장송의 프리렌', anime: { season: 'Fall 2024' } }), null,
+    'known airing seasons must agree');
+});
+
+test('generated preview search and AniList paths execute the packaged helper', { skip: !previewPath }, async () => {
+  const generatedMain = readPackageFile('electron/main.cjs');
+  const helper = loadCommonJs(readPackageFile('electron/dino-korean-search.cjs'));
+  new vm.Script(generatedMain, { filename: 'generated electron/main.cjs' });
+  const start = generatedMain.indexOf('async function searchCatalogIndex(provider,query){');
+  const end = generatedMain.indexOf('\n// Other-language spellings', start);
+  assert.ok(start >= 0 && end > start, 'generated main contains the patched catalog search function');
+  const rows = [
+    { provider: 'reanime', mal_id: 'reanime:frieren', title: 'Frieren', title_korean: '장송의 프리렌', anilistId: 100 }
+  ];
+  let variantCalls = 0;
+  const searchContext = vm.createContext({
+    require: name => name === './dino-korean-search.cjs' ? helper : (() => { throw new Error(`unexpected module ${name}`); })(),
+    titleCompareKey: value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s:：'’"“”!！?？.,·・\-–—~〜()（）]/g, ''),
+    CATALOGS: { reanime: { wikidata: false } },
+    catalogIndex: () => ({ items: rows }),
+    indexKorean: (_provider, row) => row.title_korean,
+    titleSearchVariants: async query => { variantCalls++; return query === '장송의 프리렌' ? ['Frieren'] : ['must-not-run']; },
+    hasHangul: value => /[가-힣]/u.test(String(value || ''))
+  });
+  vm.runInContext(`${generatedMain.slice(start, end)}\nthis.runSearch = searchCatalogIndex;`, searchContext);
+  const ordinary = await searchContext.runSearch('reanime', '장송의 프리렌');
+  assert.equal(variantCalls, 1, 'ordinary Hangul invokes the external title-variant lookup');
+  assert.equal(ordinary[0].mal_id, 'reanime:frieren');
+  variantCalls = 0;
+  const initials = await searchContext.runSearch('reanime', 'ㅈㅅㅇㅍㄹㄹ');
+  assert.equal(variantCalls, 0, 'explicit consonant-only input skips title-variant lookup');
+  assert.equal(initials[0].mal_id, 'reanime:frieren');
+
+  const aniStart = generatedMain.indexOf('function titleCompareKey(value=\'\'){');
+  const aniEnd = generatedMain.indexOf('\nasync function wikidataKoreanTitles', aniStart);
+  assert.ok(aniStart >= 0 && aniEnd > aniStart, 'generated main contains the patched AniList title resolver path');
+  let responseItems = [], aniQuery = '';
+  const aniContext = vm.createContext({
+    require: name => name === './dino-korean-search.cjs' ? helper : (() => { throw new Error(`unexpected module ${name}`); })(),
+    anilist: async query => { aniQuery = query; return { Page: { media: responseItems } }; }
+  });
+  vm.runInContext(`${generatedMain.slice(aniStart, aniEnd)}\nthis.lookupMedia = anilistMedia;`, aniContext);
+  responseItems = [{ id: 10, idMal: 20, format: 'TV', season: 'FALL', seasonYear: 2024,
+    title: { native: '葬送のフリーレン', english: 'The Frieren Story', romaji: 'Sousou no Frieren' }, synonyms: [] }];
+  assert.equal(await aniContext.lookupMedia('Frieren', {}), null, 'generated resolver rejects partial-only API hits');
+  assert.match(aniQuery, /season seasonYear startDate\{year\}/);
+  assert.match(aniQuery, /id idMal format season seasonYear startDate\{year\} synonyms title\{romaji english native\}/);
+  responseItems[0].title.english = 'Frieren';
+  assert.equal((await aniContext.lookupMedia('Frieren', {}))?.id, 10, 'generated resolver accepts an exact title');
+  responseItems = [{ ...responseItems[0], id: 11 }];
+  assert.equal(await aniContext.lookupMedia('missing title', { anilistId: 10 }), null,
+    'generated resolver does not return an unrelated first row for an ID query');
 });
 
 test('search limits concurrent provider requests and reports partial provider failures', async () => {

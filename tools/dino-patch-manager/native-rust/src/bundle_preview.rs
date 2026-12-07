@@ -261,8 +261,11 @@ fn add_korean_catalog_search(changes: &mut BTreeMap<String, Vec<u8>>) -> Result<
         return Err(fail("한국어 카탈로그 검색 보조가 이미 연결되어 있습니다."));
     }
     let newline = if main.contains("\r\n") { "\r\n" } else { "\n" };
-    insert(&mut main, "async function searchCatalogIndex(provider,query){",
-        &format!("const dinoKoreanSearch = require('./dino-korean-search.cjs');{newline}"))?;
+    replace_unique(
+        &mut main,
+        "async function searchCatalogIndex(provider,query){",
+        &format!("async function searchCatalogIndex(provider,query){{{newline}  const dinoKoreanSearch = require('./dino-korean-search.cjs');"),
+    )?;
     replace_unique(
         &mut main,
         "const items=catalogIndex(provider).items,korean=items.filter(item=>{const ko=indexKorean(provider,item);return ko&&titleCompareKey(ko).includes(key)});",
@@ -272,6 +275,11 @@ fn add_korean_catalog_search(changes: &mut BTreeMap<String, Vec<u8>>) -> Result<
         &mut main,
         "const english=CATALOGS[provider].wikidata?[]:(await titleSearchVariants(query).catch(()=>[])).filter(value=>!hasHangul(value)).map(titleCompareKey).filter(value=>value.length>=6);",
         "const english=dinoKoreanSearch.isKoreanInitialQuery(query)?[]:CATALOGS[provider].wikidata?[]:(await titleSearchVariants(query).catch(()=>[])).filter(value=>!hasHangul(value)).map(titleCompareKey).filter(value=>value.length>=6);",
+    )?;
+    replace_unique(
+        &mut main,
+        "async function anilistMedia(title,anime){",
+        &format!("async function anilistMedia(title,anime){{{newline}  const dinoKoreanSearch = require('./dino-korean-search.cjs');"),
     )?;
     replace_unique(
         &mut main,
@@ -286,12 +294,17 @@ fn add_korean_catalog_search(changes: &mut BTreeMap<String, Vec<u8>>) -> Result<
     replace_unique(
         &mut main,
         "const query=`query($id:Int,$search:String){Page(perPage:5){media(id:$id,search:$search,type:ANIME,sort:SEARCH_MATCH){id idMal format synonyms title{romaji english}}}}`;",
-        "const query=`query($id:Int,$search:String){Page(perPage:5){media(id:$id,search:$search,type:ANIME,sort:SEARCH_MATCH){id idMal format synonyms title{romaji english native}}}}`;",
+        "const query=`query($id:Int,$search:String){Page(perPage:5){media(id:$id,search:$search,type:ANIME,sort:SEARCH_MATCH){id idMal format season seasonYear startDate{year} synonyms title{romaji english native}}}}`;",
+    )?;
+    replace_unique(
+        &mut main,
+        "const list=(await anilist(query,id?{id}:{search:String(title||'').replace(/…/g,'...')}))?.Page?.media||[],same=value=>titleCompareKey(value||'')===titleCompareKey(title);",
+        "const list=(await anilist(query,id?{id}:{search:String(title||'').replace(/…/g,'...')}))?.Page?.media||[];",
     )?;
     replace_unique(
         &mut main,
         "return list.find(item=>same(item.title?.english)||same(item.title?.romaji))||list.find(item=>item.format==='TV')||list[0]||null;",
-        "const titles=item=>[item.title?.english,item.title?.romaji,item.title?.native,...(Array.isArray(item.synonyms)?item.synonyms:[])].filter(value=>typeof value==='string');const exact=item=>titles(item).some(same);if(id)return list[0]||null;const exactMatches=list.filter(exact),malId=Number(anime.malId||anime.mal_id)||null,byMalId=items=>malId?items.filter(item=>Number(item.idMal)===malId):[];const exactMal=byMalId(exactMatches);if(exactMal.length===1)return exactMal[0];if(exactMatches.length===1)return exactMatches[0];if(exactMatches.length>1)return null;const queryKey=titleCompareKey(title);if(queryKey.length<3)return null;const partial=list.filter(item=>titles(item).some(value=>titleCompareKey(value).includes(queryKey))),partialMal=byMalId(partial);if(partialMal.length===1)return partialMal[0];return partial.length===1?partial[0]:null;",
+        "return dinoKoreanSearch.resolveAniListTitleCandidate(list,{title,anime,anilistId:id});",
     )?;
     replace_unique(
         &mut main,
