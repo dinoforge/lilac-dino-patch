@@ -242,6 +242,15 @@ fn restore_and_verify(root: &Path, original_sha: &str) -> Result<Value> {
     }))
 }
 
+fn verify_korean_search_module(archive_path: &Path) -> Result<()> {
+    let archive = asar::Archive::open(archive_path)?;
+    let source = String::from_utf8(archive.read("electron/dino-korean-search.cjs")?)?;
+    if !source.contains("catalogSearchIndexes") {
+        return Err(fail("registered 01 output does not contain the indexed Korean search module"));
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires preserved official-source composition preview ASAR evidence"]
 fn preserved_preview_asars_contain_only_the_selected_features() -> Result<()> {
@@ -1048,6 +1057,152 @@ fn beta17_patch_revisions_install_transition_and_restore() -> Result<()> {
         run_root.join("beta17-patch-revision-results.json"),
         serde_json::to_vec_pretty(&report)?,
     )?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the official source, registered r5/r12 fixtures and a new isolated APPDATA/evidence root"]
+fn korean_search_r6_r13_upgrade_and_restore() -> Result<()> {
+    use std::ffi::OsString;
+
+    struct RestoreEnv(Option<OsString>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            if let Some(value) = self.0.take() {
+                std::env::set_var("APPDATA", value);
+            } else {
+                std::env::remove_var("APPDATA");
+            }
+        }
+    }
+
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let evidence_root = repo.join("../../../validation-evidence").canonicalize()?;
+    let run_root = std::env::var_os("DINO_KOREAN_SEARCH_REVISION_E2E_ROOT")
+        .map(PathBuf::from)
+        .ok_or_else(|| fail("DINO_KOREAN_SEARCH_REVISION_E2E_ROOT is required"))?;
+    let parent = run_root
+        .parent()
+        .ok_or_else(|| fail("test root must be a direct child of validation-evidence"))?
+        .canonicalize()?;
+    if parent != evidence_root || run_root.exists() {
+        return Err(fail("Korean search revision E2E root must be new and directly under validation-evidence"));
+    }
+    fs::create_dir(&run_root)?;
+    let run_root = run_root.canonicalize()?;
+    if !run_root.starts_with(&evidence_root) {
+        return Err(fail("Korean search revision E2E root escaped validation-evidence"));
+    }
+
+    let original = repo.join("../../../validation-evidence/current/01+02/original.asar");
+    let old_01_r5 = repo.join("../../../validation-evidence/beta17-final-20261204/generated-previews/01/combined.asar");
+    let old_0102_r12 = repo.join("../../../validation-evidence/current/01+02/release-exe-v0.2.0/combined.asar");
+    let original_sha = patch_set::OFFICIAL_V065_SHA256;
+    let old_01_sha = patch_set::PATCH_01_V065_R5_SHA256;
+    let old_0102_sha = patch_set::PATCH_01_02_V065_R12_SHA256;
+    if transaction::sha(&original)? != original_sha
+        || transaction::sha(&old_01_r5)? != old_01_sha
+        || transaction::sha(&old_0102_r12)? != old_0102_sha
+    {
+        return Err(fail("official source or registered r5/r12 fixture does not match its pinned fingerprint"));
+    }
+
+    let appdata = run_root.join("isolated-appdata");
+    fs::create_dir(&appdata)?;
+    let sentinel = appdata.join("unrelated-settings-sentinel.json");
+    fs::write(&sentinel, br#"{"mustRemain":"unchanged"}"#)?;
+    let sentinel_sha = transaction::sha(&sentinel)?;
+    let _restore_env = RestoreEnv(std::env::var_os("APPDATA"));
+    std::env::set_var("APPDATA", &appdata);
+
+    let set01 = PatchSet::parse_id("01").map_err(fail)?;
+    let install01 = prepare_install(&run_root.join("01-r5-to-r6"), &original, original_sha)?;
+    seed_registered_record(&install01, "01", "r5", 5, &original, &old_01_r5, original_sha, old_01_sha)?;
+    let before01 = transaction::inspect(&install01);
+    if before01.status != "REVISION_UPDATE_AVAILABLE" || before01.revision_id.as_deref() != Some("r5") {
+        return Err(fail(format!("existing 01 r5 was not recognized: {}", before01.reason)));
+    }
+    let upgraded01 = transaction::apply_selection(&install01, set01, true)?;
+    let archive01 = install01.join("resources/app.asar");
+    if upgraded01.status != "APPLIED" || transaction::sha(&archive01)? != patch_set::PATCH_01_V065_R6_SHA256 {
+        return Err(fail(format!("01 r5 -> r6 transition failed: {}", upgraded01.reason)));
+    }
+    verify_korean_search_module(&archive01)?;
+    let installed01 = verify_applied(&install01, set01, original_sha)?;
+    let state01 = read_state(&install01)?;
+    if state01["revisionId"] != "r6" || state01["revisionNumber"] != 6 {
+        return Err(fail("01 r6 install record does not match the registered revision"));
+    }
+    let repeated01 = transaction::apply_selection(&install01, set01, true)?;
+    if repeated01.status != "ALREADY_APPLIED" {
+        return Err(fail("01 r6 reapply was not idempotent"));
+    }
+    let restored01 = restore_and_verify(&install01, original_sha)?;
+
+    let set0102 = PatchSet::parse_id("01+02").map_err(fail)?;
+    let install0102 = prepare_install(
+        &run_root.join("01+02-r12-to-r13"),
+        &original,
+        original_sha,
+    )?;
+    seed_registered_record(&install0102, "01+02", "r12", 12, &original, &old_0102_r12, original_sha, old_0102_sha)?;
+    let before0102 = transaction::inspect(&install0102);
+    if before0102.status != "REVISION_UPDATE_AVAILABLE" || before0102.revision_id.as_deref() != Some("r12") {
+        return Err(fail(format!("existing 01+02 r12 was not recognized: {}", before0102.reason)));
+    }
+    let upgraded0102 = transaction::apply_selection(&install0102, set0102, true)?;
+    let archive0102 = install0102.join("resources/app.asar");
+    if upgraded0102.status != "APPLIED" || transaction::sha(&archive0102)? != patch_set::PATCH_01_02_V065_R13_SHA256 {
+        return Err(fail(format!("01+02 r12 -> r13 transition failed: {}", upgraded0102.reason)));
+    }
+    verify_korean_search_module(&archive0102)?;
+    let installed0102 = verify_applied(&install0102, set0102, original_sha)?;
+    let state0102 = read_state(&install0102)?;
+    if state0102["revisionId"] != "r13" || state0102["revisionNumber"] != 13 {
+        return Err(fail("01+02 r13 install record does not match the registered revision"));
+    }
+    let repeated0102 = transaction::apply_selection(&install0102, set0102, true)?;
+    if repeated0102.status != "ALREADY_APPLIED" {
+        return Err(fail("01+02 r13 reapply was not idempotent"));
+    }
+    let transitioned01 = transaction::apply_selection(&install0102, set01, true)?;
+    if transitioned01.status != "APPLIED"
+        || transaction::sha(&install0102.join("resources/app.asar"))? != patch_set::PATCH_01_V065_R6_SHA256
+    {
+        return Err(fail(format!("01+02 r13 -> 01 r6 transition failed: {}", transitioned01.reason)));
+    }
+    verify_korean_search_module(&install0102.join("resources/app.asar"))?;
+    let transition_verified = verify_applied(&install0102, set01, original_sha)?;
+    let restored0102 = restore_and_verify(&install0102, original_sha)?;
+
+    if transaction::sha(&sentinel)? != sentinel_sha {
+        return Err(fail("isolated APPDATA sentinel changed during Korean search revision E2E"));
+    }
+    let report = json!({
+        "officialOriginalSha256": original_sha,
+        "01": {
+            "oldStatus": before01.status,
+            "upgrade": upgraded01.status,
+            "installed": installed01,
+            "sameSelection": repeated01.status,
+            "restore": restored01
+        },
+        "01+02": {
+            "oldStatus": before0102.status,
+            "upgrade": upgraded0102.status,
+            "installed": installed0102,
+            "sameSelection": repeated0102.status,
+            "transitionTo01": transition_verified,
+            "restore": restored0102
+        },
+        "isolatedSentinelSha256": sentinel_sha,
+        "applicationExecutableFixtureLaunched": false
+    });
+    fs::write(
+        run_root.join("korean-search-r6-r13-transition-results.json"),
+        serde_json::to_vec_pretty(&report)?,
+    )?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
 

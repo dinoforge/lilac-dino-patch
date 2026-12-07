@@ -232,6 +232,23 @@ test('completed Hangul titles stay normal searches while explicit consonant quer
   });
 });
 
+test('catalog search reuses static keys while observing title and catalog refreshes', () => {
+  const catalog = [{ provider: 'reanime', mal_id: 'reanime:frieren', title: 'Frieren' }];
+  let cachedTitle = '장송의 프리렌';
+  assert.equal(koreanSearch.searchCatalogKorean('장송의 프리렌', catalog, () => cachedTitle).length, 1);
+
+  cachedTitle = '새 한국 제목';
+  assert.equal(koreanSearch.searchCatalogKorean('장송의 프리렌', catalog, () => cachedTitle).length, 0,
+    'the cached catalog index must not freeze changing display-title metadata');
+  assert.equal(koreanSearch.searchCatalogKorean('새 한국 제목', catalog, () => cachedTitle).length, 1);
+
+  const refreshedCatalog = [{ ...catalog[0], title_korean: '새 한국 제목' }];
+  assert.equal(koreanSearch.searchCatalogKorean('새 한국 제목', refreshedCatalog).length, 1,
+    'a replaced catalog snapshot gets its own normalized search index');
+  assert.equal(koreanSearch.searchCatalogKorean('장송의 프리렌', refreshedCatalog).length, 0,
+    'the previous catalog snapshot cannot leak stale titles into refreshed results');
+});
+
 test('exact Korean titles rank above typo candidates and similar works remain separate', () => {
   const ranked = rankGroups([
     groupResults([item('reanime', 'typo', { title: '장송의 프리랜', title_korean: '장송의 프리랜' })])[0],
@@ -288,12 +305,13 @@ test('generated preview search and AniList paths execute the packaged helper', {
   const rows = [
     { provider: 'reanime', mal_id: 'reanime:frieren', title: 'Frieren', title_korean: '장송의 프리렌', anilistId: 100 }
   ];
-  let variantCalls = 0;
+  let variantCalls = 0, displayStoreReads = 0;
   const searchContext = vm.createContext({
     require: name => name === './dino-korean-search.cjs' ? helper : (() => { throw new Error(`unexpected module ${name}`); })(),
     titleCompareKey: value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s:：'’"“”!！?？.,·・\-–—~〜()（）]/g, ''),
     CATALOGS: { reanime: { wikidata: false } },
     catalogIndex: () => ({ items: rows }),
+    displayTitleStore: () => { displayStoreReads++; return {}; },
     indexKorean: (_provider, row) => row.title_korean,
     titleSearchVariants: async query => { variantCalls++; return query === '장송의 프리렌' ? ['Frieren'] : ['must-not-run']; },
     hasHangul: value => /[가-힣]/u.test(String(value || ''))
@@ -301,10 +319,12 @@ test('generated preview search and AniList paths execute the packaged helper', {
   vm.runInContext(`${generatedMain.slice(start, end)}\nthis.runSearch = searchCatalogIndex;`, searchContext);
   const ordinary = await searchContext.runSearch('reanime', '장송의 프리렌');
   assert.equal(variantCalls, 1, 'ordinary Hangul invokes the external title-variant lookup');
+  assert.equal(displayStoreReads, 1, 'the title-cache snapshot is read once per catalog query');
   assert.equal(ordinary[0].mal_id, 'reanime:frieren');
   variantCalls = 0;
   const initials = await searchContext.runSearch('reanime', 'ㅈㅅㅇㅍㄹㄹ');
   assert.equal(variantCalls, 0, 'explicit consonant-only input skips title-variant lookup');
+  assert.equal(displayStoreReads, 2, 'each subsequent query takes one fresh title-cache snapshot');
   assert.equal(initials[0].mal_id, 'reanime:frieren');
 
   const aniStart = generatedMain.indexOf('function titleCompareKey(value=\'\'){');
