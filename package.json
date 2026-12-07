@@ -6,7 +6,7 @@
   "author": "LilacAnime Desktop",
   "license": "MIT",
   "scripts": {
-    "test": "node --test",
+    "test": "node scripts/run-unit-tests.cjs",
     "test:phase1-electron": "node node_modules/electron/cli.js tests/integrated-search.electron.cjs",
     "test:phase1-main": "node tests/run-phase1-main.cjs",
     "test:phase1-pip-app": "node tests/run-phase1-main.cjs --native-pip",

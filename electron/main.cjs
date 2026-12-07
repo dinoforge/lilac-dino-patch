@@ -1156,12 +1156,22 @@ function fontFamilyName(data){
   }
   return fallback;
 }
-// Korean SRT/SMI files are often CP949 or UTF-16 rather than UTF-8.
+// Community subtitles can be UTF-8, Korean CP949, Japanese Shift-JIS, or UTF-16.
 function readSubtitleText(file){
   const data=fs.readFileSync(file);
-  if(data[0]===0xff&&data[1]===0xfe)return new TextDecoder('utf-16le').decode(data.subarray(2));
-  if(data[0]===0xfe&&data[1]===0xff)return new TextDecoder('utf-16be').decode(data.subarray(2));
-  try{return new TextDecoder('utf-8',{fatal:true}).decode(data).replace(/^\uFEFF/,'')}catch{return new TextDecoder('euc-kr').decode(data)}
+  const normalize=text=>text.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n');
+  if(data[0]===0xff&&data[1]===0xfe)return normalize(new TextDecoder('utf-16le').decode(data.subarray(2)));
+  if(data[0]===0xfe&&data[1]===0xff)return normalize(new TextDecoder('utf-16be').decode(data.subarray(2)));
+  try{return normalize(new TextDecoder('utf-8',{fatal:true}).decode(data))}catch{}
+  const decode=(encoding)=>{try{return new TextDecoder(encoding,{fatal:true}).decode(data)}catch{return null}};
+  const korean=decode('euc-kr'),japanese=decode('shift_jis');
+  if(korean&&japanese){
+    const hangul=(korean.match(/[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]/g)||[]).length;
+    const kana=(japanese.match(/[\u3040-\u30ff\uff66-\uff9d]/g)||[]).length;
+    return normalize(kana>hangul?japanese:korean);
+  }
+  if(korean||japanese)return normalize(korean||japanese);
+  return normalize(new TextDecoder('windows-1252').decode(data));
 }
 // Plain text as a VTT cue. Empty lines end cues and "-->" starts a new timing line, so text is normalized first.
 function vttCueText(text){return String(text).split(/\r?\n|\r/).map(line=>line.trim()).filter(Boolean).join('\n').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/--&gt;/g,'→')}

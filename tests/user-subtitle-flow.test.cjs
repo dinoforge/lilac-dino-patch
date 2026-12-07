@@ -16,7 +16,7 @@ function sourceBetween(source, startMarker, endMarker, label) {
 }
 
 const subtitleDecoders = sourceBetween(mainSource,
-  '// Korean SRT/SMI files are often CP949 or UTF-16 rather than UTF-8.',
+  'function readSubtitleText(file){',
   '// Korean titles for Re:ANIME entries', 'subtitle converters');
 const subtitleResult = sourceBetween(mainSource, 'function subtitleResult(',
   '\n// Downloads a remote VTT/SRT/ASS subtitle', 'subtitle result mapper');

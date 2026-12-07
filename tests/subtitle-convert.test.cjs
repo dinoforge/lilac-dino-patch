@@ -39,6 +39,25 @@ test('SRT: <br> becomes a line break without a blank line, and a stray "<" or "-
   assert.match(fs.readFileSync(vtt, 'utf8'), /00:00:07\.000 --> 00:00:08\.000/);
 });
 
+test('legacy CR-only SRT and ASS files retain cue boundaries during conversion', t => {
+  const srt = fixture(t, 'mac.srt', '1\r00:00:01,000 --> 00:00:02,000\r첫 자막\r\r2\r00:00:03,000 --> 00:00:04,000\r둘째 자막\r');
+  assert.deepEqual(cues(converters().srtToVtt(srt)), ['첫 자막', '둘째 자막']);
+
+  const ass = fixture(t, 'mac.ass', '[Events]\rFormat: Start, End, Text\rDialogue: 0:00:01.00,0:00:02.00,첫 자막\rDialogue: 0:00:03.00,0:00:04.00,둘째 자막\r');
+  assert.deepEqual(cues(converters().assToVtt(ass)), ['첫 자막', '둘째 자막']);
+});
+
+test('legacy Shift-JIS Japanese and Windows-1252 subtitle text decode without corrupting Korean CP949', t => {
+  const japanese = fixture(t, 'japanese.srt', Buffer.from('82b182f182c982bf82cd', 'hex'));
+  assert.equal(converters().readSubtitleText(japanese), 'こんにちは');
+
+  const western = fixture(t, 'western.srt', Buffer.from('caf\xe9', 'binary'));
+  assert.equal(converters().readSubtitleText(western), 'café');
+
+  const korean = fixture(t, 'korean.srt', Buffer.from('C7D1B1B9BEEE20C0DAB8B7', 'hex'));
+  assert.equal(converters().readSubtitleText(korean), '한국어 자막');
+});
+
 test('ASS shown as VTT: \\N\\N, "<" and "-->" keep their text, and a drawing is left out', t => {
   const file = fixture(t, 'a.ass', '[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'
     + 'Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,첫 줄\\N\\N둘째 줄\nDialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,<3 사랑해, a < b --> 끝\n'

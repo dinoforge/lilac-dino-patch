@@ -175,7 +175,7 @@ test('patch catalog exposes stable IDs and labels while blocking uninstalled pre
   assert.match(patchModel,/IntegratedSearchProviderSwitch/);
   assert.match(patchModel,/IntegratedSearchProviderSwitch => "통합 검색·공급원 전환"/);
   assert.match(patchModel,/AdultOnlyTab => "야애니 전용 탭"/);
-  assert.match(patchModel,/DoubleSpeedBuffering => "2배속 버퍼링 최적화"/);
+  assert.match(patchModel,/DoubleSpeedBuffering => "스트리밍 요청 최적화"/);
   assert.match(patchActions,/for feature in patch_set::PATCH_CATALOG/);
   assert.match(patchModel,/enum FeatureAvailability\s*\{[\s\S]*?ManagerSelectable[\s\S]*?PreviewOnly/);
   assert.match(patchActions,/let actual_status = if self\.inspection_running[\s\S]*?actual_patch_status\(feature\.id, &self\.status\)\.0/);

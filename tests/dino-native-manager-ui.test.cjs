@@ -20,7 +20,10 @@ test('GUI feature selects native Windows GUI subsystem without changing CLI-only
     'a global Windows subsystem attribute would disable the default CLI console');
   assert.match(cargo, /^default = \[\]/m);
   assert.match(cargo, /^gui = \[/m);
-  assert.match(main, /if args\.is_empty\(\) \|\| args\.first\(\)/);
+  assert.match(main, /fn is_gui_invocation\(args: &\[String\]\) -> bool\s*\{\s*args\.is_empty\(\) \|\| \(args\.len\(\) == 1 && args\[0\] == "--gui"\)\s*\}/,
+    'GUI startup is limited to a no-argument launch or the exact --gui switch');
+  assert.match(main, /if has_unexpected_gui_arguments\(&args\)/,
+    'malformed explicit GUI arguments are rejected instead of falling through to the GUI');
   assert.match(main, /println!\("\{output\}"\)/,
     'headless CLI must continue returning machine-readable JSON');
 });

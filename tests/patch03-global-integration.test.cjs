@@ -318,9 +318,12 @@ test('terminal playback error offers a verified same-episode alternative and pre
   const app=harness();
   await app.window.openDetail(app.home.mal_id);
   app.sandbox.currentPlaybackContext={
-    anime:app.home,episode:{provider:'reanime',number:7,id:'ep-7'},
+    anime:app.home,episode:{provider:'reanime',number:7,id:'ep-7',dub:false,season:1},
     subtitleTitle:'English Work',resolving:false
   };
+  app.window.lilac.providerDetail=async item=>({
+    data:item,episodes:Array.from({length:10},(_,i)=>({provider:item.provider,number:i+1,dub:false,season:1}))
+  });
   // Successful fallback needs an actual stream URL before the player can switch.
   app.window.lilac.providerResolve=async()=>({url:'https://video.example/episode-7.m3u8'});
   let switched=null;
@@ -1206,7 +1209,7 @@ test('terminal playback fallback refuses duplicate same-number editions and keep
   const app=harness();
   await app.window.openDetail(app.home.mal_id);
   Object.assign(app.sandbox.currentPlaybackContext,{
-    anime:app.home,episode:{provider:'reanime',number:3,url:'https://original.example/3'}
+    anime:app.home,episode:{provider:'reanime',number:3,url:'https://original.example/3',dub:false,season:1}
   });
   let switchCalls=0,resolveCalls=0;
   app.replay.resolve=async()=>{switchCalls++;};
@@ -1235,7 +1238,7 @@ test('failed fallback pre-resolution leaves existing playback context unchanged'
   let switchCalls=0;
   app.replay.resolve=async()=>{switchCalls++;};
   app.window.lilac.providerDetail=async item=>({
-    data:item,episodes:[{provider:item.provider,number:3,dub:false,url:'https://other.example/3'}]
+    data:item,episodes:[{provider:item.provider,number:3,dub:false,season:1,url:'https://other.example/3'}]
   });
   app.window.lilac.providerResolve=async()=>{throw Error('provider stream offline')};
   app.events.get('DOMContentLoaded')();
@@ -1253,13 +1256,13 @@ test('a uniquely verified alternative can keep the old playback position',async(
   const app=harness();
   await app.window.openDetail(app.home.mal_id);
   Object.assign(app.sandbox.currentPlaybackContext,{
-    anime:app.home,episode:{provider:'reanime',number:3,url:'https://original.example/3'}
+    anime:app.home,episode:{provider:'reanime',number:3,url:'https://original.example/3',dub:false,season:1}
   });
   app.video.currentTime=98;app.video.duration=540;
   const switched=[];
   app.replay.resolve=async (...args)=>switched.push(args);
   app.window.lilac.providerDetail=async item=>({
-    data:item,episodes:[{provider:item.provider,number:3,dub:false,url:'https://other.example/3'}]
+    data:item,episodes:[{provider:item.provider,number:3,dub:false,season:1,url:'https://other.example/3'}]
   });
   app.window.lilac.providerResolve=async()=>({url:'https://other.example/video.m3u8'});
   app.events.get('DOMContentLoaded')();

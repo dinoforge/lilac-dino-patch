@@ -2,7 +2,7 @@ const http=require('http');
 const crypto=require('crypto');
 
 const sessions=new Map();
-let server=null;
+let server=null,sessionPruneTimer=null;
 
 function kind(url){const p=new URL(url).pathname.toLowerCase();if(p.endsWith('.m3u8'))return'm3u8';if(p.endsWith('.png')||p.endsWith('.webp'))return'segment';return'other'}
 function encode(value){return Buffer.from(value).toString('base64url')}
@@ -106,13 +106,38 @@ async function fetchRanges(target,headers,signal){
 }
 // A segment already on the way (fetched ahead, or asked for twice by player and download, or held for the next
 // episode) is not fetched again.
-const primed=new Map(),inFlight=new Map();
+const primed=new Map(),inFlight=new Map(),primedSessions=new Set();
 function createSegmentTask(target,headers){const existing=inFlight.get(target);if(existing&&!existing.controller.signal.aborted)return existing;const controller=new AbortController(),task={target,controller,prefetch:true,promise:null};task.promise=fetchRanges(target,headers,controller.signal);inFlight.set(target,task);task.promise.finally(()=>{if(inFlight.get(target)===task)inFlight.delete(target)}).catch(()=>{});task.promise.catch(()=>{});return task}
 function cancelSegmentTask(task,reason){if(task?.prefetch&&!task.controller.signal.aborted){if(inFlight.get(task.target)===task)inFlight.delete(task.target);task.controller.abort(new Error(reason))}}
 async function fetchSegment(target,headers){let task=ahead.get(target)||primed.get(target)||inFlight.get(target);if(!task){task=createSegmentTask(target,headers);ahead.set(target,task)}task.prefetch=false;try{return await task.promise}finally{if(ahead.get(target)===task)ahead.delete(target);if(primed.get(target)===task)primed.delete(target)}}
 // Its playlists too: read once ahead with x-lilac-hold (kept, as for a check that the stream still answers), then
 // handed to the player's first ask. A held playlist is used only while its address's token (6 h on FlixCloud) lasts.
 const heldLists=new Map();
+// Keep inactive playback sessions bounded across a long app lifetime. Active
+// requests, upcoming prefetch and sessions touched during player startup are retained.
+const MAX_SESSIONS=64;
+const SESSION_RECENT_GRACE_MS=30*1000;
+function scheduleSessionPrune(){
+  if(sessionPruneTimer||sessions.size<=MAX_SESSIONS)return;
+  sessionPruneTimer=setTimeout(()=>{sessionPruneTimer=null;pruneSessions()},SESSION_RECENT_GRACE_MS);
+  sessionPruneTimer.unref?.();
+}
+function pruneSessions(protectedId=null,now=Date.now()){
+  if(sessions.size<=MAX_SESSIONS){if(sessionPruneTimer){clearTimeout(sessionPruneTimer);sessionPruneTimer=null}return 0}
+  const oldest=[...sessions.entries()]
+    .filter(([id,data])=>id!==protectedId&&!primedSessions.has(id)&&!(data.active>0)&&!(data.pendingRequests>0)&&now-(data.lastUsedAt||0)>=SESSION_RECENT_GRACE_MS)
+    .sort((left,right)=>(left[1].lastUsedAt||0)-(right[1].lastUsedAt||0));
+  let removed=0;
+  for(const [id] of oldest){
+    if(sessions.size<=MAX_SESSIONS)break;
+    sessions.delete(id);
+    for(const [target,held] of heldLists)if(held.session===id)heldLists.delete(target);
+    removed++;
+  }
+  if(sessions.size>MAX_SESSIONS)scheduleSessionPrune();
+  else if(sessionPruneTimer){clearTimeout(sessionPruneTimer);sessionPruneTimer=null}
+  return removed;
+}
 function tokenLive(target){try{const token=new URL(target).searchParams.get('token');if(!token)return true;const exp=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString()).exp;return !exp||exp*1000>Date.now()}catch{return true}}
 function requestHeaders(data){const headers={};for(const [k,v] of Object.entries(data?.headers||{}))if(['user-agent','referer','origin','cookie','accept','accept-language'].includes(k.toLowerCase())&&v)headers[k]=v;return headers}
 function primeFlix(urls=[]){
@@ -122,6 +147,7 @@ function primeFlix(urls=[]){
   for(const [target,data] of wanted){const task=ahead.get(target)||primed.get(target)||inFlight.get(target)||createSegmentTask(target,requestHeaders(data));next.set(target,task)}
   for(const [target,task] of primed)if(!next.has(target))cancelSegmentTask(task,'다음 회차 선행 요청이 교체되었습니다.');
   primed.clear();for(const [target,task] of next)primed.set(target,task);
+  primedSessions.clear();for(const id of kept)primedSessions.add(id);
   for(const [target,held] of heldLists)if(!kept.has(held.session))heldLists.delete(target);
   return primed.size;
 }
@@ -170,9 +196,23 @@ async function flixReadable(url){
   const {body}=await fetchHedged(target,requestHeaders(data),0,4095),decoded=decodeSegment(Buffer.from(body));
   return isMedia(decoded)||Boolean(findTs(decoded)||findTs(body));
 }
-async function ensureServer(){if(server?.listening)return;server=http.createServer(handle);await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))}
-async function createFlixProxyUrl(url,pk,headers={}){await ensureServer();const id=crypto.randomUUID().replaceAll('-','');sessions.set(id,{pk,headers,order:new Map()});return proxyUrl(server.address().port,id,url)}
-async function createFlixAvProxyUrl(videoUrl,audioUrl,pk,headers={}){await ensureServer();const id=crypto.randomUUID().replaceAll('-','');sessions.set(id,{pk,headers,videoUrl,audioUrl,order:new Map()});return `http://127.0.0.1:${server.address().port}/__flix/${id}/master.m3u8`}
-function closeFlixProxy(){for(const task of inFlight.values())task.controller.abort(new Error('Flix 프록시가 종료되었습니다.'));sessions.clear();ahead.clear();primed.clear();heldLists.clear();server?.close();server=null}
+function trackSessionRequest(data,res){
+  data.pendingRequests=(data.pendingRequests||0)+1;data.lastUsedAt=Date.now();
+  let released=false;
+  const release=()=>{if(released)return;released=true;data.pendingRequests=Math.max(0,(data.pendingRequests||0)-1);data.lastUsedAt=Date.now();pruneSessions()};
+  res.once('finish',release);res.once('close',release);
+}
+function handleWithSessionLease(req,res){
+  let parts;
+  try{parts=new URL(req.url,'http://127.0.0.1').pathname.split('/').filter(Boolean)}catch{return handle(req,res)}
+  const data=parts[0]==='__flix'?sessions.get(parts[1]):null;
+  if(data)trackSessionRequest(data,res);
+  return handle(req,res);
+}
+async function ensureServer(){if(server?.listening)return;server=http.createServer(handleWithSessionLease);await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))}
+function createSession(data){const id=crypto.randomUUID().replaceAll('-','');sessions.set(id,{...data,order:new Map(),lastUsedAt:Date.now(),active:0,pendingRequests:0});pruneSessions(id);return id}
+async function createFlixProxyUrl(url,pk,headers={}){await ensureServer();const id=createSession({pk,headers});return proxyUrl(server.address().port,id,url)}
+async function createFlixAvProxyUrl(videoUrl,audioUrl,pk,headers={}){await ensureServer();const id=createSession({pk,headers,videoUrl,audioUrl});return `http://127.0.0.1:${server.address().port}/__flix/${id}/master.m3u8`}
+function closeFlixProxy(){for(const task of inFlight.values())task.controller.abort(new Error('Flix 프록시가 종료되었습니다.'));if(sessionPruneTimer){clearTimeout(sessionPruneTimer);sessionPruneTimer=null}sessions.clear();ahead.clear();primed.clear();primedSessions.clear();heldLists.clear();server?.close();server=null}
 
 module.exports={createFlixProxyUrl,createFlixAvProxyUrl,closeFlixProxy,fetchHedged,primeFlix,flixReadable,evenVideoDts};

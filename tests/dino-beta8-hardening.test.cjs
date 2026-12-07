@@ -12,9 +12,9 @@ const readOnlyAudit=read('scripts/dino-read-only-diagnose.ps1');
 const gui=read('tools/dino-patch-manager/native-rust/src/gui.rs');
 const bridge=read('patches/patch03/patch03-bridge.js');
 const db=read('patches/patch03/dino-work-db.cjs');
-const workflow=read('.github/workflows/build-dino-native-gui.yml');
 const release=read('docs/releases/DINO_BETA8_PREVIEW.md');
 const localBuild=read('scripts/dino-beta8-build-local.ps1');
+const preflight=read('scripts/dino-release-preflight.cjs');
 
 test('apply and uninstall preserve a pending crash-recovery record until swap and hash confirmation',()=>{
   const apply=transaction.split('pub fn apply(')[1].split('pub fn uninstall(')[0];
@@ -48,14 +48,12 @@ test('renderer provides provider diagnostics, explicit repair preview and episod
   assert.doesNotMatch(gui,/Command::new|std::process::Command|cmd\.exe|powershell\.exe/i);
 });
 
-test('Beta 8 candidate contains source receipt and no original LilacAnime executable',()=>{
-  assert.match(workflow,/workflow_dispatch:/);
-  assert.match(workflow,/needs: preflight/);
-  assert.match(workflow,/DinoPatch-Beta8-PREVIEW-Windows-x64\.zip/);
-  assert.match(workflow,/executableSha256/);
-  assert.match(workflow,/embeddedManifestSha256/);
-  assert.match(workflow,/originalAppBundled=\$false/);
-  assert.match(workflow,/SHA256SUMS\.txt/);
+test('Beta 8 local preview package contains its source receipt and no original LilacAnime executable',()=>{
+  assert.match(localBuild,/DinoPatch-Beta8-PREVIEW-Windows-x64/);
+  assert.match(localBuild,/executableSha256/);
+  assert.match(localBuild,/embeddedManifestSha256/);
+  assert.match(localBuild,/originalAppBundled = \$false/);
+  assert.match(localBuild,/SHA256SUMS\.txt/);
   assert.match(release,/정식 Beta 8 릴리스가 아닙니다/);
   assert.match(release,/별도 테스트 프로필/);
 });
@@ -70,11 +68,11 @@ test('Local build script refuses dirty source, performs free tests and never wri
   assert.match(localBuild,/originalAppBundled = \$false/);
   assert.doesNotMatch(localBuild,/(?:Set-Content|Copy-Item|Remove-Item)[^\n]*(?:app\.asar|LilacAnime\\)/i);
 });
-test('Manual CI release checks Rust CLI before allocating a Windows machine',()=>{
-  const first=workflow.indexOf('cargo test --no-default-features');
-  const second=workflow.indexOf('gui-windows:');
-  assert.ok(first>=0&&second>first);
-  assert.match(workflow,/^    needs: preflight$/m);
+test('Local release build runs preflight and Rust tests before compiling binaries',()=>{
+  const gate=localBuild.indexOf('scripts/dino-release-preflight.cjs');
+  const compile=localBuild.indexOf('& cargo build --release');
+  assert.ok(gate>=0&&compile>gate);
+  assert.match(localBuild,/--rust/);
 });
 
 test('an updated official app is assessed by exact anchors, not by a version allowlist',()=>{
@@ -123,20 +121,20 @@ test('all embedded JavaScript and CSS files retain exact bytes on Windows checko
     assert.ok(checkoutAttributes.split('\n').some(line=>line.startsWith(item+' -text')),
       item+' must not be CRLF-transformed during Git checkout');
   }
-  const byteCheck=workflow.indexOf('Verify embedded module hashes on Windows before compiling');
-  const compile=workflow.indexOf('Compile the entire native Rust desktop manager');
-  assert.ok(byteCheck>=0&&compile>byteCheck,
-    'byte-level runtime verification must precede expensive Windows compile');
+  const byteCheck=preflight.indexOf('assert.equal(entry.sha256,sha');
+  const testRun=preflight.indexOf('for(const file of syntaxFiles)');
+  assert.ok(byteCheck>=0&&testRun>byteCheck,
+    'byte-level runtime verification must precede local regression tests');
 });
 
 test('Windows fixture looks up old backups via the same canonical root as the manager',()=>{
   assert.match(transaction,/let canonical_root=installed_root\(&root\)\?/);
   assert.match(transaction,/let data=state_root\(&canonical_root\)\?/);
   assert.match(transaction,/backup_for_state\(&canonical_root,&active\)\?/);
-  const safeTest=workflow.indexOf('Verify versionless patch, backup rollover and safe uninstall on Windows');
-  const expensiveCompile=workflow.indexOf('Compile the entire native Rust desktop manager');
+  const safeTest=localBuild.indexOf('scripts/dino-release-preflight.cjs');
+  const expensiveCompile=localBuild.indexOf('& cargo build --release');
   assert.ok(safeTest>=0&&expensiveCompile>safeTest,
-    'run the cheap Windows patch regression before the expensive GUI build');
+    'run the local regression gate before compiling the GUI release');
 });
 
 test('fixture builds the ASAR before asking installed_root to validate it',()=>{
