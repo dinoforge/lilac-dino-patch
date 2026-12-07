@@ -397,9 +397,12 @@
     if (code >= 0xAC00 && code <= 0xD7A3) return COMPAT_INITIALS[Math.floor((code - 0xAC00) / 588)];
     return LEADING_TO_COMPAT.get(char) || COMPAT_TO_COMPAT.get(char) || '';
   }
+  function isInitialConsonant(char) {
+    return LEADING_TO_COMPAT.has(char) || COMPAT_TO_COMPAT.has(char);
+  }
   function initialQueryKey(query) {
     const chars = Array.from(String(query || '').normalize('NFKC')).filter(char => !/[\s\p{P}\p{S}]/u.test(char));
-    return chars.length >= 2 && chars.every(char => Boolean(initialFor(char)))
+    return chars.length >= 2 && chars.every(isInitialConsonant)
       ? chars.map(initialFor).join('') : '';
   }
   function editDistanceAtMostOne(left, right) {
@@ -726,7 +729,7 @@
     }
     const queryScript = /[가-힣]/.test(query) ? 'korean'
       : /[\u3040-\u30ff\u3400-\u9fff]/u.test(query) ? 'japanese' : 'latin';
-    const priority = queryScript === 'korean' ? ['korean', 'latin', 'japanese', 'other']
+    const priority = queryScript === 'korean' ? ['latin', 'japanese', 'korean', 'other']
       : queryScript === 'japanese' ? ['latin', 'korean', 'japanese', 'other']
         : ['japanese', 'korean', 'latin', 'other'];
     const result = [];
