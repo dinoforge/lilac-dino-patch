@@ -1571,8 +1571,8 @@ async function sortedCatalog(provider,sort,offset){
   }
   throw new Error('이 소스는 정렬을 지원하지 않습니다.');
 }
-const indexKorean=(provider,item)=>{const cached=displayTitleStore()[`${provider}:${item.id}`];return isFreshTimestamp(cached?.time,CATALOG_TITLE_TTL)?withSeason(cached?.ko||'',item.title,item.type):''};
-function catalogIndexState(){return {tmdb:Boolean(tmdbKey()),sources:Object.entries(CATALOGS).filter(([provider])=>provider===activeCatalogSource).map(([provider,{label,korean}])=>{const index=catalogIndex(provider);return {provider,label,status:index.status,error:index.tmdbError||null,retryAt:index.tmdbRetryAt||0,total:index.items.length,korean:korean===false?null:index.items.filter(item=>indexKorean(provider,item)).length}})}}
+const indexKorean=(provider,item,titleStore)=>{const cached=(titleStore||displayTitleStore())[`${provider}:${item.id}`];return isFreshTimestamp(cached?.time,CATALOG_TITLE_TTL)?withSeason(cached?.ko||'',item.title,item.type):''};
+function catalogIndexState(){const titleStore=displayTitleStore();return {tmdb:Boolean(tmdbKey()),sources:Object.entries(CATALOGS).filter(([provider])=>provider===activeCatalogSource).map(([provider,{label,korean}])=>{const index=catalogIndex(provider);return {provider,label,status:index.status,error:index.tmdbError||null,retryAt:index.tmdbRetryAt||0,total:index.items.length,korean:korean===false?null:index.items.filter(item=>indexKorean(provider,item,titleStore)).length}})}}
 function reportCatalogIndex(provider,status){
   catalogIndex(provider).status=status;const state=catalogIndexState();
   BrowserWindow.getAllWindows().forEach(win=>{if(!win.isDestroyed())win.webContents.send('catalog-index:state',state)});
@@ -1692,7 +1692,7 @@ async function buildCatalogIndexes(){
 // answers from its Korean names alone, without waiting for the TMDB / AniList lookup.
 async function searchCatalogIndex(provider,query){
   const key=titleCompareKey(query);if(!key||!CATALOGS[provider])return [];
-  const items=catalogIndex(provider).items,korean=items.filter(item=>{const ko=indexKorean(provider,item);return ko&&titleCompareKey(ko).includes(key)});
+  const items=catalogIndex(provider).items,titleStore=displayTitleStore(),korean=items.filter(item=>{const ko=indexKorean(provider,item,titleStore);return ko&&titleCompareKey(ko).includes(key)});
   const english=CATALOGS[provider].wikidata?[]:(await titleSearchVariants(query).catch(()=>[])).filter(value=>!hasHangul(value)).map(titleCompareKey).filter(value=>value.length>=6);
   const seen=new Set(korean),byEnglish=english.length?items.filter(item=>!seen.has(item)&&english.some(value=>titleCompareKey(item.title).includes(value))):[];
   return [...korean,...byEnglish].slice(0,60).map(({slugTitle,popularity,...item})=>item);

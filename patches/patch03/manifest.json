@@ -52,7 +52,7 @@
     {
       "source": "electron/dino-korean-search.cjs",
       "destination": "electron/dino-korean-search.cjs",
-      "sha256": "4A75869F980FC18ADE544ECE7320C894604D0FA79706FEE0A292EA2C51EFA272"
+      "sha256": "EE202903B659CCB7B1398B6F5B3DFDDB4262CC092AFBF46847FEC3A6FFD24CDF"
     },
     {
       "source": "src/integrated-search.css",

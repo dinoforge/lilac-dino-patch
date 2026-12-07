@@ -268,8 +268,18 @@ fn add_korean_catalog_search(changes: &mut BTreeMap<String, Vec<u8>>) -> Result<
     )?;
     replace_unique(
         &mut main,
+        "const indexKorean=(provider,item)=>withSeason(displayTitleStore()[`${provider}:${item.id}`]?.ko||'',item.title,item.type);",
+        "const indexKorean=(provider,item,titleStore)=>withSeason((titleStore||displayTitleStore())[`${provider}:${item.id}`]?.ko||'',item.title,item.type);",
+    )?;
+    replace_unique(
+        &mut main,
+        "function catalogIndexState(){return {tmdb:Boolean(tmdbKey()),sources:Object.entries(CATALOGS).filter(([provider])=>provider===activeCatalogSource).map(([provider,{label,korean}])=>{const index=catalogIndex(provider);return {provider,label,status:index.status,error:index.tmdbError||null,retryAt:index.tmdbRetryAt||0,total:index.items.length,korean:korean===false?null:index.items.filter(item=>indexKorean(provider,item)).length}})}}",
+        "function catalogIndexState(){const titleStore=displayTitleStore();return {tmdb:Boolean(tmdbKey()),sources:Object.entries(CATALOGS).filter(([provider])=>provider===activeCatalogSource).map(([provider,{label,korean}])=>{const index=catalogIndex(provider);return {provider,label,status:index.status,error:index.tmdbError||null,retryAt:index.tmdbRetryAt||0,total:index.items.length,korean:korean===false?null:index.items.filter(item=>indexKorean(provider,item,titleStore)).length}})}}",
+    )?;
+    replace_unique(
+        &mut main,
         "const items=catalogIndex(provider).items,korean=items.filter(item=>{const ko=indexKorean(provider,item);return ko&&titleCompareKey(ko).includes(key)});",
-        "const items=catalogIndex(provider).items,korean=dinoKoreanSearch.searchCatalogKorean(query,items,item=>indexKorean(provider,item));",
+        "const items=catalogIndex(provider).items,titleStore=displayTitleStore(),korean=dinoKoreanSearch.searchCatalogKorean(query,items,item=>indexKorean(provider,item,titleStore));",
     )?;
     replace_unique(
         &mut main,

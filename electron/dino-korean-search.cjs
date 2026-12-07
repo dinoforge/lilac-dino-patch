@@ -4,6 +4,7 @@ const INITIALS = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
 const LEADING = 'ᄀᄁᄂᄃᄄᄅᄆᄇᄈᄉᄊᄋᄌᄍᄎᄏᄐᄑᄒ';
 const COMPAT_TO_INITIAL = new Map(Array.from(INITIALS, (value, index) => [value, INITIALS[index]]));
 const LEADING_TO_INITIAL = new Map(Array.from(LEADING, (value, index) => [value, INITIALS[index]]));
+const catalogSearchIndexes = new WeakMap();
 
 function normalizeKey(value) {
   return String(value || '').normalize('NFKC').toLocaleLowerCase('ko-KR')
@@ -82,49 +83,66 @@ function koreanTitles(item, primaryTitle) {
     .filter(value => /[가-힣]/u.test(value));
 }
 
-function matchKind(query, titles) {
-  const key = normalizeKey(query);
-  if (!key) return '';
-  const initialQuery = isKoreanInitialQuery(query)
-    ? Array.from(String(query).normalize('NFKC')).map(initialFor).filter(Boolean).join('') : '';
-  if (initialQuery) {
-    return titles.some(title => initials(title).includes(initialQuery)) ? 'chosung' : '';
-  }
+function catalogSearchIndex(items) {
+  let cached = catalogSearchIndexes.get(items);
+  if (cached) return cached;
 
-  if (titles.some(title => normalizeKey(title) === key)) return 'title';
-  if (Array.from(key).length >= 3 && titles.some(title => normalizeKey(title).includes(key))) return 'alias';
-  return '';
+  // Catalog refreshes replace the array, so the WeakMap naturally drops the
+  // prepared keys when a new snapshot arrives without retaining old catalogs.
+  cached = items.map((item, index) => ({
+    item,
+    index,
+    titles: koreanTitles(item).map(title => ({ key: normalizeKey(title), initials: initials(title) }))
+      .filter(title => title.key)
+  }));
+  catalogSearchIndexes.set(items, cached);
+  return cached;
 }
 
 function searchCatalogKorean(query, items, primaryTitle, { limit = 60 } = {}) {
-  if (!Array.isArray(items) || !items.length || !/[가-힣ㄱ-ㅎᄀ-ᇂ]/u.test(String(query || ''))
-    || normalizeKey(query).length < 2 && !isKoreanInitialQuery(query)) return [];
-  const rows = [];
-  for (let index = 0; index < items.length; index++) {
-    const item = items[index];
-    const kind = matchKind(query, koreanTitles(item, primaryTitle));
-    if (kind) rows.push({ item, kind, index });
+  if (!Array.isArray(items) || !items.length || !/[가-힣ㄱ-ㅎᄀ-ᇂ]/u.test(String(query || ''))) return [];
+  const queryKey = normalizeKey(query);
+  const initialQuery = isKoreanInitialQuery(query);
+  if (Array.from(queryKey).length < 2 && !initialQuery) return [];
+  const initialKey = initialQuery ? initials(query) : '';
+  const index = catalogSearchIndex(items);
+  const rows = [], resolvedTitles = new Array(index.length), dynamicTitles = new Array(index.length);
+  for (const record of index) {
+    const resolved = typeof primaryTitle === 'function' ? String(primaryTitle(record.item) || '').trim() : '';
+    resolvedTitles[record.index] = resolved;
+    const dynamicKey = /[가-힣]/u.test(resolved) ? normalizeKey(resolved) : '';
+    const dynamic = dynamicKey ? { key: dynamicKey, ...(initialQuery ? { initials: initials(resolved) } : {}) } : null;
+    dynamicTitles[record.index] = dynamic;
+
+    let kind = '';
+    if (initialQuery) {
+      if (record.titles.some(title => title.initials.includes(initialKey)) || dynamic?.initials.includes(initialKey)) kind = 'chosung';
+    } else if (record.titles.some(title => title.key === queryKey) || dynamic?.key === queryKey) kind = 'title';
+    else if (Array.from(queryKey).length >= 3
+      && (record.titles.some(title => title.key.includes(queryKey)) || dynamic?.key.includes(queryKey))) kind = 'alias';
+    if (kind) rows.push({ item: record.item, kind, index: record.index });
   }
 
   // A typo fallback is considered only when there are no exact, alias or chosung
   // hits in the local catalog; it never changes identity or provider IDs.
-  if (!rows.length && !isKoreanInitialQuery(query) && Array.from(normalizeKey(query)).length >= 4
+  if (!rows.length && !initialQuery && Array.from(queryKey).length >= 4
     && /[가-힣]/u.test(String(query || ''))) {
-    for (let index = 0; index < items.length; index++) {
-      const item = items[index];
-      const titles = koreanTitles(item, primaryTitle), key = normalizeKey(query);
-      if (titles.some(title => typoSubstringMatch(key, normalizeKey(title), 1)))
-        rows.push({ item, kind: 'typo', index });
+    for (const record of index) {
+      const dynamic = dynamicTitles[record.index];
+      if (record.titles.some(title => typoSubstringMatch(queryKey, title.key, 1))
+        || dynamic && typoSubstringMatch(queryKey, dynamic.key, 1)) {
+        rows.push({ item: record.item, kind: 'typo', index: record.index });
+      }
     }
   }
 
   const rank = { title: 0, alias: 1, chosung: 2, typo: 3 };
   rows.sort((a, b) => rank[a.kind] - rank[b.kind] || a.index - b.index);
   const maximum = Math.max(1, Math.min(60, Number(limit) || 60));
-  return rows.slice(0, maximum).map(({ item, kind }) => {
+  return rows.slice(0, maximum).map(({ item, kind, index }) => {
     const existingKorean = [item?.title_korean, item?.title_ko, item?.korean_title, item?.titleKo]
       .map(value => String(value || '').trim()).find(value => /[가-힣]/u.test(value));
-    const resolvedKorean = typeof primaryTitle === 'function' ? String(primaryTitle(item) || '').trim() : '';
+    const resolvedKorean = resolvedTitles[index] || '';
     const displayTitle = existingKorean || (/[가-힣]/u.test(resolvedKorean) ? resolvedKorean : '');
     return {
       ...item,
