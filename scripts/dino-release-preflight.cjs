@@ -1,6 +1,6 @@
 'use strict';
-// One-command, dependency-free safety gate for the native Windows release.
-// Run locally before spending a single Windows Actions minute.
+// One-command, dependency-free safety gate for a local native Windows release.
+// This check only reads source and runs local tests; it never invokes Actions.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,12 +10,10 @@ const {spawnSync} = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 const manifestPath = path.join(root,'patches/patch03/manifest.json');
 const runtimePath = path.join(root,'tools/dino-patch-manager/native-rust/src/transaction.rs');
-const guiWorkflowPath = path.join(root,'.github/workflows/build-dino-native-gui.yml');
 const rustMainPath = path.join(root,'tools/dino-patch-manager/native-rust/src/main.rs');
 const read = file => fs.readFileSync(file, 'utf8');
 const manifest = JSON.parse(read(manifestPath));
 const runtime = read(runtimePath);
-const workflow = read(guiWorkflowPath);
 const rustMain = read(rustMainPath);
 const checks = [
   ['src/integrated-search.js','src/integrated-search.js','INTEGRATED_JS'],
@@ -45,11 +43,7 @@ assert.ok(runtime.includes('include_str!("../../../../patches/patch03/manifest.j
   'Rust binary must embed the pinned manifest');
 assert.match(rustMain,/^#!\[cfg_attr\(all\(windows, feature = "gui"\), windows_subsystem = "windows"\)\]/m,
   'native GUI must use Windows subsystem 2');
-assert.match(workflow,/^\s*workflow_dispatch:\s*$/m,
-  'Windows release must be explicitly requested');
-assert.doesNotMatch(workflow,/^\s*(?:push|pull_request|schedule):\s*$/m,
-  'expensive Windows release must never auto-run on pushes or PRs');
-console.log('PASS: 5 bundled modules, manifest hashes, GUI subsystem and manual-only build');
+console.log('PASS: 5 bundled modules, manifest hashes and GUI subsystem; no GitHub Actions invoked');
 
 const syntaxFiles = [
   'src/integrated-search.js',

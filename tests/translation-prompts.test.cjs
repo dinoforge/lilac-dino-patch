@@ -24,12 +24,15 @@ test('keeps the ReazonSpeech example marked as ASR hotwords rather than a transl
 });
 
 test('manual ChatGPT flow fetches the prompt through a language-restricted preload bridge', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.cjs'), 'utf8');
-  const preload = fs.readFileSync(path.join(__dirname, '..', 'electron', 'preload.cjs'), 'utf8');
-  const app = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'electron', 'patch-manager-stage2.cjs'), 'utf8');
+  const renderer = fs.readFileSync(path.join(__dirname, '..', 'src', 'patch-manager-stage2.js'), 'utf8');
+  const preload = fs.readFileSync(path.join(__dirname, '..', 'patch-manager', 'adapters', 'lilacanime-v0.5.14.cjs'), 'utf8');
+  const promptLoader = fs.readFileSync(path.join(__dirname, '..', 'electron', 'patch-manager-stage2-prompts.cjs'), 'utf8');
   const packageJson = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
-  assert.match(main, /ipcMain\.handle\('subtitle:translation-prompt'.*loadTranslationPrompt\(language\)/);
-  assert.match(preload, /translationPrompt:\s*language\s*=>\s*ipcRenderer\.invoke\('subtitle:translation-prompt',\s*language\)/);
-  assert.match(app, /translationPrompt\(sourceLanguage\)/);
+  assert.match(main, /ipcMain\.handle\('patch:translation-prompt',\s*\(_, language\)\s*=>\s*loadTranslationPrompt\(String\(language \|\| ''\)\)\)/);
+  assert.match(preload, /patchTranslationPrompt:\s*language\s*=>\s*ipcRenderer\.invoke\('patch:translation-prompt',\s*language\)/);
+  assert.match(renderer, /api\.patchTranslationPrompt\(language\)/);
+  assert.match(promptLoader, /const PROMPT_FILES = Object\.freeze\(\{[\s\S]*english:[^,]+,[\s\S]*japanese:/);
+  assert.match(promptLoader, /if \(!file\) throw new Error\('지원하지 않는 번역 프롬프트입니다\.'\)/);
   assert.ok(packageJson.build.files.includes('docs/prompts/**/*'));
 });

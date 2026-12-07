@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const { SubtitleStore } = require('../electron/subtitle-store.cjs');
 
 const mainSource = fs.readFileSync(path.join(__dirname, '../electron/main.cjs'), 'utf8');
-const converterStart = mainSource.indexOf('// Korean SRT/SMI files are often CP949 or UTF-16 rather than UTF-8.');
+const converterStart = mainSource.indexOf('function readSubtitleText(file){');
 const converterEnd = mainSource.indexOf('// Korean titles for Re:ANIME entries', converterStart);
 assert.ok(converterStart >= 0 && converterEnd > converterStart, 'Subtitle decoding and format converters exist');
 const subtitleResultStart = mainSource.indexOf('function subtitleResult(');
@@ -32,7 +32,7 @@ test('SRT with a UTF-8 BOM keeps Korean cue text and converts comma timestamps',
     const result = converters.subtitleResult(file);
     const vtt = fs.readFileSync(result.path, 'utf8');
     assert.equal(result.assPath, null);
-    assert.match(vtt, /^WEBVTT\n\n1\r\n00:00:01\.250 --> 00:00:02\.500\r\n안녕하세요/);
+    assert.match(vtt, /^WEBVTT\n\n1\n00:00:01\.250 --> 00:00:02\.500\n안녕하세요/);
   });
 });
 
