@@ -139,7 +139,20 @@ function searchCatalogKorean(query, items, primaryTitle, { limit = 60 } = {}) {
   const rank = { title: 0, alias: 1, chosung: 2, typo: 3 };
   rows.sort((a, b) => rank[a.kind] - rank[b.kind] || a.index - b.index);
   const maximum = Math.max(1, Math.min(60, Number(limit) || 60));
-  return rows.slice(0, maximum).map(({ item, kind, index }) => {
+  // Provider catalog snapshots can contain repeated rows for the same work.
+  // Collapse only stable provider identities before applying the result cap so
+  // duplicates cannot crowd distinct seasons or specials out of the search.
+  const seen = new Set(), uniqueRows = [];
+  for (const row of rows) {
+    const rawId = row.item?.id;
+    const id = typeof rawId === 'string' || typeof rawId === 'number' ? String(rawId).trim() : '';
+    const provider = typeof row.item?.provider === 'string' ? row.item.provider : '';
+    const identity = id && provider ? JSON.stringify([provider, id]) : '';
+    if (identity && seen.has(identity)) continue;
+    if (identity) seen.add(identity);
+    uniqueRows.push(row);
+  }
+  return uniqueRows.slice(0, maximum).map(({ item, kind, index }) => {
     const existingKorean = [item?.title_korean, item?.title_ko, item?.korean_title, item?.titleKo]
       .map(value => String(value || '').trim()).find(value => /[가-힣]/u.test(value));
     const resolvedKorean = resolvedTitles[index] || '';

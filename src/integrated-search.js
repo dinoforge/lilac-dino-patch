@@ -476,7 +476,13 @@
       const kind = matches.sort((a, b) => (SEARCH_MATCH_RANK[b] || 0) - (SEARCH_MATCH_RANK[a] || 0))[0] || '';
       return { ...group, searchMatchKind: kind, _searchMatchRank: SEARCH_MATCH_RANK[kind] || 0, _searchOrder: index };
     });
-    return rows.sort((a, b) => b._searchMatchRank - a._searchMatchRank || a._searchOrder - b._searchOrder)
+    // Korean provider endpoints sometimes return broad/default catalog rows
+    // for Hangul queries. Keep an English-only row only when a verified source
+    // identity already joined it to a Korean-matching item; similarity itself
+    // remains a ranking signal and is never used to merge identities.
+    const koreanQuery = /[가-힣ㄱ-ㅎᄀ-ᇂ]/u.test(String(query || ''));
+    const relevantRows = koreanQuery ? rows.filter(row => row._searchMatchRank > 0) : rows;
+    return relevantRows.sort((a, b) => b._searchMatchRank - a._searchMatchRank || a._searchOrder - b._searchOrder)
       .map(({ _searchMatchRank, _searchOrder, ...group }) => group);
   }
 

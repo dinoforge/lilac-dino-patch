@@ -249,6 +249,26 @@ test('catalog search reuses static keys while observing title and catalog refres
     'the previous catalog snapshot cannot leak stale titles into refreshed results');
 });
 
+test('Korean catalog deduplicates stable provider IDs before its 60-result cap', () => {
+  const catalog = [
+    ...Array.from({ length: 65 }, () => ({
+      provider: 'reanime', id: 'repeat', title: 'Frieren', title_korean: '장송의 프리렌'
+    })),
+    { provider: 'reanime', id: 'season-2', title: 'Frieren Season 2', title_korean: '장송의 프리렌 2기' },
+    { provider: 'reanime', id: 'special', title: 'Frieren Special', title_korean: '장송의 프리렌 특별편' },
+    { provider: 'animenosub', id: 'repeat', title: 'Frieren', title_korean: '장송의 프리렌' },
+    { id: 'providerless', title: 'Frieren', title_korean: '장송의 프리렌' },
+    { id: 'providerless', title: 'Frieren', title_korean: '장송의 프리렌' }
+  ];
+  const results = koreanSearch.searchCatalogKorean('장송의 프리렌', catalog);
+  assert.deepEqual(results.map(row => [row.provider || '', row.id]), [
+    ['reanime', 'repeat'], ['animenosub', 'repeat'], ['', 'providerless'], ['', 'providerless'],
+    ['reanime', 'season-2'], ['reanime', 'special']
+  ]);
+  assert.equal(results.length, 6, 'only duplicates with a stable provider and provider item ID are collapsed');
+  assert.equal(results[0].title_korean, '장송의 프리렌');
+});
+
 test('exact Korean titles rank above typo candidates and similar works remain separate', () => {
   const ranked = rankGroups([
     groupResults([item('reanime', 'typo', { title: '장송의 프리랜', title_korean: '장송의 프리랜' })])[0],
@@ -263,6 +283,26 @@ test('exact Korean titles rank above typo candidates and similar works remain se
     item('miruro', 'two', { title: '프리렌 2기', anilistId: 102 })
   ], 'reanime');
   assert.equal(distinct.length, 2, 'title similarity never merges separate AniList identities');
+});
+
+test('Korean integrated search drops unrelated provider hits but keeps identity-linked and matching seasons', () => {
+  const groups = groupResults([
+    item('reanime', 'frieren', { anilistId: 100, title: 'Frieren', title_korean: '장송의 프리렌' }),
+    item('miruro', 'frieren-en', { anilistId: 100, title: 'Sousou no Frieren' }),
+    item('reanime', 'frieren-s2', { anilistId: 200, title: 'Frieren Season 2', title_korean: '프리렌 2기', synonyms: ['장송의 프리렌'] }),
+    item('animenosub', 'unrelated', { anilistId: 300, title: 'Dusk Beyond the End of the World' }),
+    item('ohli24', 'weak-variant', { anilistId: 400, title: 'The Frieren Side Story' })
+  ], 'reanime');
+
+  const ranked = rankGroups(groups, '장송의 프리렌');
+  assert.deepEqual(ranked.map(group => group.groupKey), ['anilist:100', 'anilist:200']);
+  assert.equal(ranked.some(group => group.sourceItems.some(source => source.mal_id === 'animenosub:unrelated')), false,
+    'provider fallback noise must not inflate Korean search results');
+  assert.equal(ranked.some(group => group.sourceItems.some(source => source.mal_id === 'ohli24:weak-variant')), false,
+    'a partial English title alone is not enough to connect an unverified provider item');
+  assert.equal(ranked[0].sourceItems.length, 2, 'a source connected by a stable external ID stays grouped');
+  assert.ok(ranked.some(group => group.sourceItems.some(source => source.mal_id === 'reanime:frieren-s2')),
+    'a separately identified season with the Korean franchise alias remains available');
 });
 
 test('AniList title resolver requires stable identity or an exact compatible title', () => {
@@ -295,7 +335,7 @@ test('AniList title resolver requires stable identity or an exact compatible tit
     'known airing seasons must agree');
 });
 
-test('generated preview search and AniList paths execute the packaged helper', { skip: !previewPath }, async () => {
+test('generated preview provider search preserves distinct works without English title variants', { skip: !previewPath }, async () => {
   const generatedMain = readPackageFile('electron/main.cjs');
   const helper = loadCommonJs(readPackageFile('electron/dino-korean-search.cjs'));
   new vm.Script(generatedMain, { filename: 'generated electron/main.cjs' });
@@ -305,7 +345,7 @@ test('generated preview search and AniList paths execute the packaged helper', {
   let rows = [
     { provider: 'reanime', mal_id: 'reanime:frieren', title: 'Frieren', title_korean: '장송의 프리렌', anilistId: 100 }
   ];
-  let variantCalls = 0, displayStoreReads = 0;
+  let variantCalls = 0, displayStoreReads = 0, titleVariantResults = ['Frieren'];
   const searchContext = vm.createContext({
     require: name => name === './dino-korean-search.cjs' ? helper : (() => { throw new Error(`unexpected module ${name}`); })(),
     titleCompareKey: value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s:：'’"“”!！?？.,·・\-–—~〜()（）]/g, ''),
@@ -313,7 +353,7 @@ test('generated preview search and AniList paths execute the packaged helper', {
     catalogIndex: () => ({ items: rows }),
     displayTitleStore: () => { displayStoreReads++; return {}; },
     indexKorean: (_provider, row) => row.title_korean,
-    titleSearchVariants: async query => { variantCalls++; return query === '장송의 프리렌' ? ['Frieren'] : ['must-not-run']; },
+    titleSearchVariants: async () => { variantCalls++; return titleVariantResults; },
     hasHangul: value => /[가-힣]/u.test(String(value || ''))
   });
   vm.runInContext(`${generatedMain.slice(start, end)}\nthis.runSearch = searchCatalogIndex;`, searchContext);
@@ -327,16 +367,18 @@ test('generated preview search and AniList paths execute the packaged helper', {
   assert.equal(displayStoreReads, 2, 'each subsequent query takes one fresh title-cache snapshot');
   assert.equal(initials[0].mal_id, 'reanime:frieren');
 
+  titleVariantResults = [];
   rows = [
-    ...Array.from({ length: 60 }, () => ({
+    ...Array.from({ length: 65 }, () => ({
       provider: 'reanime', id: 'frieren-tv', mal_id: 'reanime:frieren', title: 'Frieren', title_korean: '장송의 프리렌'
     })),
     { provider: 'reanime', id: 'frieren-season-2', mal_id: 'reanime:frieren-s2', title: 'Frieren Season 2', title_korean: '장송의 프리렌 2기' },
-    { provider: 'reanime', id: 'frieren-special', mal_id: 'reanime:frieren-special', title: 'Frieren Special', title_korean: '프리렌 특별편' }
+    { provider: 'reanime', id: 'frieren-special', mal_id: 'reanime:frieren-special', title: 'Frieren Special', title_korean: '장송의 프리렌 특별편' }
   ];
   const deduplicated = await searchContext.runSearch('reanime', '장송의 프리렌');
+  assert.equal(variantCalls, 1, 'a missing English title variant does not bypass Korean catalog search');
   assert.deepEqual(Array.from(deduplicated, row => row.id), ['frieren-tv', 'frieren-season-2', 'frieren-special'],
-    'provider work IDs deduplicate cloned Korean hits without losing other seasons or English-variant hits to the cap');
+    'the generated provider search deduplicates provider IDs before the cap when English variants are unavailable');
   assert.equal(deduplicated[0].title_korean, '장송의 프리렌', 'the Korean-enriched result wins duplicate resolution');
   assert.equal(deduplicated[1].title_korean, '장송의 프리렌 2기', 'a distinct season remains separate');
 
