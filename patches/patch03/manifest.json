@@ -47,12 +47,12 @@
     {
       "source": "src/integrated-search.js",
       "destination": "src/integrated-search.js",
-      "sha256": "CC954B305965BCDF3FCC7BA97EF6E0A8AF7999DD428C982C9FC27F54F4B109AA"
+      "sha256": "1A139A0BAC77A98906CE5D11C9CAAF2EB94DBAB18A655E7ADEAA66E32DA9AB24"
     },
     {
       "source": "electron/dino-korean-search.cjs",
       "destination": "electron/dino-korean-search.cjs",
-      "sha256": "EE202903B659CCB7B1398B6F5B3DFDDB4262CC092AFBF46847FEC3A6FFD24CDF"
+      "sha256": "5C128409A4A1D0A74EDEB4E92C36136310CBADBDBD5B3BC09B6C68985A56EFA0"
     },
     {
       "source": "src/integrated-search.css",
