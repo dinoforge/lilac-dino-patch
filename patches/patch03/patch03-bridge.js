@@ -945,7 +945,9 @@
       ...item,
       displayTitle: typeof window.titleOf === 'function' ? window.titleOf(item) : item.displayTitle || item.title
     }));
-    resultGroups = api.groupResults(localized, selectedProvider());
+    resultGroups = api.rankGroups(api.groupResults(localized, selectedProvider()), currentQuery, {
+      titleVariantEvidence: result?.titleVariantEvidence
+    });
     groupBySourceId.clear();
     for (const group of resultGroups) {
       keepDetailGroup(group);
@@ -1016,8 +1018,23 @@
             && !missing.includes(status.provider)) missing.push(status.provider);
         }
       }
-      if (missing.length && typeof window.lilac.titleVariants === 'function') {
-        const variants = await window.lilac.titleVariants(query).then(value => Array.isArray(value) ? value : []).catch(() => []);
+      if (missing.length) {
+        let variantData = { terms: [], evidence: [] };
+        if (typeof window.lilac.titleVariantEvidence === 'function') {
+          try {
+            const received = await window.lilac.titleVariantEvidence(query);
+            if (received && typeof received === 'object') variantData = {
+              terms: Array.isArray(received.terms) ? received.terms : [],
+              evidence: Array.isArray(received.evidence) ? received.evidence : []
+            };
+          } catch { /* Fall back to the legacy title-only API. */ }
+        }
+        if (!variantData.terms.length && typeof window.lilac.titleVariants === 'function') {
+          try {
+            const received = await window.lilac.titleVariants(query);
+            if (Array.isArray(received)) variantData.terms = received;
+          } catch { /* Original aliases remain usable. */ }
+        }
         if (sequence !== searchSequence) return;
         const nativeTitles = reference?.sourceItems?.flatMap(item => {
           const stored = workIndex.find(item);
@@ -1026,14 +1043,20 @@
             stored?.titles?.ko, stored?.titles?.en, stored?.titles?.ja,
             ...(stored?.names || [])];
         }) || [];
-        const terms = api.titleVariantTerms({ query, displayTitles: nativeTitles, variants, limit: 3 });
+        const terms = api.titleVariantTerms({ query, displayTitles: nativeTitles,
+          variants: variantData.terms, limit: 3 });
+        const sourceEvidence = api.sourceTitleVariantEvidence?.(
+          reference?.sourceItems || [], terms, nativeTitles
+        ) || [];
         if (terms.length) {
-          const extra = await api.searchProviders({ ...options, providers: missing, query: '', terms });
+          const extra = await api.searchProviders({ ...options, providers: missing, query: '', terms,
+            titleVariantEvidence: [...variantData.evidence, ...sourceEvidence] });
           if (sequence !== searchSequence) return;
           result = api.mergeSearchResults(result, extra);
         }
       }
       if (sequence === searchSequence) {
+        result.titleVariantsResolved = true;
         applyResults(result);
         workIndex.rememberSearch(query, result);
       }

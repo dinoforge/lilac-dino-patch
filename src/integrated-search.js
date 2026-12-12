@@ -282,6 +282,114 @@
     return Boolean(aAni && bAni && aAni === bAni || aMal && bMal && aMal === bMal);
   }
 
+  function normalizeTitleVariantEvidence(entries, allowedTerms = null) {
+    const allowed = Array.isArray(allowedTerms)
+      ? new Set(allowedTerms.map(titleKey).filter(Boolean)) : null;
+    const output = [], seen = new Set();
+    for (const entry of Array.isArray(entries) ? entries.slice(0, 120) : []) {
+      if (!entry || typeof entry !== 'object') continue;
+      const term = String(entry.term || '').trim().slice(0, 240), termKey = titleKey(term);
+      if (Array.from(termKey).length < 2 || allowed && !allowed.has(termKey)) continue;
+      let normalized;
+      if (entry.kind === 'anilist') {
+        const identity = entry.identity;
+        if (!identity || typeof identity !== 'object') continue;
+        const anilistId = stableIdAlias(identity, 'anilistId', 'anilist_id');
+        const malId = stableIdAlias(identity, 'malId', 'mal_id_external');
+        if (!anilistId && !malId) continue;
+        const identityTitles = [identity.title, identity.title_english, identity.title_japanese,
+          identity.title_native, identity.title_romaji,
+          ...(Array.isArray(identity.titles) ? identity.titles : []),
+          ...(Array.isArray(identity.synonyms) ? identity.synonyms : [])]
+          .map(titleKey).filter(Boolean);
+        // A trusted variant must be an actual title returned for this exact
+        // AniList identity, not merely a provider result from the same query.
+        if (!identityTitles.includes(termKey)) continue;
+        const mediaFormat = String(identity.type || identity.format || '').trim().slice(0, 40);
+        normalized = {
+          term, kind: 'anilist',
+          identity: {
+            ...(anilistId ? { anilistId } : {}),
+            ...(malId ? { malId } : {}),
+            ...(year(identity) ? { year: year(identity) } : {}),
+            ...(mediaFormat ? { type: mediaFormat } : {}),
+            // AniList's season field is a broadcast season (FALL/SPRING), not
+            // a sequel number. The exact variant term carries sequel wording.
+            title: term
+          },
+          ...(typeof entry.titleKorean === 'string' && /[가-힣]/u.test(entry.titleKorean)
+            ? { titleKorean: entry.titleKorean.trim().slice(0, 240) } : {})
+        };
+      } else if (entry.kind === 'source-item') {
+        const provider = String(entry.provider || ''), sourceId = String(entry.sourceId || '').trim();
+        if (!PROVIDERS.includes(provider) || !sourceId || sourceId.length > 200) continue;
+        normalized = { term, kind: 'source-item', provider, sourceId };
+        if (typeof entry.titleKorean === 'string' && /[가-힣]/u.test(entry.titleKorean))
+          normalized.titleKorean = entry.titleKorean.trim().slice(0, 240);
+      } else continue;
+      const identityKey = normalized.kind === 'anilist'
+        ? `${normalized.identity.anilistId || ''}:${normalized.identity.malId || ''}`
+        : `${normalized.provider}:${normalized.sourceId}`;
+      const key = `${normalized.kind}:${titleKey(normalized.term)}:${identityKey}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      output.push(normalized);
+      if (output.length >= 60) break;
+    }
+    return output;
+  }
+
+  function titleVariantMatchesItem(item, evidence) {
+    if (!item || !evidence) return false;
+    if (evidence.kind === 'source-item') {
+      if (item.provider !== evidence.provider) return false;
+      const id = String(item.id ?? '').trim();
+      const rawScopedId = String(item.mal_id ?? '').trim();
+      const prefix = `${item.provider}:`;
+      const scopedId = rawScopedId.startsWith(prefix) ? rawScopedId.slice(prefix.length) : rawScopedId;
+      return id === evidence.sourceId || scopedId === evidence.sourceId;
+    }
+    const identity = evidence.identity;
+    if (!identity || !externalIdsCompatible(item, identity)
+      || !metadataCompatible(item, identity, { aliasMatch: true })) return false;
+    // A matching stable work ID is strong relevance evidence. This path does
+    // not merge the provider item with any other source; groupResults remains
+    // the sole owner of cross-provider identity decisions.
+    if (sharesExternalId(item, identity)) return true;
+    const termKey = titleKey(evidence.term);
+    if (!termKey || !identityAliases(item).includes(termKey)) return false;
+    const sourceYear = year(item), mediaYear = year(identity);
+    if (!sourceYear || !mediaYear || sourceYear !== mediaYear) return false;
+    const sourceFormat = format(item), mediaFormat = format(identity);
+    return Boolean(sourceFormat && mediaFormat && sourceFormat === mediaFormat);
+  }
+
+  function sourceTitleVariantEvidence(items, terms, trustedAliases = []) {
+    const termByKey = new Map();
+    for (const value of Array.isArray(terms) ? terms : []) {
+      const term = String(value || '').trim().slice(0, 240), key = titleKey(term);
+      if (Array.from(key).length >= 2 && !termByKey.has(key)) termByKey.set(key, term);
+    }
+    const output = [];
+    for (const item of Array.isArray(items) ? items : []) {
+      if (!item || !PROVIDERS.includes(item.provider)) continue;
+      const rawId = String(item.id ?? item.mal_id ?? '').trim();
+      const prefix = `${item.provider}:`;
+      const sourceId = rawId.startsWith(prefix) ? rawId.slice(prefix.length) : rawId;
+      if (!sourceId || sourceId.length > 200) continue;
+      const itemAliases = new Set([
+        ...identityAliases(item),
+        ...trustedAliases.map(titleKey).filter(Boolean)
+      ]);
+      for (const [key, term] of termByKey) {
+        if (itemAliases.has(key)) output.push({
+          term, kind: 'source-item', provider: item.provider, sourceId
+        });
+      }
+    }
+    return normalizeTitleVariantEvidence(output, [...termByKey.values()]);
+  }
+
   function canMergeThroughExternalId(groups, bridge) {
     if (groups.length < 2 || !groups.every(group => group.items.some(item => sharesExternalId(item, bridge)))) return false;
     const items = [...groups.flatMap(group => group.items), bridge];
@@ -468,12 +576,14 @@
     }
     return item?.dinoKoreanSearchMatch === 'title' ? 'exact' : item?.dinoKoreanSearchMatch || '';
   }
-  const SEARCH_MATCH_RANK = { exact: 5, alias: 4, contains: 3, chosung: 2, typo: 1 };
-  function rankGroups(groups, query) {
+  const SEARCH_MATCH_RANK = { exact: 5, alias: 4, variant: 4, contains: 3, chosung: 2, typo: 1 };
+  function rankGroups(groups, query, { titleVariantEvidence = [] } = {}) {
+    const variants = normalizeTitleVariantEvidence(titleVariantEvidence);
     const rows = (Array.isArray(groups) ? groups : []).map((group, index) => {
-      const matches = (Array.isArray(group?.sourceItems) ? group.sourceItems : [group])
-        .map(item => itemSearchMatch(item, query));
-      const kind = matches.sort((a, b) => (SEARCH_MATCH_RANK[b] || 0) - (SEARCH_MATCH_RANK[a] || 0))[0] || '';
+      const items = Array.isArray(group?.sourceItems) ? group.sourceItems : [group];
+      const matches = items.map(item => itemSearchMatch(item, query));
+      let kind = matches.sort((a, b) => (SEARCH_MATCH_RANK[b] || 0) - (SEARCH_MATCH_RANK[a] || 0))[0] || '';
+      if (!kind && variants.some(evidence => items.some(item => titleVariantMatchesItem(item, evidence)))) kind = 'variant';
       return { ...group, searchMatchKind: kind, _searchMatchRank: SEARCH_MATCH_RANK[kind] || 0, _searchOrder: index };
     });
     // Korean provider endpoints sometimes return broad/default catalog rows
@@ -503,7 +613,7 @@
     return items.find(item => item.provider === preferredProvider) || items[0] || null;
   }
 
-  async function searchProviders({ providers = PROVIDERS, query = '', terms = [], search, localSearch = async () => null, concurrency = 6, maxPages = 1, timeoutMs = 0 } = {}) {
+  async function searchProviders({ providers = PROVIDERS, query = '', terms = [], titleVariantEvidence = [], search, localSearch = async () => null, concurrency = 6, maxPages = 1, timeoutMs = 0 } = {}) {
     if (typeof search !== 'function') throw new TypeError('search must be a function');
     const selectedProviders = [...new Set(providers)].filter(provider => PROVIDERS.includes(provider));
     const seenTerms = new Set(), searchTerms = [];
@@ -618,7 +728,7 @@
         if (id && !uniqueItems.has(id)) uniqueItems.set(id, item);
       }
       return [...uniqueItems.values()];
-    }), statuses };
+    }), statuses, titleVariantEvidence: normalizeTitleVariantEvidence(titleVariantEvidence, searchTerms) };
   }
 
   function mergeSearchResults(...runs) {
@@ -656,7 +766,9 @@
         queries: record.queries.slice()
       };
     });
-    return { items: providers.flatMap(provider => [...records.get(provider).items.values()]), statuses };
+    const titleVariantEvidence = normalizeTitleVariantEvidence(runs.flatMap(run =>
+      Array.isArray(run?.titleVariantEvidence) ? run.titleVariantEvidence : []));
+    return { items: providers.flatMap(provider => [...records.get(provider).items.values()]), statuses, titleVariantEvidence };
   }
 
   // Each supplier's catalog response is distinct from a verified same-work link.
@@ -1199,6 +1311,8 @@
       data.searches = data.searches.filter(s => s.query !== key);
       data.searches.push({ query: key, time: clock(), sourceIds: [...new Set(result.items.filter(item => item && PROVIDERS.includes(item.provider))
           .map(scopedKey))].slice(0, 450),
+        titleVariantEvidence: normalizeTitleVariantEvidence(result.titleVariantEvidence),
+        titleVariantsResolved: result.titleVariantsResolved === true,
         statuses: result.statuses.map(s => ({ provider: s.provider, state: s.state,
           attempts: s.attempts || 0, successes: s.successes || 0, failures: s.failures || 0,
           pages: s.pages || 0, pageLimitReached: !!s.pageLimitReached, resultCount: s.resultCount || 0 })) });
@@ -1207,6 +1321,10 @@
     const readSearch = query => {
       const row = data.searches.find(s => s.query === titleKey(query));
       if (!row || clock() - row.time > (row.statuses.every(s => s.state === 'ready') ? searchTtl : failedSearchTtl)) return null;
+      // Old Korean result snapshots did not retain the proof for translated
+      // provider queries. Re-run them once so valid foreign-title hits are not
+      // silently lost after upgrading to the evidence-aware search path.
+      if (/[가-힣]/u.test(String(query || '')) && row.titleVariantsResolved !== true) return null;
       const sources = data.works.flatMap(w => w.sources);
       const lookup = new Map(sources.map(s => [scopedKey(s), s]));
       // Existing v1 snapshots used unscoped IDs. Keep unambiguous legacy
@@ -1219,7 +1337,11 @@
       }
       const items = row.sourceIds.map(id => lookup.get(id)
         || (ambiguous.has(id) ? null : legacy.get(id)));
-      return items.some(s => !s) ? null : { items, statuses: row.statuses, fromCache: true };
+      return items.some(s => !s) ? null : {
+        items, statuses: row.statuses, fromCache: true,
+        titleVariantEvidence: normalizeTitleVariantEvidence(row.titleVariantEvidence),
+        titleVariantsResolved: row.titleVariantsResolved === true
+      };
     };
     const invalidate = anchor => {
       const row = rowFor(anchor);
@@ -1483,6 +1605,7 @@
     providerConnectionDiagnostics,
     identityDifference,
     titleVariantTerms,
+    sourceTitleVariantEvidence,
     episodeSegment,
     excludedEpisode,
     uniqueSameEpisode

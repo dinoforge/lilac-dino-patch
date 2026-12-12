@@ -1068,8 +1068,8 @@ fn beta17_patch_revisions_install_transition_and_restore() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires the official source, registered r8/r15 fixtures and a new isolated APPDATA/evidence root"]
-fn korean_search_r9_r16_upgrade_and_restore() -> Result<()> {
+#[ignore = "requires the official source, registered r9/r16 fixtures and a new isolated APPDATA/evidence root"]
+fn korean_search_r10_r17_upgrade_and_restore() -> Result<()> {
     use std::ffi::OsString;
 
     struct RestoreEnv(Option<OsString>);
@@ -1102,16 +1102,16 @@ fn korean_search_r9_r16_upgrade_and_restore() -> Result<()> {
     }
 
     let original = repo.join("../../../validation-evidence/current/01+02/original.asar");
-    let old_01_r8 = repo.join("../../../validation-evidence/korean-search-r8-r15-refreshed-20261207/01/combined.asar");
-    let old_0102_r15 = repo.join("../../../validation-evidence/korean-search-r8-r15-refreshed-20261207/01-02/combined.asar");
+    let old_01_r9 = repo.join("../../../validation-evidence/korean-search-r9-r16-20261208/01-r9/combined.asar");
+    let old_0102_r16 = repo.join("../../../validation-evidence/korean-search-r9-r16-20261208/01-02-r16/combined.asar");
     let original_sha = patch_set::OFFICIAL_V065_SHA256;
-    let old_01_sha = patch_set::PATCH_01_V065_R8_SHA256;
-    let old_0102_sha = patch_set::PATCH_01_02_V065_R15_SHA256;
+    let old_01_sha = patch_set::PATCH_01_V065_R9_SHA256;
+    let old_0102_sha = patch_set::PATCH_01_02_V065_R16_SHA256;
     if transaction::sha(&original)? != original_sha
-        || transaction::sha(&old_01_r8)? != old_01_sha
-        || transaction::sha(&old_0102_r15)? != old_0102_sha
+        || transaction::sha(&old_01_r9)? != old_01_sha
+        || transaction::sha(&old_0102_r16)? != old_0102_sha
     {
-        return Err(fail("official source or registered r8/r15 fixture does not match its pinned fingerprint"));
+        return Err(fail("official source or registered r9/r16 fixture does not match its pinned fingerprint"));
     }
 
     let appdata = run_root.join("isolated-appdata");
@@ -1123,60 +1123,60 @@ fn korean_search_r9_r16_upgrade_and_restore() -> Result<()> {
     std::env::set_var("APPDATA", &appdata);
 
     let set01 = PatchSet::parse_id("01").map_err(fail)?;
-    let install01 = prepare_install(&run_root.join("01-r8-to-r9"), &original, original_sha)?;
-    seed_registered_record(&install01, "01", "r8", 8, &original, &old_01_r8, original_sha, old_01_sha)?;
+    let install01 = prepare_install(&run_root.join("01-r9-to-r10"), &original, original_sha)?;
+    seed_registered_record(&install01, "01", "r9", 9, &original, &old_01_r9, original_sha, old_01_sha)?;
     let before01 = transaction::inspect(&install01);
-    if before01.status != "REVISION_UPDATE_AVAILABLE" || before01.revision_id.as_deref() != Some("r8") {
-        return Err(fail(format!("existing 01 r8 was not recognized: {}", before01.reason)));
+    if before01.status != "REVISION_UPDATE_AVAILABLE" || before01.revision_id.as_deref() != Some("r9") {
+        return Err(fail(format!("existing 01 r9 was not recognized: {}", before01.reason)));
     }
     let upgraded01 = transaction::apply_selection(&install01, set01, true)?;
     let archive01 = install01.join("resources/app.asar");
-    if upgraded01.status != "APPLIED" || transaction::sha(&archive01)? != patch_set::PATCH_01_V065_R9_SHA256 {
-        return Err(fail(format!("01 r8 -> r9 transition failed: {}", upgraded01.reason)));
+    if upgraded01.status != "APPLIED" || transaction::sha(&archive01)? != patch_set::PATCH_01_V065_R10_SHA256 {
+        return Err(fail(format!("01 r9 -> r10 transition failed: {}", upgraded01.reason)));
     }
     verify_korean_search_module(&archive01)?;
     let installed01 = verify_applied(&install01, set01, original_sha)?;
     let state01 = read_state(&install01)?;
-    if state01["revisionId"] != "r9" || state01["revisionNumber"] != 9 {
-        return Err(fail("01 r9 install record does not match the registered revision"));
+    if state01["revisionId"] != "r10" || state01["revisionNumber"] != 10 {
+        return Err(fail("01 r10 install record does not match the registered revision"));
     }
     let repeated01 = transaction::apply_selection(&install01, set01, true)?;
     if repeated01.status != "ALREADY_APPLIED" {
-        return Err(fail("01 r9 reapply was not idempotent"));
+        return Err(fail("01 r10 reapply was not idempotent"));
     }
     let restored01 = restore_and_verify(&install01, original_sha)?;
 
     let set0102 = PatchSet::parse_id("01+02").map_err(fail)?;
     let install0102 = prepare_install(
-        &run_root.join("01+02-r15-to-r16"),
+        &run_root.join("01+02-r16-to-r17"),
         &original,
         original_sha,
     )?;
-    seed_registered_record(&install0102, "01+02", "r15", 15, &original, &old_0102_r15, original_sha, old_0102_sha)?;
+    seed_registered_record(&install0102, "01+02", "r16", 16, &original, &old_0102_r16, original_sha, old_0102_sha)?;
     let before0102 = transaction::inspect(&install0102);
-    if before0102.status != "REVISION_UPDATE_AVAILABLE" || before0102.revision_id.as_deref() != Some("r15") {
-        return Err(fail(format!("existing 01+02 r15 was not recognized: {}", before0102.reason)));
+    if before0102.status != "REVISION_UPDATE_AVAILABLE" || before0102.revision_id.as_deref() != Some("r16") {
+        return Err(fail(format!("existing 01+02 r16 was not recognized: {}", before0102.reason)));
     }
     let upgraded0102 = transaction::apply_selection(&install0102, set0102, true)?;
     let archive0102 = install0102.join("resources/app.asar");
-    if upgraded0102.status != "APPLIED" || transaction::sha(&archive0102)? != patch_set::PATCH_01_02_V065_R16_SHA256 {
-        return Err(fail(format!("01+02 r15 -> r16 transition failed: {}", upgraded0102.reason)));
+    if upgraded0102.status != "APPLIED" || transaction::sha(&archive0102)? != patch_set::PATCH_01_02_V065_R17_SHA256 {
+        return Err(fail(format!("01+02 r16 -> r17 transition failed: {}", upgraded0102.reason)));
     }
     verify_korean_search_module(&archive0102)?;
     let installed0102 = verify_applied(&install0102, set0102, original_sha)?;
     let state0102 = read_state(&install0102)?;
-    if state0102["revisionId"] != "r16" || state0102["revisionNumber"] != 16 {
-        return Err(fail("01+02 r16 install record does not match the registered revision"));
+    if state0102["revisionId"] != "r17" || state0102["revisionNumber"] != 17 {
+        return Err(fail("01+02 r17 install record does not match the registered revision"));
     }
     let repeated0102 = transaction::apply_selection(&install0102, set0102, true)?;
     if repeated0102.status != "ALREADY_APPLIED" {
-        return Err(fail("01+02 r16 reapply was not idempotent"));
+        return Err(fail("01+02 r17 reapply was not idempotent"));
     }
     let transitioned01 = transaction::apply_selection(&install0102, set01, true)?;
     if transitioned01.status != "APPLIED"
-        || transaction::sha(&install0102.join("resources/app.asar"))? != patch_set::PATCH_01_V065_R9_SHA256
+        || transaction::sha(&install0102.join("resources/app.asar"))? != patch_set::PATCH_01_V065_R10_SHA256
     {
-        return Err(fail(format!("01+02 r16 -> 01 r9 transition failed: {}", transitioned01.reason)));
+        return Err(fail(format!("01+02 r17 -> 01 r10 transition failed: {}", transitioned01.reason)));
     }
     verify_korean_search_module(&install0102.join("resources/app.asar"))?;
     let transition_verified = verify_applied(&install0102, set01, original_sha)?;
@@ -1206,7 +1206,7 @@ fn korean_search_r9_r16_upgrade_and_restore() -> Result<()> {
         "applicationExecutableFixtureLaunched": false
     });
     fs::write(
-        run_root.join("korean-search-r9-r16-transition-results.json"),
+        run_root.join("korean-search-r10-r17-transition-results.json"),
         serde_json::to_vec_pretty(&report)?,
     )?;
     println!("{}", serde_json::to_string_pretty(&report)?);

@@ -329,8 +329,61 @@ fn add_korean_catalog_search(changes: &mut BTreeMap<String, Vec<u8>>) -> Result<
     replace_unique(
         &mut main,
         "if(media?.title?.english)variants.add(media.title.english);",
-        "if(media){for(const value of [media.title?.native,media.title?.english,media.title?.romaji,...(Array.isArray(media.synonyms)?media.synonyms:[])])if(typeof value==='string'&&value.trim().length<=240)variants.add(value.trim())}",
+        "if(media){const titles=[media.title?.native,media.title?.english,media.title?.romaji,...(Array.isArray(media.synonyms)?media.synonyms:[])];for(const value of titles)if(typeof value==='string'&&value.trim().length<=240)variants.add(value.trim());const identity={anilistId:media.id,malId:media.idMal,year:media.seasonYear||media.startDate?.year,type:media.format,season:media.season,title_native:media.title?.native,title_english:media.title?.english,title_romaji:media.title?.romaji,synonyms:Array.isArray(media.synonyms)?media.synonyms:[]};for(const value of titles)if(typeof value==='string'&&value.trim().length<=240)titleVariantEvidence.push({term:value.trim(),kind:'anilist',identity})}",
     )?;
+    replace_unique(
+        &mut main,
+        "function titleSearchVariants(query){",
+        "function titleSearchVariantData(query){",
+    )?;
+    replace_unique(
+        &mut main,
+        "if(!text)return Promise.resolve([]);",
+        "if(!text)return Promise.resolve({terms:[],evidence:[]});",
+    )?;
+    replace_unique(
+        &mut main,
+        "const promise=lookupTitleVariants(text);titleVariantCache.set(text,{time:Date.now(),promise});promise.catch(()=>titleVariantCache.delete(text));",
+        "const promise=lookupTitleVariantData(text);titleVariantCache.set(text,{time:Date.now(),promise});promise.catch(()=>titleVariantCache.delete(text));",
+    )?;
+    replace_unique(
+        &mut main,
+        "async function lookupTitleVariants(text){",
+        &format!("function titleSearchVariants(query){{return titleSearchVariantData(query).then(value=>value.terms)}}{newline}async function lookupTitleVariantData(text){{"),
+    )?;
+    replace_unique(
+        &mut main,
+        "const korean=hasHangul(text),variants=new Set(),key=titleCompareKey(text);",
+        "const korean=hasHangul(text),variants=new Set(),titleVariantEvidence=[],key=titleCompareKey(text);",
+    )?;
+    replace_unique(
+        &mut main,
+        "for(const entry of Object.values(displayTitleStore())){",
+        "for(const [storedKey,entry] of Object.entries(displayTitleStore())){",
+    )?;
+    replace_unique(
+        &mut main,
+        "if(from&&to&&titleCompareKey(from).includes(key))variants.add(to);",
+        "if(from&&to&&titleCompareKey(from).includes(key)){variants.add(to);const split=storedKey.indexOf(':');if(split>0)titleVariantEvidence.push({term:to,kind:'source-item',provider:storedKey.slice(0,split),sourceId:storedKey.slice(split+1),titleKorean:from})}",
+    )?;
+    replace_unique(
+        &mut main,
+        "return [...variants].filter(value=>titleCompareKey(value)!==key).slice(0,30);",
+        "const terms=[...variants].filter(value=>titleCompareKey(value)!==key).slice(0,30);return {terms,evidence:titleVariantEvidence.filter(item=>terms.includes(item.term)).slice(0,60)};",
+    )?;
+    replace_unique(
+        &mut main,
+        "ipcMain.handle('titles:variants',(_,query)=>titleSearchVariants(query).catch(()=>[]));",
+        &format!("ipcMain.handle('titles:variants',(_,query)=>titleSearchVariants(query).catch(()=>[]));{newline}  ipcMain.handle('titles:variant-evidence',(_,query)=>titleSearchVariantData(query).catch(()=>({{terms:[],evidence:[]}})));"),
+    )?;
+    let mut preload = String::from_utf8(changes.get("electron/preload.cjs")
+        .ok_or_else(|| fail("통합 검색 preload 누락"))?.clone())?;
+    replace_unique(
+        &mut preload,
+        "  titleVariants: query => ipcRenderer.invoke('titles:variants', query),",
+        &format!("  titleVariants: query => ipcRenderer.invoke('titles:variants', query),{newline}  titleVariantEvidence: query => ipcRenderer.invoke('titles:variant-evidence', query),"),
+    )?;
+    changes.insert("electron/preload.cjs".into(), preload.into_bytes());
     changes.insert("electron/main.cjs".into(), main.into_bytes());
     Ok(())
 }
