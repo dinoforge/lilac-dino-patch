@@ -305,6 +305,65 @@ test('Korean integrated search drops unrelated provider hits but keeps identity-
     'a separately identified season with the Korean franchise alias remains available');
 });
 
+test('full Korean-to-foreign-title search keeps only results supported by title or identity evidence', async () => {
+  const anchor = item('reanime', 'korean-anchor', {
+    title: '장송의 프리렌', title_korean: '장송의 프리렌', anilistId: 100, year: 2023, type: 'TV'
+  });
+  const first = await searchProviders({
+    providers: ['reanime', 'miruro'], query: '장송의 프리렌',
+    localSearch: async provider => provider === 'reanime' ? [anchor] : null,
+    search: async provider => provider === 'reanime' ? { data: [anchor] } : { data: [] }
+  });
+  const missing = integratedSearch.providersNeedingTitleVariants(first, ['reanime', 'miruro'], '장송의 프리렌');
+  assert.deepEqual(missing, ['miruro']);
+
+  const evidence = [{ term: 'Sousou no Frieren', kind: 'anilist', identity: {
+    anilistId: 100, malId: 500, year: 2023, type: 'TV', season: 'FALL',
+    title_native: '葬送のフリーレン', title_english: 'Sousou no Frieren',
+    title_romaji: 'Sousou no Frieren', synonyms: ['장송의 프리렌']
+  } }];
+  const foreignOnly = item('miruro', 'foreign-only', {
+    title: 'Sousou no Frieren', year: 2023, type: 'TV'
+  });
+  const unrelated = item('miruro', 'unrelated', {
+    title: 'Completely Different Show', anilistId: 900, year: 2023, type: 'TV'
+  });
+  const conflictingSeason = item('miruro', 'season-2', {
+    title: 'Sousou no Frieren Season 2', year: 2023, type: 'TV', season: 2
+  });
+  const wrongYear = item('miruro', 'wrong-year', {
+    title: 'Sousou no Frieren', year: 2024, type: 'TV'
+  });
+  const second = await searchProviders({
+    providers: missing, query: '', terms: ['Sousou no Frieren'], titleVariantEvidence: evidence,
+    search: async () => ({ data: [foreignOnly, unrelated, conflictingSeason, wrongYear] })
+  });
+  const merged = mergeSearchResults(first, second);
+  const ranked = rankGroups(groupResults(merged.items, 'reanime'), '장송의 프리렌', {
+    titleVariantEvidence: merged.titleVariantEvidence
+  });
+
+  assert.equal(ranked[0].searchMatchKind, 'exact');
+  assert.ok(ranked.some(group => group.sourceItems.some(source => source.mal_id === 'miruro:foreign-only')),
+    'a title and identity-checked overseas result with no Korean title remains visible');
+  assert.equal(ranked.find(group => group.sourceItems.some(source => source.mal_id === 'miruro:foreign-only')).searchMatchKind, 'variant');
+  assert.equal(ranked.some(group => group.sourceItems.some(source => source.mal_id === 'miruro:unrelated')), false,
+    'a broad provider fallback result is rejected');
+  assert.equal(ranked.some(group => group.sourceItems.some(source => source.mal_id === 'miruro:season-2')), false,
+    'a different season is rejected even when it was returned for a verified title query');
+  assert.equal(ranked.some(group => group.sourceItems.some(source => source.mal_id === 'miruro:wrong-year')), false,
+    'conflicting release metadata is rejected');
+  assert.equal(ranked.some(group => group.sourceItems.some(source => source.mal_id === 'miruro:foreign-only')
+    && group.sourceItems.some(source => source.id === 'korean-anchor')), false,
+    'relevance evidence does not merge provider identities');
+});
+
+test('source-item title evidence is scoped to one provider and stable source ID', () => {
+  const item = { provider: 'reanime', id: 'source-1', title: 'Original title', title_english: 'English title' };
+  const evidence = integratedSearch.sourceTitleVariantEvidence([item], ['English title', 'Another title']);
+  assert.deepEqual(evidence, [{ term: 'English title', kind: 'source-item', provider: 'reanime', sourceId: 'source-1' }]);
+});
+
 test('AniList title resolver requires stable identity or an exact compatible title', () => {
   const resolve = koreanSearch.resolveAniListTitleCandidate;
   const media = (id, extra = {}) => ({ id, idMal: id + 1000, format: 'TV', season: 'FALL', seasonYear: 2024,
@@ -401,6 +460,37 @@ test('generated preview provider search preserves distinct works without English
   responseItems = [{ ...responseItems[0], id: 11 }];
   assert.equal(await aniContext.lookupMedia('missing title', { anilistId: 10 }), null,
     'generated resolver does not return an unrelated first row for an ID query');
+
+  const titleStart = generatedMain.indexOf('const titleVariantCache=new Map();');
+  const titleEnd = generatedMain.indexOf('\n// Tries each Korean title', titleStart);
+  assert.ok(titleStart >= 0 && titleEnd > titleStart, 'generated main contains the shared title-variant data path');
+  const evidenceContext = vm.createContext({
+    hasHangul: value => /[가-힣]/u.test(String(value || '')),
+    titleCompareKey: value => String(value || '').normalize('NFKC').toLowerCase()
+      .replace(/[\s:：'’"“”!！?？.,·・\-–—~〜()（）]/g, ''),
+    displayTitleStore: () => ({ 'reanime:catalog-1': { ko: '장송의 프리렌', en: 'Sousou no Frieren' } }),
+    withSeason: value => value,
+    tmdbKey: () => false,
+    tmdbFetch: async () => null,
+    anilistMedia: async () => ({ id: 10, idMal: 20, format: 'TV', season: 'FALL', seasonYear: 2024,
+      title: { native: '葬送のフリーレン', english: 'Sousou no Frieren', romaji: 'Sousou no Frieren' },
+      synonyms: ['장송의 프리렌'] })
+  });
+  vm.runInContext(`${generatedMain.slice(titleStart, titleEnd)}\nthis.lookupVariantData = titleSearchVariantData;`, evidenceContext);
+  const emptyVariantData = await evidenceContext.lookupVariantData(' ');
+  assert.ok(emptyVariantData && typeof emptyVariantData === 'object' && !Array.isArray(emptyVariantData),
+    'empty variant requests return the structured result contract');
+  assert.deepEqual(Array.from(emptyVariantData.terms), []);
+  assert.deepEqual(Array.from(emptyVariantData.evidence), []);
+  const variantData = await evidenceContext.lookupVariantData('장송의 프리렌');
+  assert.ok(variantData.terms.includes('Sousou no Frieren'));
+  assert.ok(variantData.evidence.some(entry => entry.kind === 'source-item'
+    && entry.provider === 'reanime' && entry.sourceId === 'catalog-1'));
+  assert.ok(variantData.evidence.some(entry => entry.kind === 'anilist'
+    && entry.identity.anilistId === 10 && entry.term === 'Sousou no Frieren'));
+  assert.match(generatedMain, /ipcMain\.handle\('titles:variant-evidence'/);
+  const generatedPreload = readPackageFile('electron/preload.cjs');
+  assert.match(generatedPreload, /titleVariantEvidence: query => ipcRenderer\.invoke\('titles:variant-evidence', query\)/);
 });
 
 test('search limits concurrent provider requests and reports partial provider failures', async () => {
@@ -560,7 +650,7 @@ test('Dino work index behaves like the original local Korean title cache without
   first.rememberSearch('한국 제목',{items:[anchor,secondary],statuses:[
     {provider:'reanime',state:'ready',resultCount:1},
     {provider:'miruro',state:'ready',resultCount:1}
-  ]});
+  ],titleVariantsResolved:true});
   assert.equal(first.find(anchor).sources.length,2);
   first.flush();
   assert.equal(values.get('contentSource'),'reanime');
@@ -581,6 +671,29 @@ test('Dino work index behaves like the original local Korean title cache without
   second.invalidate(anchor);
   second.flush();
   assert.equal(second.find(anchor).fresh,false);
+});
+
+test('Korean search cache preserves variant identity evidence and rejects legacy snapshots once', () => {
+  const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;
+  const values=new Map(),storage={getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,String(value))};
+  const index=createWorkIndex(storage,{clock:()=>1000});
+  const anchor=item('reanime','cache-anchor',{title:'한국 작품',title_korean:'한국 작품',anilistId:123,year:2024,type:'TV'});
+  index.remember({sourceItems:[anchor]});
+  index.rememberSearch('한국 작품',{items:[anchor],statuses:[{provider:'reanime',state:'ready'}],
+    titleVariantsResolved:true,titleVariantEvidence:[{term:'Foreign Title',kind:'anilist',identity:{
+      anilistId:123,year:2024,type:'TV',title_english:'Foreign Title'
+    }}]});
+  index.flush();
+  const restored=createWorkIndex(storage,{clock:()=>1001}).readSearch('한국 작품');
+  assert.deepEqual(restored.titleVariantEvidence,[{term:'Foreign Title',kind:'anilist',identity:{
+    anilistId:'123',year:2024,type:'TV',title:'Foreign Title'
+  }}]);
+
+  const legacyStorage={getItem:key=>key===WORK_INDEX_KEY?JSON.stringify({version:1,works:[],searches:[{
+    query:'한국작품',time:1000,sourceIds:[],statuses:[{provider:'reanime',state:'ready'}]
+  }]}):null,setItem(){}};
+  assert.equal(createWorkIndex(legacyStorage,{clock:()=>1001}).readSearch('한국 작품'),null,
+    'an old Korean cache without variant-stage state is re-queried rather than rendered incomplete');
 });
 
 test('corrupted work cache is isolated from official settings and conflicting seasons never merge', () => {

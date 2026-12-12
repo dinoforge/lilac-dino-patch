@@ -25,6 +25,8 @@ pub const PATCH_01_V065_R8_SHA256: &str =
     "B105EA16590A9827BB0889992217C0D9548C56A81607025DEB9159319D223536";
 pub const PATCH_01_V065_R9_SHA256: &str =
     "F44F6E4AC436146A0C53556A8AFA77914D38553B3F62E1F5F872CFB2CB143F18";
+pub const PATCH_01_V065_R10_SHA256: &str =
+    "E27814D4C9AA5FD807DD36DCE408EFC8F08D95C7B4DA5A908FFC34CD2D94F383";
 pub const PATCH_02_V065_R1_SHA256: &str =
     "7E8ADBEBCF8B5DA8B2523ACD0A72FF48DCF94885AD2331278A324F0A597D0F0F";
 pub const PATCH_03_V065_R1_SHA256: &str =
@@ -85,6 +87,8 @@ pub const PATCH_01_02_V065_R15_SHA256: &str =
     "7E95729975EAFB640C21860C93E67B4D1C668F77D0F4A193BD7DA3B25F739050";
 pub const PATCH_01_02_V065_R16_SHA256: &str =
     "B70858B1BC1A962CE8FEE0C0BCE06E72EB9FE509AE24811739815550E39D76F7";
+pub const PATCH_01_02_V065_R17_SHA256: &str =
+    "5C8FC35A749FABC6C955689674BE134CE0ED9891E53D4A71D849F399CF660DCF";
 
 // Backward-compatible names used by existing tests and bundle code. These
 // constants intentionally remain pinned to r1 as the latest capability moves
@@ -759,15 +763,25 @@ fn r9_fingerprint(set: PatchSet) -> Option<KnownFingerprint> {
 }
 
 fn r10_fingerprint(set: PatchSet) -> Option<KnownFingerprint> {
-    if set.0 != PatchSet::PATCH_01_02 {
-        return None;
-    }
+    let (result_sha256, changed_files, evidence) = match set.0 {
+        PatchSet::PATCH_01 => (
+            PATCH_01_V065_R10_SHA256,
+            PATCH_01_R6_CHANGED_FILES,
+            "공식 v0.5.65 원본 기반 AniList·공급원 제목 변형의 검증 증거 전달, 한국어 검색 결과 관련도 판정과 작품 병합 분리 r10; 생성 ASAR 전체 경로 회귀 검증",
+        ),
+        PatchSet::PATCH_01_02 => (
+            PATCH_01_02_V065_R10_SHA256,
+            PATCH_01_02_R2_CHANGED_FILES,
+            "공식 v0.5.65 원본 기반 패치 01의 공급원별 회차 번호 오매칭 방지, 제목·방영일·명시적 시즌 근거 확인 및 총집편 제외, 02 r6 유지 r10; 생성 ASAR 계약 검증",
+        ),
+        _ => return None,
+    };
     Some(KnownFingerprint {
         app_version: VERIFIED_APP_VERSION,
         original_sha256: OFFICIAL_V065_SHA256,
-        result_sha256: PATCH_01_02_V065_R10_SHA256,
-        changed_files: PATCH_01_02_R2_CHANGED_FILES,
-        evidence: "공식 v0.5.65 원본 기반 패치 01의 공급원별 회차 번호 오매칭 방지, 제목·방영일·명시적 시즌 근거 확인 및 총집편 제외, 02 r6 유지 r10; 생성 ASAR 계약 검증",
+        result_sha256,
+        changed_files,
+        evidence,
     })
 }
 
@@ -846,6 +860,19 @@ fn r16_fingerprint(set: PatchSet) -> Option<KnownFingerprint> {
         result_sha256: PATCH_01_02_V065_R16_SHA256,
         changed_files: PATCH_01_02_R13_CHANGED_FILES,
         evidence: "공식 v0.5.65 원본 기반 한국어 통합 검색에서 무관한 공급원 결과 제거, ID로 연결된 해외 공급원·시즌 검색 유지; 02 r8 및 엄격한 Hentai 분류 조건 유지 r16; 생성 ASAR 계약 및 격리 전환·복원 검증",
+    })
+}
+
+fn r17_fingerprint(set: PatchSet) -> Option<KnownFingerprint> {
+    if set.0 != PatchSet::PATCH_01_02 {
+        return None;
+    }
+    Some(KnownFingerprint {
+        app_version: VERIFIED_APP_VERSION,
+        original_sha256: OFFICIAL_V065_SHA256,
+        result_sha256: PATCH_01_02_V065_R17_SHA256,
+        changed_files: PATCH_01_02_R13_CHANGED_FILES,
+        evidence: "공식 v0.5.65 원본 기반 검증된 해외 제목 검색 결과를 작품 식별 증거와 함께 렌더러까지 전달, 무관 결과와 시즌 충돌 제외; 기존 02 r8 유지 r17; 생성 ASAR 전체 경로 회귀 검증",
     })
 }
 
@@ -993,6 +1020,15 @@ pub fn registered_revisions(set: PatchSet) -> Vec<PatchRevision> {
         revisions.push(PatchRevision {
             id: "r16",
             number: 16,
+            installable: true,
+            fingerprint,
+        });
+    }
+
+    if let Some(fingerprint) = r17_fingerprint(set) {
+        revisions.push(PatchRevision {
+            id: "r17",
+            number: 17,
             installable: true,
             fingerprint,
         });
@@ -1482,10 +1518,10 @@ mod tests {
             let id = set.id();
             let install_allowed = new_install_allowed(set);
             let (expected_result_sha256, expected_changed_files) = match id.as_str() {
-                "01" => (PATCH_01_V065_R9_SHA256, PATCH_01_R6_CHANGED_FILES),
+                "01" => (PATCH_01_V065_R10_SHA256, PATCH_01_R6_CHANGED_FILES),
                 "02" => (PATCH_02_V065_R8_SHA256, PATCH_02_R8_CHANGED_FILES),
                 "03" => (PATCH_03_V065_PREVIEW_SHA256, PATCH_03_CHANGED_FILES),
-                "01+02" => (PATCH_01_02_V065_R16_SHA256, PATCH_01_02_R13_CHANGED_FILES),
+                "01+02" => (PATCH_01_02_V065_R17_SHA256, PATCH_01_02_R13_CHANGED_FILES),
                 "01+03" => (PREVIEW_0103_V065_SHA256, PATCH_01_CHANGED_FILES),
                 "02+03" => (PATCH_02_03_V065_R2_SHA256, PATCH_02_R2_CHANGED_FILES),
                 "01+02+03" => (PATCH_01_02_03_V065_R2_SHA256, PATCH_01_02_R2_CHANGED_FILES),
@@ -1495,9 +1531,9 @@ mod tests {
             assert_eq!(fingerprint.changed_files, expected_changed_files);
             let revisions = registered_revisions(set);
             let expected_revision_count = match id.as_str() {
-                "01" => 9,
+                "01" => 10,
                 "02" => 8,
-                "01+02" => 16,
+                "01+02" => 17,
                 "03" | "01+03" => 1,
                 "02+03" | "01+02+03" => 2,
                 _ => panic!("unexpected patch combination: {id}"),
@@ -1508,9 +1544,9 @@ mod tests {
             assert!(revisions[0].installable);
             let latest = revisions.last().unwrap();
             let expected_latest_id = match id.as_str() {
-                "01" => "r9",
+                "01" => "r10",
                 "02" => "r8",
-                "01+02" => "r16",
+                "01+02" => "r17",
                 "02+03" | "01+02+03" => "r2",
                 _ => "r1",
             };
@@ -1621,7 +1657,7 @@ mod tests {
             let expected_ids: &[&str] = if set.id() == "01+02" {
                 &[
                     "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11",
-                    "r12", "r13", "r14", "r15", "r16",
+                    "r12", "r13", "r14", "r15", "r16", "r17",
                 ]
             } else {
                 &["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"]
@@ -1705,7 +1741,12 @@ mod tests {
                 assert!(r16.installable);
                 assert_eq!(r16.fingerprint.result_sha256, PATCH_01_02_V065_R16_SHA256);
                 assert_eq!(r16.fingerprint.changed_files, PATCH_01_02_R13_CHANGED_FILES);
-                assert_eq!(latest_installable_revision(set), Some(r16));
+                let r17 = revisions[16];
+                assert_eq!(r17.number, 17);
+                assert!(r17.installable);
+                assert_eq!(r17.fingerprint.result_sha256, PATCH_01_02_V065_R17_SHA256);
+                assert_eq!(r17.fingerprint.changed_files, PATCH_01_02_R13_CHANGED_FILES);
+                assert_eq!(latest_installable_revision(set), Some(r17));
             } else {
                 let r4 = revisions[3];
                 assert_eq!(r4.number, 4);
@@ -1744,7 +1785,7 @@ mod tests {
         let r01 = registered_revisions(set01);
         assert_eq!(
             r01.iter().map(|revision| revision.id).collect::<Vec<_>>(),
-            ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"]
+            ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10"]
         );
         assert_eq!(r01[1].fingerprint.result_sha256, PATCH_01_V065_R2_SHA256);
         assert_eq!(r01[2].fingerprint.result_sha256, PATCH_01_V065_R3_SHA256);
@@ -1773,7 +1814,11 @@ mod tests {
         assert!(r01[8].installable);
         assert_eq!(r01[8].fingerprint.result_sha256, PATCH_01_V065_R9_SHA256);
         assert_eq!(r01[8].fingerprint.changed_files, PATCH_01_R6_CHANGED_FILES);
-        assert_eq!(latest_installable_revision(set01), Some(r01[8]));
+        assert_eq!(r01[9].number, 10);
+        assert!(r01[9].installable);
+        assert_eq!(r01[9].fingerprint.result_sha256, PATCH_01_V065_R10_SHA256);
+        assert_eq!(r01[9].fingerprint.changed_files, PATCH_01_R6_CHANGED_FILES);
+        assert_eq!(latest_installable_revision(set01), Some(r01[9]));
 
         let set0102 = PatchSet::parse_id("01+02").unwrap();
         let r0102 = registered_revisions(set0102);
@@ -1781,7 +1826,7 @@ mod tests {
             r0102.iter().map(|revision| revision.id).collect::<Vec<_>>(),
             [
                 "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11",
-                "r12", "r13", "r14", "r15", "r16"
+                "r12", "r13", "r14", "r15", "r16", "r17"
             ]
         );
         assert_eq!(r0102[4].fingerprint.result_sha256, PATCH_01_02_V065_R5_SHA256);
@@ -1835,7 +1880,11 @@ mod tests {
         assert!(r0102[15].installable);
         assert_eq!(r0102[15].fingerprint.result_sha256, PATCH_01_02_V065_R16_SHA256);
         assert_eq!(r0102[15].fingerprint.changed_files, PATCH_01_02_R13_CHANGED_FILES);
-        assert_eq!(latest_installable_revision(set0102), Some(r0102[15]));
+        assert_eq!(r0102[16].number, 17);
+        assert!(r0102[16].installable);
+        assert_eq!(r0102[16].fingerprint.result_sha256, PATCH_01_02_V065_R17_SHA256);
+        assert_eq!(r0102[16].fingerprint.changed_files, PATCH_01_02_R13_CHANGED_FILES);
+        assert_eq!(latest_installable_revision(set0102), Some(r0102[16]));
 
         let set02 = PatchSet::parse_id("02").unwrap();
         let r02 = registered_revisions(set02);
@@ -1929,9 +1978,12 @@ mod tests {
         let superseded_01_r8 = manifest("01", PATCH_01_V065_R8_SHA256);
         assert_eq!(verify_candidate(superseded_01_r8), CandidateCheck::VerifiedKnownOutput);
         assert!(!candidate_manager_install_supported(superseded_01_r8));
-        let latest_01_r9 = manifest("01", PATCH_01_V065_R9_SHA256);
-        assert_eq!(verify_candidate(latest_01_r9), CandidateCheck::VerifiedKnownOutput);
-        assert!(candidate_manager_install_supported(latest_01_r9));
+        let superseded_01_r9 = manifest("01", PATCH_01_V065_R9_SHA256);
+        assert_eq!(verify_candidate(superseded_01_r9), CandidateCheck::VerifiedKnownOutput);
+        assert!(!candidate_manager_install_supported(superseded_01_r9));
+        let latest_01_r10 = manifest("01", PATCH_01_V065_R10_SHA256);
+        assert_eq!(verify_candidate(latest_01_r10), CandidateCheck::VerifiedKnownOutput);
+        assert!(candidate_manager_install_supported(latest_01_r10));
 
         let superseded = manifest("01+02", PATCH_01_02_V065_R2_SHA256);
         assert_eq!(verify_candidate(superseded), CandidateCheck::VerifiedKnownOutput);
@@ -2003,9 +2055,12 @@ mod tests {
         let superseded_subset_r15 = manifest("01+02", PATCH_01_02_V065_R15_SHA256);
         assert_eq!(verify_candidate(superseded_subset_r15), CandidateCheck::VerifiedKnownOutput);
         assert!(!candidate_manager_install_supported(superseded_subset_r15));
-        let latest_subset_r16 = manifest("01+02", PATCH_01_02_V065_R16_SHA256);
-        assert_eq!(verify_candidate(latest_subset_r16), CandidateCheck::VerifiedKnownOutput);
-        assert!(candidate_manager_install_supported(latest_subset_r16));
+        let superseded_subset_r16 = manifest("01+02", PATCH_01_02_V065_R16_SHA256);
+        assert_eq!(verify_candidate(superseded_subset_r16), CandidateCheck::VerifiedKnownOutput);
+        assert!(!candidate_manager_install_supported(superseded_subset_r16));
+        let latest_subset_r17 = manifest("01+02", PATCH_01_02_V065_R17_SHA256);
+        assert_eq!(verify_candidate(latest_subset_r17), CandidateCheck::VerifiedKnownOutput);
+        assert!(candidate_manager_install_supported(latest_subset_r17));
 
         let old_subset = CandidateManifest {
             revision_id: Some("r1"),

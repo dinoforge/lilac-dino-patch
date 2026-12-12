@@ -5,8 +5,20 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const api = require('../src/integrated-search.js');
-const bridge = fs.readFileSync(path.join(__dirname, '../patches/patch03/patch03-bridge.js'), 'utf8');
+const previewPath = process.env.DINO_COMBINED_PREVIEW_ASAR;
+const sourcePath = file => file === 'src/patch03-bridge.js'
+  ? path.join(__dirname, '..', 'patches', 'patch03', 'patch03-bridge.js')
+  : path.join(__dirname, '..', file);
+const readPackageFile = file => previewPath
+  ? require('@electron/asar').extractFile(previewPath, file).toString('utf8')
+  : fs.readFileSync(sourcePath(file), 'utf8');
+const loadCommonJs = source => {
+  const module = { exports: {} };
+  new Function('module', 'exports', source)(module, module.exports);
+  return module.exports;
+};
+const api = loadCommonJs(readPackageFile('src/integrated-search.js'));
+const bridge = readPackageFile('src/patch03-bridge.js');
 
 class Elements {
   constructor(name='div') {
@@ -1203,6 +1215,37 @@ test('global Korean search spends limited aliases on Japanese and English suppli
     'foreign-language providers must receive Latin title aliases');
   assert.ok(app.calls.search.some(x=>x.query==='日本語のタイトル'),
     'Japanese alias should not be displaced by Korean-only alternatives');
+});
+
+test('global Korean search forwards verified foreign-title evidence into rendered result groups',async()=>{
+  const app=harness();
+  const foreignOnly={provider:'miruro',id:'foreign-only',mal_id:'miruro:foreign-only',
+    title:'Verified Original Title',year:2023,type:'TV'};
+  const unrelated={provider:'miruro',id:'noise',mal_id:'miruro:noise',
+    title:'Unrelated Provider Noise',anilistId:99001,year:2023,type:'TV'};
+  app.window.lilac.titleVariantEvidence=async()=>({
+    terms:['Verified Original Title'],
+    evidence:[{term:'Verified Original Title',kind:'anilist',identity:{
+      anilistId:99000,year:2023,type:'TV',title_english:'Verified Original Title'
+    }}]
+  });
+  const original=app.window.lilac.providerCatalog;
+  app.window.lilac.providerCatalog=async(provider,query,offset=0,sort='')=>{
+    if(provider==='miruro'&&query==='Verified Original Title'){
+      app.calls.search.push({provider,query,offset,sort});
+      return {data:[foreignOnly,unrelated]};
+    }
+    return original(provider,query,offset,sort);
+  };
+
+  await app.window.doSearch('일본어 한글 제목');
+
+  const rendered=app.calls.render.at(-1)?.items||[];
+  assert.ok(rendered.some(group=>group.sourceItems?.some(source=>source.id==='foreign-only')),
+    'a verified translated-title hit without a Korean title reaches the UI data');
+  assert.equal(rendered.some(group=>group.sourceItems?.some(source=>source.id==='noise')),false,
+    'unrelated rows returned by the same translated query are still filtered');
+  assert.ok(app.calls.search.some(call=>call.provider==='miruro'&&call.query==='Verified Original Title'));
 });
 
 test('terminal playback fallback refuses duplicate same-number editions and keeps the old player',async()=>{
