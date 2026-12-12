@@ -330,16 +330,17 @@ fn compose_verified_selection(
     archive_path: &Path,
     set: PatchSet,
 ) -> Result<(BTreeMap<String, Vec<u8>>, PatchRevision)> {
-    let capability = patch_set::combination_capability(set);
+    let version = archive.version()?;
+    let original_sha = sha(archive_path)?;
+    let capability = patch_set::combination_capability_for(set, &version, &original_sha);
     if capability.manager_install != ManagerInstallSupport::Supported {
         return Err(fail("선택한 패치 조합은 관리자 설치가 지원되지 않습니다."));
     }
-    let revision = patch_set::latest_installable_revision(set)
+    let revision = patch_set::latest_installable_revision_for(set, &version, &original_sha)
         .ok_or_else(|| fail("선택한 패치 조합의 설치 가능한 개정판이 없습니다."))?;
     let fingerprint = revision.fingerprint;
-    let version = archive.version()?;
-    if version != fingerprint.app_version || sha(archive_path)? != fingerprint.original_sha256 {
-        return Err(fail("선택 조합은 검증된 공식 LilacAnime v0.5.65 원본에서만 설치할 수 있습니다."));
+    if version != fingerprint.app_version || original_sha != fingerprint.original_sha256 {
+        return Err(fail("선택 조합의 LilacAnime 버전 또는 공식 원본 SHA-256이 등록 지문과 다릅니다."));
     }
 
     let changes = crate::bundle_preview::compose_selection(archive, set)?;
@@ -373,7 +374,7 @@ fn composition_state(
     json!({
         "schemaVersion": 1,
         "target": root.to_string_lossy(),
-        "version": patch_set::VERIFIED_APP_VERSION,
+        "version": revision.fingerprint.app_version,
         "patchVersion": PATCH_VERSION,
         "status": "APPLIED",
         "compositionId": set.id(),
@@ -390,7 +391,6 @@ fn composition_state(
 fn validate_transition_source_revision(root: &Path, state: &Value) -> Result<(PatchSet, PatchRevision)> {
     if state["schemaVersion"] != 1
         || state["target"] != root.to_string_lossy().as_ref()
-        || state["version"] != patch_set::VERIFIED_APP_VERSION
         || state["patchVersion"] != PATCH_VERSION
         || state["status"] != "APPLIED"
     {
@@ -399,6 +399,9 @@ fn validate_transition_source_revision(root: &Path, state: &Value) -> Result<(Pa
     let set = state_composition(state)?;
     let revision = recorded_revision(state, set)?;
     let fingerprint = revision.fingerprint;
+    if state["version"] != fingerprint.app_version {
+        return Err(fail("조합 전환 기록의 LilacAnime 버전이 등록 개정판과 다릅니다."));
+    }
     let backup = backup_for_state(root, state)?;
     if sha(&backup)? != fingerprint.original_sha256 {
         return Err(fail("기존 조합의 원본 백업이 검증되지 않았습니다."));
@@ -444,7 +447,8 @@ fn install_verified_selection(root: &Path, set: PatchSet, manual: bool) -> Resul
     {
         let state = read_state(root)?.ok_or_else(|| fail("기존 적용 기록이 없습니다."))?;
         let installed_revision = recorded_revision(&state, set)?;
-        let latest = patch_set::latest_installable_revision(set)
+        let original_sha = state["originalSha256"].as_str().unwrap_or("");
+        let latest = patch_set::latest_installable_revision_for(set, &current.version, original_sha)
             .ok_or_else(|| fail("선택한 조합에 설치 가능한 개정판이 없습니다."))?;
         if installed_revision.id == latest.id {
             return Ok(Status::new("ALREADY_APPLIED", &current.version, "선택한 조합과 개정판이 이미 적용돼 있습니다.")
@@ -470,6 +474,9 @@ fn install_verified_selection(root: &Path, set: PatchSet, manual: bool) -> Resul
     let installed_sha = sha(&archive_file)?;
     let previous = read_state(&root)?;
     let transitioning = matches!(current.status.as_str(), "APPLIED" | "REVISION_UPDATE_AVAILABLE");
+    let same_version_previous = previous
+        .as_ref()
+        .filter(|state| state["version"].as_str() == Some(current.version.as_str()));
     let (source_file, previous_set) = if transitioning {
         let previous = previous.as_ref().ok_or_else(|| fail("기존 적용 기록이 없습니다."))?;
         let (old_set, _) = validate_transition_source_revision(&root, previous)?;
@@ -479,10 +486,31 @@ fn install_verified_selection(root: &Path, set: PatchSet, manual: bool) -> Resul
         (backup_for_state(&root, previous)?, Some(old_set))
     } else {
         if let Some(previous) = previous.as_ref() {
-            if previous["version"] != patch_set::VERIFIED_APP_VERSION
-                || previous["status"] != "UNPATCHED"
-            {
-                return Err(fail("이전 상태 기록이 현재 원본과 일치하지 않아 선택 조합 설치를 중단했습니다."));
+            if previous["version"].as_str() == Some(current.version.as_str()) {
+                if previous["status"] != "UNPATCHED"
+                    || previous["originalSha256"].as_str() != Some(installed_sha.as_str()) {
+                    return Err(fail("이전 상태 기록이 현재 공식 원본과 일치하지 않아 선택 조합 설치를 중단했습니다."));
+                }
+            } else {
+                let old_version = previous["version"].as_str().unwrap_or("");
+                let old_set = recorded_composition(previous)?
+                    .ok_or_else(|| fail("이전 버전 패치 조합 기록을 확인할 수 없습니다."))?;
+                let old_revision = recorded_revision(previous, old_set)?;
+                let old_fingerprint = old_revision.fingerprint;
+                let old_backup = backup_for_state(&root, previous)?;
+                let old_status = previous["status"].as_str().unwrap_or("");
+                if previous["target"] != root.to_string_lossy().as_ref()
+                    || previous["patchVersion"] != PATCH_VERSION
+                    || !matches!(old_status, "APPLIED" | "UNPATCHED")
+                    || old_fingerprint.app_version != old_version
+                    || previous["originalSha256"].as_str() != Some(old_fingerprint.original_sha256)
+                    || (old_status == "APPLIED"
+                        && previous["patchedSha256"].as_str() != Some(old_fingerprint.result_sha256))
+                    || sha(&old_backup)? != old_fingerprint.original_sha256
+                    || !patch_set::is_registered_official_source(&current.version, &installed_sha)
+                {
+                    return Err(fail("이전 버전 상태·백업 또는 새 공식 원본을 검증할 수 없어 버전 전환을 중단했습니다."));
+                }
             }
         }
         (archive_file.clone(), None)
@@ -501,10 +529,7 @@ fn install_verified_selection(root: &Path, set: PatchSet, manual: bool) -> Resul
 
     let data_root = ensure_state_dir(&root)?;
     let original_sha = fingerprint.original_sha256;
-    let (backup, backup_file) = if let Some(previous) = previous.as_ref() {
-        if previous["version"] != patch_set::VERIFIED_APP_VERSION {
-            return Err(fail("기존 백업의 LilacAnime 버전이 선택 조합과 다릅니다."));
-        }
+    let (backup, backup_file) = if let Some(previous) = same_version_previous {
         let path = backup_for_state(&root, previous)?;
         if sha(&path)? != original_sha {
             return Err(fail("기존 원본 백업이 선택 조합의 공식 원본 지문과 다릅니다."));
@@ -512,7 +537,12 @@ fn install_verified_selection(root: &Path, set: PatchSet, manual: bool) -> Resul
         let filename = previous["backupFile"].as_str().map(str::to_owned);
         (path, filename)
     } else {
-        let path = data_root.join("original-app.asar");
+        let filename = if previous.is_some() {
+            backup_filename(&revision.fingerprint.app_version)
+        } else {
+            "original-app.asar".to_owned()
+        };
+        let path = data_root.join(&filename);
         if entry_exists(&path)? {
             if sha(&path)? != original_sha {
                 return Err(fail("기존 원본 백업이 현재 공식 원본과 다릅니다. 덮어쓰지 않습니다."));
@@ -520,7 +550,8 @@ fn install_verified_selection(root: &Path, set: PatchSet, manual: bool) -> Resul
         } else {
             copy_new(&source_file, &path)?;
         }
-        (path, None)
+        let recorded_name = (filename != "original-app.asar").then_some(filename);
+        (path, recorded_name)
     };
     if sha(&backup)? != original_sha {
         return Err(fail("선택 조합 설치 전 원본 백업 SHA-256 검증에 실패했습니다."));
@@ -802,12 +833,24 @@ pub fn inspect(root:&Path)->Status {
                 if state["version"]!=version
                     && state["patchVersion"]==PATCH_VERSION
                     && matches!(state["status"].as_str(),Some("UNPATCHED"|"APPLIED")) {
+                    let old_set = state_composition(&state)?;
+                    let old_revision = recorded_revision(&state, old_set)?;
+                    let old_fingerprint = old_revision.fingerprint;
                     let previous_backup=backup_for_state(&root,&state)?;
                     let expected=state["originalSha256"].as_str().unwrap_or("");
-                    if expected.len()==64 && sha(&previous_backup)?==expected
-                        && actual!=expected && replacements(&archive,&version).is_ok() {
+                    let old_record_matches = state["target"] == root.to_string_lossy().as_ref()
+                        && state["patchVersion"] == PATCH_VERSION
+                        && old_fingerprint.app_version == state["version"].as_str().unwrap_or("")
+                        && expected == old_fingerprint.original_sha256
+                        && (state["status"] != "APPLIED"
+                            || state["patchedSha256"].as_str() == Some(old_fingerprint.result_sha256));
+                    if old_record_matches
+                        && sha(&previous_backup)?==expected
+                        && actual != expected
+                        && patch_set::is_registered_official_source(&version, &actual)
+                        && replacements(&archive,&version).is_ok() {
                         let mut updated=Status::new("UNPATCHED",&version,
-                            "업데이트된 LilacAnime의 패치 연결 구조가 호환됩니다. 이전 원본 백업을 보존하며 새 버전용 백업으로 수동 적용할 수 있습니다.");
+                            "등록된 공식 LilacAnime 업데이트와 패치 구조를 확인했습니다. 이전 버전 백업은 유지되며 새 버전 원본 SHA를 별도로 백업합니다.");
                         updated.manually_uninstalled=state["status"]=="UNPATCHED";
                         return Ok(updated);
                     }
@@ -838,7 +881,11 @@ pub fn inspect(root:&Path)->Status {
                 if sha(&backup)?!=original {return Ok(Status::new("PARTIAL_OR_UNKNOWN",&version,"원본 ASAR 백업을 검증할 수 없습니다."));}
                 if state["compositionId"].is_string() {
                     let revision = recorded_revision(&state, composition)?;
-                    let latest = patch_set::latest_installable_revision(composition);
+                    let latest = patch_set::latest_installable_revision_for(
+                        composition,
+                        &version,
+                        original,
+                    );
                     let update_available = patch_set::new_install_allowed(composition)
                         && latest.is_some_and(|item| item.number > revision.number);
                     let status = if update_available {
@@ -898,9 +945,14 @@ pub fn inspect(root:&Path)->Status {
             .iter().any(|x|archive.contains(x)) {
             return Ok(Status::new("PARTIAL_OR_UNKNOWN",&version,"기존 패치 모듈은 있으나 검증된 패치 기록이 없습니다."));
         }
+        let actual_sha = actual.as_str();
+        if !patch_set::is_registered_official_source(&version, actual_sha) {
+            return Ok(Status::new("UNSUPPORTED",&version,
+                "LilacAnime 버전 또는 공식 원본 ASAR SHA-256이 등록되지 않아 신규 패치를 차단했습니다."));
+        }
         match replacements(&archive,&version) {
             Ok(_)=>Ok(Status::new("UNPATCHED",&version,
-                "버전 번호 제한 없이 패치 연결 구조와 원본 앱 식별을 확인했습니다.")),
+                "등록된 공식 원본 SHA-256과 패치 연결 구조를 확인했습니다.")),
             Err(err)=>Ok(Status::new("UNSUPPORTED",&version,err.to_string())),
         }
     })();
@@ -1014,74 +1066,11 @@ pub fn apply(root:&Path,manual:bool)->Result<Status>{
     if current.status=="APPLIED" {return Ok(Status::new("ALREADY_APPLIED",&current.version,"이미 패치되어 있습니다."));}
     if current.status!="UNPATCHED" {return Ok(current);}
     if current.manually_uninstalled && !manual {return Ok(current);}
-    assert_not_running()?;
-    // Repeat all identity and filesystem checks inside the write action.
-    let archive=Archive::open(&archive_path(&root))?;
-    let version=archive.version()?;
-    let changes=replacements(&archive,&version)?;
-    let original_sha=sha(&archive_path(&root))?;
-    let data_root=ensure_state_dir(&root)?;
-    let previous=read_state(&root)?;
-    let updated=previous.as_ref().is_some_and(|state|state["version"]!=version);
-    if updated {
-        let state=previous.as_ref().ok_or_else(||fail("이전 상태 기록이 없습니다."))?;
-        if !matches!(state["status"].as_str(),Some("UNPATCHED"|"APPLIED"))
-            || state["patchVersion"]!=PATCH_VERSION {
-            return Err(fail("이전 패치 상태가 검증되지 않아 버전 전환을 중단했습니다."));
-        }
-        let old_backup=backup_for_state(&root,state)?;
-        let old_sha=state["originalSha256"].as_str().unwrap_or("");
-        if old_sha.len()!=64 || sha(&old_backup)?!=old_sha {
-            return Err(fail("이전 원본 백업이 상태 기록과 다릅니다. 버전 전환을 중단했습니다."));
-        }
-        if original_sha==old_sha {
-            return Err(fail("앱 버전은 바뀌었지만 원본 해시가 동일합니다. 상태 기록을 확인해 주세요."));
-        }
-    }
-    let new_filename=if updated || previous.as_ref().is_some_and(|x|x["backupFile"].is_string()){
-        backup_filename(&version)
-    }else{"original-app.asar".into()};
-    let backup=data_root.join(&new_filename);
-    if backup.exists() {
-        if sha(&backup)?!=original_sha {return Err(fail("기존 백업이 현재 원본과 다릅니다. 덮어쓰지 않습니다."));}
-    }else {
-        copy_new(&archive_path(&root),&backup)?;
-        if sha(&backup)?!=original_sha {return Err(fail("새 원본 백업의 SHA-256 검증 실패"));}
-    }
-    let temp=root.join("resources").join("app.asar.dino-writing");
-    if temp.exists(){return Err(fail("이전 패치 임시 파일이 있어 중단합니다."));}
-    archive.write_modified(&temp,&changes)?;
-    // Pending record MUST exist before the first modification to app.asar.
-    let pending=data_root.join("pending.json");
-    if pending.exists() {return Err(fail("이전 패치 복구 기록이 남아 있습니다."));}
-    if sha(&archive_path(&root))?!=original_sha {return Err(fail("패치 준비 중 원본이 바뀌었습니다."));}
-    let new_sha=sha(&temp)?;
-    let at=Utc::now();
-    let state=json!({
-        "schemaVersion":1,
-        "target":root.to_string_lossy(),
-        "version":version,
-        "patchVersion":PATCH_VERSION,
-        "status":"APPLIED",
-        "originalSha256":original_sha,
-        "patchedSha256":new_sha,
-        "backupId":at.format("%Y%m%dT%H%M%SZ").to_string(),
-        "createdAt":at.to_rfc3339(),
-        "backupFile":if new_filename=="original-app.asar"{Value::Null}else{json!(new_filename)}
-    });
-    write_json_atomic(&pending,&state)?;
-    // From this point, never delete pending.json on failure.
-    fs::rename(&temp,archive_path(&root))?;
-    // Keep the pending recovery record intact on disk corruption or a
-    // partially completed replacement. Never acknowledge an unverified ASAR.
-    if sha(&archive_path(&root))?!=new_sha {
-        return Err(fail("패치 파일 교체 후 SHA-256 검증 실패. 복구 기록을 보존합니다."));
-    }
-    write_state(&root,&state)?;
-    fs::remove_file(&pending)?;
-    let after=inspect(&root);
-    if after.status!="APPLIED" {return Err(fail(format!("패치 후 상태 재검사 실패: {}",after.reason)));}
-    Ok(after)
+    apply_selection(
+        &root,
+        PatchSet::parse_id("01").map_err(fail)?,
+        manual,
+    )
 }
 
 pub fn apply_selection(root: &Path, set: PatchSet, manual: bool) -> Result<Status> {
@@ -1091,37 +1080,31 @@ pub fn apply_selection(root: &Path, set: PatchSet, manual: bool) -> Result<Statu
             "03 포함 조합의 신규 적용은 보류 중입니다. 기존 적용본은 해제하거나 01·02 지원 조합으로 변경할 수 있습니다.",
         ));
     }
-    let capability = patch_set::combination_capability(set);
-    if capability.manager_install != ManagerInstallSupport::Supported {
-        return Err(fail("선택한 패치 조합은 관리자 설치가 지원되지 않습니다."));
-    }
     let current = inspect(&root);
     if !matches!(current.status.as_str(), "UNPATCHED" | "APPLIED" | "REVISION_UPDATE_AVAILABLE") {
         return Ok(current);
     }
-    let legacy_single = set.id() == "01";
-    if legacy_single && current.version != patch_set::VERIFIED_APP_VERSION {
-        if current.status == "UNPATCHED" {
-            return apply(&root, manual);
-        }
-        // Preserve the established structural 01 route for supported app
-        // generations whose original SHA is not part of the fixed v0.5.65
-        // composition catalog. Preflight the exact legacy replacement before
-        // restoring anything, then keep both transaction steps journaled.
-        let state = read_state(&root)?.ok_or_else(|| fail("기존 01 적용 기록이 없습니다."))?;
-        let backup = backup_for_state(&root, &state)?;
-        let backup_archive = Archive::open(&backup)?;
-        if sha(&backup)? != state["originalSha256"].as_str().unwrap_or("")
-            || replacements(&backup_archive, &current.version).is_err()
+    let archive_file = archive_path(&root);
+    let installed_sha = sha(&archive_file)?;
+    let original_sha = if matches!(current.status.as_str(), "APPLIED" | "REVISION_UPDATE_AVAILABLE") {
+        let state = read_state(&root)?.ok_or_else(|| fail("기존 적용 기록이 없습니다."))?;
+        if state["target"] != root.to_string_lossy().as_ref()
+            || state["version"] != current.version
+            || state["status"] != "APPLIED"
+            || state["patchedSha256"].as_str() != Some(installed_sha.as_str())
         {
-            return Err(fail("기존 01 패치를 안전하게 재구성할 수 없어 조합 전환을 중단했습니다."));
+            return Err(fail("현재 설치 ASAR가 기존 적용 기록과 다릅니다. 조합 전환을 중단했습니다."));
         }
-        archive_transition_state(&root, &state)?;
-        let removed = uninstall(&root)?;
-        if removed.status != "UNPATCHED" {
-            return Err(fail(format!("기존 조합을 안전하게 해제하지 못했습니다: {}", removed.reason)));
-        }
-        return apply(&root, true);
+        state["originalSha256"]
+            .as_str()
+            .ok_or_else(|| fail("기존 적용 기록에 원본 SHA-256이 없습니다."))?
+            .to_owned()
+    } else {
+        installed_sha
+    };
+    let capability = patch_set::combination_capability_for(set, &current.version, &original_sha);
+    if capability.manager_install != ManagerInstallSupport::Supported {
+        return Err(fail("선택 조합은 현재 LilacAnime 버전과 원본 SHA-256에서 설치할 수 있도록 등록되지 않았습니다."));
     }
     install_verified_selection(&root, set, manual)
 }
@@ -1186,7 +1169,15 @@ pub fn review_recovery(root:&Path)->Result<Status>{
     if !valid_sha(original)||!valid_sha(patched)||original==patched {return Err(fail("복구 SHA-256 형식이 올바르지 않습니다."));}
     if pending["transactionType"] != "COMPOSITION_TRANSITION" {
         if pending["compositionId"].is_string() {
-            recorded_composition(&pending)?;
+            let composition = recorded_composition(&pending)?
+                .ok_or_else(|| fail("복구 기록의 패치 조합을 확인할 수 없습니다."))?;
+            let revision = recorded_revision(&pending, composition)?;
+            let fingerprint = revision.fingerprint;
+            if pending["version"] != fingerprint.app_version
+                || original != fingerprint.original_sha256
+                || patched != fingerprint.result_sha256 {
+                return Err(fail("복구 기록의 버전·원본·결과 지문이 등록 개정판과 다릅니다."));
+            }
         } else if pending.get("revisionId").is_some() || pending.get("revisionNumber").is_some() {
             return Err(fail("복구 기록에 조합 ID가 없는 개정판 정보가 있습니다."));
         }
@@ -1373,7 +1364,6 @@ fn review_composition_transition(
 ) -> Result<(PatchSet, PatchSet)> {
     if pending["transactionType"] != "COMPOSITION_TRANSITION"
         || pending["status"] != "APPLIED"
-        || pending["version"] != patch_set::VERIFIED_APP_VERSION
     {
         return Err(fail("패치 조합 전환 저널의 형식이 올바르지 않습니다."));
     }
@@ -1381,6 +1371,9 @@ fn review_composition_transition(
         .ok_or_else(|| fail("전환 대상 패치 조합이 기록되지 않았습니다."))?;
     let target_revision = recorded_revision(pending, target_set)?;
     let target_fingerprint = target_revision.fingerprint;
+    if pending["version"] != target_fingerprint.app_version {
+        return Err(fail("패치 조합 전환 저널의 버전이 등록 대상 개정판과 다릅니다."));
+    }
     let previous = pending["previousState"]
         .as_object()
         .map(|_| &pending["previousState"])
@@ -1947,6 +1940,173 @@ mod versionless_tests {
         else {std::env::remove_var("APPDATA");}
         let _=fs::remove_dir_all(dir);
         result
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "isolated official v0.5.65 to v0.5.67 patch transition and restore verification"]
+    fn isolated_official_v065_to_v067_install_transition_and_restore_keeps_versioned_backups() -> Result<()> {
+        use std::ffi::OsString;
+
+        struct RestoreEnv(Option<OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                if let Some(value) = self.0.take() {
+                    env::set_var("APPDATA", value);
+                } else {
+                    env::remove_var("APPDATA");
+                }
+            }
+        }
+
+        let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
+        let evidence_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../validation-evidence")
+            .canonicalize()?;
+        let run_root = env::var_os("DINO_V067_COMPAT_E2E_ROOT")
+            .map(PathBuf::from)
+            .ok_or_else(|| fail("isolated v0.5.67 E2E evidence directory was not provided"))?;
+        let run_parent = run_root
+            .parent()
+            .ok_or_else(|| fail("isolated E2E root must be directly under validation-evidence"))?
+            .canonicalize()?;
+        if run_parent != evidence_root || run_root.file_name().is_none() || entry_exists(&run_root)? {
+            return Err(fail("isolated E2E root must be a new direct child of validation-evidence"));
+        }
+        fs::create_dir(&run_root)?;
+        let run_root = run_root.canonicalize()?;
+        if !run_root.starts_with(&evidence_root) {
+            return Err(fail("isolated E2E root escaped the repository evidence directory"));
+        }
+
+        let official_v065 = evidence_root.join("current/02/original.asar");
+        let official_v067 = evidence_root.join("lilacanime-v0.5.67-official-source/app.asar");
+        asar::file_only(&official_v065)?;
+        asar::file_only(&official_v067)?;
+        if sha(&official_v065)? != patch_set::OFFICIAL_V065_SHA256
+            || sha(&official_v067)? != patch_set::OFFICIAL_V067_SHA256
+        {
+            return Err(fail("official source ASAR SHA-256 does not match its version registration"));
+        }
+
+        let profile = run_root.join("isolated-appdata");
+        fs::create_dir(&profile)?;
+        let unrelated = profile.join("user-settings-sentinel.json");
+        fs::write(&unrelated, br#"{"testOnly":"must remain unchanged"}"#)?;
+        let unrelated_sha = sha(&unrelated)?;
+        let previous_appdata = RestoreEnv(env::var_os("APPDATA"));
+        env::set_var("APPDATA", &profile);
+
+        let install = run_root.join("install-copy");
+        let resources = install.join("resources");
+        fs::create_dir_all(&resources)?;
+        fs::write(install.join("LilacAnime.exe"), b"isolated test fixture only")?;
+        let archive_file = resources.join("app.asar");
+        fs::copy(&official_v065, &archive_file)?;
+        let root = installed_root(&install)?;
+        let original_v065_sha = sha(&archive_file)?;
+        let first_set = PatchSet::parse_id("01+02").map_err(fail)?;
+        let first = apply_selection(&root, first_set, true)?;
+        assert_eq!(first.status, "APPLIED", "{}", first.reason);
+        assert_eq!(first.version, patch_set::VERIFIED_APP_VERSION);
+        assert_eq!(first.revision_id.as_deref(), Some("r17"));
+        assert_eq!(sha(&archive_file)?, patch_set::PATCH_01_02_V065_R17_SHA256);
+
+        let state_directory = state_root(&root)?;
+        let old_backup = state_directory.join("original-app.asar");
+        let old_state_file = state_directory.join("state.json");
+        let old_state_bytes = fs::read(&old_state_file)?;
+        assert_eq!(sha(&old_backup)?, original_v065_sha);
+
+        // Simulate only the official application updater replacing app.asar.
+        fs::copy(&official_v067, &archive_file)?;
+        let reassessed = inspect(&root);
+        assert_eq!(reassessed.status, "UNPATCHED", "{}", reassessed.reason);
+        assert_eq!(reassessed.version, patch_set::VERIFIED_APP_V067_VERSION);
+        assert_eq!(sha(&archive_file)?, patch_set::OFFICIAL_V067_SHA256);
+        assert_eq!(sha(&old_backup)?, patch_set::OFFICIAL_V065_SHA256);
+        assert_eq!(fs::read(&old_state_file)?, old_state_bytes);
+
+        let v067_set = PatchSet::parse_id("01+02").map_err(fail)?;
+        let installed = apply_selection(&root, v067_set, true)?;
+        assert_eq!(installed.status, "APPLIED", "{}", installed.reason);
+        assert_eq!(installed.version, patch_set::VERIFIED_APP_V067_VERSION);
+        assert_eq!(installed.revision_id.as_deref(), Some("r17"));
+        assert_eq!(sha(&archive_file)?, patch_set::PATCH_01_02_V067_R17_SHA256);
+        let v067_backup = state_directory.join(backup_filename(patch_set::VERIFIED_APP_V067_VERSION));
+        assert_eq!(sha(&v067_backup)?, patch_set::OFFICIAL_V067_SHA256);
+        assert_eq!(sha(&old_backup)?, patch_set::OFFICIAL_V065_SHA256);
+        assert_eq!(fs::read(&old_state_file)?, old_state_bytes);
+
+        let same = apply_selection(&root, v067_set, true)?;
+        assert_eq!(same.status, "ALREADY_APPLIED");
+
+        for (set_id, revision_id, result_sha) in [
+            ("01", "r10", patch_set::PATCH_01_V067_R10_SHA256),
+            ("02", "r8", patch_set::PATCH_02_V067_R8_SHA256),
+        ] {
+            let set = PatchSet::parse_id(set_id).map_err(fail)?;
+            let status = apply_selection(&root, set, true)?;
+            assert_eq!(status.status, "APPLIED", "{set_id}: {}", status.reason);
+            assert_eq!(status.version, patch_set::VERIFIED_APP_V067_VERSION);
+            assert_eq!(status.composition_id.as_deref(), Some(set_id));
+            assert_eq!(status.revision_id.as_deref(), Some(revision_id));
+            assert_eq!(sha(&archive_file)?, result_sha);
+            assert_eq!(sha(&v067_backup)?, patch_set::OFFICIAL_V067_SHA256);
+            assert_eq!(sha(&old_backup)?, patch_set::OFFICIAL_V065_SHA256);
+            assert_eq!(fs::read(&old_state_file)?, old_state_bytes);
+        }
+
+        let active = read_state(&root)?.ok_or_else(|| fail("v0.5.67 state record is missing"))?;
+        assert_eq!(active["version"], patch_set::VERIFIED_APP_V067_VERSION);
+        assert_eq!(active["backupFile"], backup_filename(patch_set::VERIFIED_APP_V067_VERSION));
+        assert_eq!(uninstall(&root)?.status, "UNPATCHED");
+        assert_eq!(sha(&archive_file)?, patch_set::OFFICIAL_V067_SHA256);
+        assert_eq!(sha(&v067_backup)?, patch_set::OFFICIAL_V067_SHA256);
+        assert_eq!(sha(&old_backup)?, patch_set::OFFICIAL_V065_SHA256);
+        assert_eq!(fs::read(&old_state_file)?, old_state_bytes);
+        assert_eq!(sha(&unrelated)?, unrelated_sha);
+
+        let unsupported_root = run_root.join("unregistered-version-copy");
+        let unsupported_resources = unsupported_root.join("resources");
+        fs::create_dir_all(&unsupported_resources)?;
+        fs::write(unsupported_root.join("LilacAnime.exe"), b"isolated test fixture only")?;
+        let unsupported_archive = unsupported_resources.join("app.asar");
+        fixture(&unsupported_archive, "0.5.66", false)?;
+        let unsupported_before = sha(&unsupported_archive)?;
+        let unsupported = inspect(&unsupported_root);
+        assert_eq!(unsupported.status, "UNSUPPORTED");
+        let rejected = apply_selection(
+            &unsupported_root,
+            PatchSet::parse_id("01+02").map_err(fail)?,
+            true,
+        )?;
+        assert_eq!(rejected.status, "UNSUPPORTED");
+        assert_eq!(sha(&unsupported_archive)?, unsupported_before);
+        assert!(!state_root(&installed_root(&unsupported_root)?)?.exists());
+
+        fs::write(
+            run_root.join("v067-compatibility-results.json"),
+            serde_json::to_vec_pretty(&json!({
+                "v065OfficialSha256": original_v065_sha,
+                "v065PatchRevision": "01+02 r17",
+                "officialUpdateReassessment": reassessed.status,
+                "v067OfficialSha256": patch_set::OFFICIAL_V067_SHA256,
+                "v067RegisteredCompositions": [
+                    {"set":"01","revision":"r10","sha256":patch_set::PATCH_01_V067_R10_SHA256},
+                    {"set":"02","revision":"r8","sha256":patch_set::PATCH_02_V067_R8_SHA256},
+                    {"set":"01+02","revision":"r17","sha256":patch_set::PATCH_01_02_V067_R17_SHA256}
+                ],
+                "transitions": ["01+02", "01", "02", "01+02"],
+                "v067RestoreSha256": sha(&archive_file)?,
+                "v065BackupPreservedSha256": sha(&old_backup)?,
+                "v067BackupPreservedSha256": sha(&v067_backup)?,
+                "unregisteredVersion":"0.5.66",
+                "unrelatedSettingsSha256": unrelated_sha
+            }))?,
+        )?;
+        drop(previous_appdata);
+        Ok(())
     }
 
     #[cfg(windows)]

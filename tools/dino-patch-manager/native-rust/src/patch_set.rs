@@ -7,6 +7,30 @@
 pub const VERIFIED_APP_VERSION: &str = "0.5.65";
 pub const OFFICIAL_V065_SHA256: &str =
     "9A5BBCDDDA592F173D6E1C5BC01AC0BBBEC8D003C40CB3A4113AFB307A08DA12";
+pub const VERIFIED_APP_V067_VERSION: &str = "0.5.67";
+pub const OFFICIAL_V067_SHA256: &str =
+    "5C48586F0DC7A2F00A099315D8915813590DA25533B0E6861B32A6E139A89786";
+pub const PATCH_01_V067_R10_SHA256: &str =
+    "8B058B63548270BC1D509618DA4AD1809D43D9566B70BD0137DCC647F551369D";
+pub const PATCH_02_V067_R8_SHA256: &str =
+    "B978A6E26487A608EDFFBB332B886CBC734A57D0EB5E580CF49E9E7D10A00E1F";
+pub const PATCH_01_02_V067_R17_SHA256: &str =
+    "D1A83F33138D168CAE199EA9AC52F7573D923BE8829F478BE3E560105F8CECD3";
+
+/// Exact official ASAR identities supported by this manager. A version string
+/// alone never authorizes a patch; the whole archive SHA-256 must match too.
+pub fn official_source_sha256(app_version: &str) -> Option<&'static str> {
+    match app_version {
+        VERIFIED_APP_VERSION => Some(OFFICIAL_V065_SHA256),
+        VERIFIED_APP_V067_VERSION => Some(OFFICIAL_V067_SHA256),
+        _ => None,
+    }
+}
+
+pub fn is_registered_official_source(app_version: &str, original_sha256: &str) -> bool {
+    official_source_sha256(app_version)
+        .is_some_and(|expected| expected.eq_ignore_ascii_case(original_sha256))
+}
 pub const PATCH_01_V065_R1_SHA256: &str =
     "E4B53CA6EFF1C54D5057CCDE1AAC9382B0C1F2EC9612F484968D5C41A6C600B8";
 pub const PATCH_01_V065_R2_SHA256: &str =
@@ -1046,7 +1070,7 @@ pub fn resolve_registered_revision(
     result_sha256: &str,
 ) -> Option<PatchRevision> {
     resolve_revision_in(
-        &registered_revisions(set),
+        &registered_revisions_for(set, app_version),
         revision_id,
         app_version,
         original_sha256,
@@ -1059,6 +1083,80 @@ pub fn latest_installable_revision(set: PatchSet) -> Option<PatchRevision> {
         .into_iter()
         .filter(|revision| revision.installable)
         .max_by_key(|revision| revision.number)
+}
+
+/// Revisions known for a supported app generation. v0.5.65 keeps its complete
+/// historical registry. v0.5.67 registers only the current feature revisions,
+/// each with a distinct output fingerprint generated from the pinned source.
+pub fn registered_revisions_for(set: PatchSet, app_version: &str) -> Vec<PatchRevision> {
+    if app_version == VERIFIED_APP_VERSION {
+        return registered_revisions(set);
+    }
+    if app_version != VERIFIED_APP_V067_VERSION || !new_install_allowed(set) {
+        return Vec::new();
+    }
+
+    let Some(mut revision) = latest_installable_revision(set) else {
+        return Vec::new();
+    };
+    let Some(result_sha256) = v067_result_sha256(set) else {
+        return Vec::new();
+    };
+    if !is_sha256(result_sha256) {
+        return Vec::new();
+    }
+    revision.fingerprint = KnownFingerprint {
+        app_version: VERIFIED_APP_V067_VERSION,
+        original_sha256: OFFICIAL_V067_SHA256,
+        result_sha256,
+        changed_files: revision.fingerprint.changed_files,
+        evidence: "공식 v0.5.67 원본 SHA 및 생성 ASAR SHA를 고정한 버전별 패치 등록",
+    };
+    vec![revision]
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn v067_result_sha256(set: PatchSet) -> Option<&'static str> {
+    match set.0 {
+        PatchSet::PATCH_01 => Some(PATCH_01_V067_R10_SHA256),
+        PatchSet::PATCH_02 => Some(PATCH_02_V067_R8_SHA256),
+        PatchSet::PATCH_01_02 => Some(PATCH_01_02_V067_R17_SHA256),
+        _ => None,
+    }
+}
+
+/// Latest verified installable revision for this exact official source.
+pub fn latest_installable_revision_for(
+    set: PatchSet,
+    app_version: &str,
+    original_sha256: &str,
+) -> Option<PatchRevision> {
+    if !is_registered_official_source(app_version, original_sha256) {
+        return None;
+    }
+    registered_revisions_for(set, app_version)
+        .into_iter()
+        .filter(|revision| revision.installable)
+        .max_by_key(|revision| revision.number)
+}
+
+pub fn combination_capability_for(
+    set: PatchSet,
+    app_version: &str,
+    original_sha256: &str,
+) -> CombinationCapability {
+    let mut capability = combination_capability(set);
+    let fingerprint = latest_installable_revision_for(set, app_version, original_sha256)
+        .map(|revision| revision.fingerprint);
+    capability.fingerprint = fingerprint;
+    if fingerprint.is_none() || !new_install_allowed(set) {
+        capability.generation = GenerationSupport::None;
+        capability.manager_install = ManagerInstallSupport::Unsupported;
+    }
+    capability
 }
 
 fn revision_update_available(
@@ -1171,8 +1269,11 @@ pub fn verify_candidate(candidate: CandidateManifest<'_>) -> CandidateCheck {
     let Ok(set) = PatchSet::parse_id(candidate.combination_id) else {
         return CandidateCheck::InvalidCombinationId;
     };
-    let revisions = registered_revisions(set);
-    if combination_capability(set).generation == GenerationSupport::None {
+    if official_source_sha256(candidate.app_version).is_none() {
+        return CandidateCheck::UnsupportedVersion;
+    }
+    let revisions = registered_revisions_for(set, candidate.app_version);
+    if combination_capability(set).generation == GenerationSupport::None || revisions.is_empty() {
         return CandidateCheck::NoVerifiedOutput;
     }
     if candidate
@@ -1194,7 +1295,7 @@ pub fn verify_candidate(candidate: CandidateManifest<'_>) -> CandidateCheck {
             )
         })
         .copied()
-        .or_else(|| latest_installable_revision(set));
+        .or_else(|| revisions.iter().copied().max_by_key(|revision| revision.number));
     let Some(fingerprint) = expected_revision.map(|revision| revision.fingerprint) else {
         return CandidateCheck::NoVerifiedOutput;
     };
@@ -1244,7 +1345,15 @@ pub fn candidate_manager_install_supported(candidate: CandidateManifest<'_>) -> 
         return false;
     };
     revision.installable
-        && latest_installable_revision(set).is_some_and(|latest| latest.id == revision.id)
+        && latest_installable_revision_for(
+            set,
+            candidate.app_version,
+            candidate.original_sha256,
+        )
+        .is_some_and(|latest| {
+            latest.id == revision.id
+                && latest.fingerprint.result_sha256 == revision.fingerprint.result_sha256
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1349,7 +1458,7 @@ pub fn classify_current(desired: PatchSet, current: CurrentInstall<'_>) -> Manag
                     if new_install_allowed(installed_set)
                         && revision_update_available(
                             installed_revision,
-                            &registered_revisions(installed_set),
+                            &registered_revisions_for(installed_set, record.app_version),
                         )
                     {
                         ManagerState::RevisionUpdateAvailable
@@ -1376,12 +1485,17 @@ pub fn classify_current(desired: PatchSet, current: CurrentInstall<'_>) -> Manag
         if current.has_unrecorded_patch_modules {
             return ManagerState::Unknown;
         }
-        if current.app_version != VERIFIED_APP_VERSION
-            || !current.actual_sha256.eq_ignore_ascii_case(OFFICIAL_V065_SHA256)
-        {
+        if !is_registered_official_source(current.app_version, current.actual_sha256) {
             return ManagerState::Unknown;
         }
-        if combination_capability(desired).manager_install != ManagerInstallSupport::Supported {
+        if combination_capability_for(
+            desired,
+            current.app_version,
+            current.actual_sha256,
+        )
+        .manager_install
+            != ManagerInstallSupport::Supported
+        {
             return ManagerState::UnsupportedCombination;
         }
         ManagerState::NotApplied
@@ -1591,6 +1705,85 @@ mod tests {
                 assert_eq!(selection.manager_install_supported(), install_allowed);
             }
         }
+    }
+
+    #[test]
+    fn official_v067_registers_only_exact_latest_01_02_outputs() {
+        assert_eq!(official_source_sha256(VERIFIED_APP_VERSION), Some(OFFICIAL_V065_SHA256));
+        assert_eq!(official_source_sha256(VERIFIED_APP_V067_VERSION), Some(OFFICIAL_V067_SHA256));
+        assert!(is_registered_official_source(VERIFIED_APP_V067_VERSION, OFFICIAL_V067_SHA256));
+        assert!(!is_registered_official_source(VERIFIED_APP_V067_VERSION, OFFICIAL_V065_SHA256));
+        assert!(!is_registered_official_source("0.5.66", OFFICIAL_V067_SHA256));
+
+        for (id, expected_revision, expected_sha) in [
+            ("01", "r10", PATCH_01_V067_R10_SHA256),
+            ("02", "r8", PATCH_02_V067_R8_SHA256),
+            ("01+02", "r17", PATCH_01_02_V067_R17_SHA256),
+        ] {
+            let set = PatchSet::parse_id(id).unwrap();
+            let revisions = registered_revisions_for(set, VERIFIED_APP_V067_VERSION);
+            assert_eq!(revisions.len(), 1, "{id}");
+            let revision = revisions[0];
+            assert_eq!(revision.id, expected_revision, "{id}");
+            assert_eq!(revision.fingerprint.app_version, VERIFIED_APP_V067_VERSION);
+            assert_eq!(revision.fingerprint.original_sha256, OFFICIAL_V067_SHA256);
+            assert_eq!(revision.fingerprint.result_sha256, expected_sha);
+            assert_eq!(
+                latest_installable_revision_for(set, VERIFIED_APP_V067_VERSION, OFFICIAL_V067_SHA256),
+                Some(revision),
+                "{id}"
+            );
+            assert_eq!(
+                combination_capability_for(set, VERIFIED_APP_V067_VERSION, OFFICIAL_V067_SHA256)
+                    .manager_install,
+                ManagerInstallSupport::Supported,
+                "{id}"
+            );
+            let candidate = CandidateManifest {
+                combination_id: id,
+                revision_id: Some(revision.id),
+                app_version: VERIFIED_APP_V067_VERSION,
+                original_sha256: OFFICIAL_V067_SHA256,
+                result_sha256: expected_sha,
+                changed_files: revision.fingerprint.changed_files,
+            };
+            assert_eq!(verify_candidate(candidate), CandidateCheck::VerifiedKnownOutput, "{id}");
+            assert!(candidate_manager_install_supported(candidate), "{id}");
+
+            let wrong_source = CandidateManifest {
+                original_sha256: OFFICIAL_V065_SHA256,
+                ..candidate
+            };
+            assert_ne!(verify_candidate(wrong_source), CandidateCheck::VerifiedKnownOutput, "{id}");
+            assert!(!candidate_manager_install_supported(wrong_source), "{id}");
+            let wrong_result = CandidateManifest {
+                result_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+                ..candidate
+            };
+            assert_ne!(verify_candidate(wrong_result), CandidateCheck::VerifiedKnownOutput, "{id}");
+            assert!(!candidate_manager_install_supported(wrong_result), "{id}");
+        }
+
+        let patch03 = PatchSet::parse_id("03").unwrap();
+        assert!(registered_revisions_for(patch03, VERIFIED_APP_V067_VERSION).is_empty());
+        assert_eq!(
+            combination_capability_for(patch03, VERIFIED_APP_V067_VERSION, OFFICIAL_V067_SHA256)
+                .manager_install,
+            ManagerInstallSupport::Unsupported
+        );
+        assert!(registered_revisions_for(PatchSet::parse_id("01+03").unwrap(), VERIFIED_APP_V067_VERSION).is_empty());
+
+        // v0.5.65 historical revisions remain untouched and version-scoped.
+        assert_eq!(registered_revisions_for(PatchSet::parse_id("01").unwrap(), VERIFIED_APP_VERSION).len(), 10);
+        assert_eq!(registered_revisions_for(PatchSet::parse_id("02").unwrap(), VERIFIED_APP_VERSION).len(), 8);
+        assert_eq!(registered_revisions_for(PatchSet::parse_id("01+02").unwrap(), VERIFIED_APP_VERSION).len(), 17);
+        assert!(resolve_registered_revision(
+            PatchSet::parse_id("01").unwrap(),
+            Some("r10"),
+            VERIFIED_APP_V067_VERSION,
+            OFFICIAL_V065_SHA256,
+            PATCH_01_V067_R10_SHA256,
+        ).is_none());
     }
 
     #[test]
