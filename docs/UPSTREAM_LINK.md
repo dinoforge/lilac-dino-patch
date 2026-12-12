@@ -5,7 +5,7 @@
 - 공식 원본: [whispelyn-byte/LilacAnime-desktop](https://github.com/whispelyn-byte/LilacAnime-desktop)
 - DinoPatch: [dinoforge/lilac-dino-patch](https://github.com/dinoforge/lilac-dino-patch)
 - DinoPatch는 독립적으로 배포되는 비공식 패치 관리자이며 LilacAnime의 공식 제품이나 대체 앱이 아닙니다.
-- 현재 공개 정식 릴리스는 [v0.2.0](https://github.com/dinoforge/lilac-dino-patch/releases/tag/dino-v0.2.0)입니다.
+- 현재 공개 정식 릴리스는 [v0.2.1](https://github.com/dinoforge/lilac-dino-patch/releases/tag/dino-v0.2.1)입니다.
 
 ## 로컬 Git remote 연결 (선택)
 
@@ -23,7 +23,7 @@ git remote -v
 
 ## 호환성 기준
 
-- 호환성 및 패치 지문은 공식 LilacAnime v0.5.65 원본 `app.asar`를 기준으로 관리합니다. 공개 릴리스와 현재 지원 조합은 [사용자 안내](USER_GUIDE.md) 및 [v0.2.0 릴리스 기록](releases/dino-v0.2.0.md)을 확인하세요.
+- v0.2.1은 검증된 공식 v0.5.65 및 v0.5.67 `app.asar`의 정확한 버전·전체 SHA-256별 패치 지문을 관리합니다. 설치 가능한 조합은 각 버전의 01·02·01+02로 제한됩니다. 자세한 해시와 미검증 동작은 [사용자 안내](USER_GUIDE.md)와 [v0.2.1 릴리스 기록](releases/dino-v0.2.1.md)을 확인하세요.
 - 버전 문자열만으로 호환성을 승인하지 않습니다. 원본 지문, 필요한 구조, 설치 기록과 백업 검사가 실패하면 적용을 차단합니다.
 - 원본 Git blob과 Windows 작업 파일은 줄바꿈 차이로 바이트가 다를 수 있습니다. 지문 검사를 비활성화하지 말고 검증된 원본 기준을 사용합니다.
 

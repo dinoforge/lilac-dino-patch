@@ -4,7 +4,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
 
-const OFFICIAL_SHA: &str = "9A5BBCDDDA592F173D6E1C5BC01AC0BBBEC8D003C40CB3A4113AFB307A08DA12";
 const OFFICIAL_FLIX_PROXY_SHA: &str = "CCD07D3801656113904F47EA863454D32FAB53B20F8B1A93817FFCB3A3BCA4B9";
 const COMBINED_FEATURES: [&str; 3] = ["01", "02", "03"];
 const APP: &str = include_str!("../../../../src/app.js");
@@ -63,10 +62,15 @@ fn sha256_bytes(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02X}")).collect()
 }
 
-fn revision_id(set: PatchSet, changed_files: &BTreeMap<String, Vec<u8>>) -> String {
+fn revision_id(
+    set: PatchSet,
+    app_version: &str,
+    original_sha256: &str,
+    changed_files: &BTreeMap<String, Vec<u8>>,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"dino-patch-preview-revision-v1\n");
-    hasher.update(format!("source-version=0.5.65\nsource-sha256={OFFICIAL_SHA}\ncomposition={}\n", set.id()));
+    hasher.update(format!("source-version={app_version}\nsource-sha256={original_sha256}\ncomposition={}\n", set.id()));
     for (path, bytes) in changed_files {
         let file_sha = sha256_bytes(bytes);
         hasher.update(format!("{}:{path}:{file_sha}\n", path.len()));
@@ -82,10 +86,19 @@ fn changed_file_hashes(changed_files: &BTreeMap<String, Vec<u8>>) -> Vec<Value> 
     })).collect()
 }
 
-fn registered_revision(set: PatchSet, output_sha256: &str) -> Option<Value> {
-    crate::patch_set::registered_revisions(set)
-        .into_iter()
-        .find(|revision| output_sha256.eq_ignore_ascii_case(revision.fingerprint.result_sha256))
+fn registered_revision(
+    set: PatchSet,
+    app_version: &str,
+    original_sha256: &str,
+    output_sha256: &str,
+) -> Option<Value> {
+    crate::patch_set::resolve_registered_revision(
+        set,
+        None,
+        app_version,
+        original_sha256,
+        output_sha256,
+    )
         .map(|revision| json!({
             "label": revision.id,
             "classification": if revision.number == 1 { "REGISTERED_LEGACY" } else { "REGISTERED_VERIFIED" },
@@ -389,12 +402,13 @@ fn add_korean_catalog_search(changes: &mut BTreeMap<String, Vec<u8>>) -> Result<
 }
 
 pub(crate) fn compose_selection(archive: &Archive, set: PatchSet) -> Result<BTreeMap<String, Vec<u8>>> {
+    let version = archive.version()?;
     if set.contains(PatchId::AdultOnlyTab)
         && archive.files().contains(&"electron/adult-catalog-metadata.cjs") {
         return Err(fail("공식 원본에 야애니 메타데이터 모듈이 이미 있어 덮어쓸 수 없습니다."));
     }
     let mut changes = if set.contains(PatchId::IntegratedSearchProviderSwitch) {
-        transaction::replacements(archive, "0.5.65")?
+        transaction::replacements(archive, &version)?
     } else {
         BTreeMap::new()
     };
@@ -423,8 +437,11 @@ pub fn export(input: &Path, output: &Path) -> Result<Value> {
 }
 
 pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Value> {
-    if transaction::sha(input)? != OFFICIAL_SHA {
-        return Err(fail("공식 v0.5.65 원본 ASAR SHA-256이 일치하지 않습니다."));
+    let input_archive = Archive::open(input)?;
+    let version = input_archive.version()?;
+    let original_sha = transaction::sha(input)?;
+    if !crate::patch_set::is_registered_official_source(&version, &original_sha) {
+        return Err(fail(format!("공식 LilacAnime v{version} 원본 ASAR SHA-256이 등록된 지문과 일치하지 않습니다.")));
     }
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| fail("새 검증 폴더의 절대 경로를 지정하세요."))?;
@@ -435,11 +452,11 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
     fs::create_dir(output)?;
     let original = output.join("original.asar");
     fs::copy(input, &original)?;
-    if transaction::sha(&original)? != OFFICIAL_SHA {
+    if transaction::sha(&original)? != original_sha {
         return Err(fail("원본 복사본의 SHA-256이 일치하지 않습니다."));
     }
     let archive = Archive::open(&original)?;
-    transaction::verify_identity(&archive, "0.5.65")?;
+    transaction::verify_identity(&archive, &version)?;
     let changes = compose_selection(&archive, set)?;
     let staged = output.join("combined.asar.pending");
     archive.write_modified(&staged, &changes)?;
@@ -457,9 +474,9 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
         .filter(|id| set.contains(*id))
         .map(PatchId::code)
         .collect();
-    let registered = registered_revision(set, &patched_sha);
+    let registered = registered_revision(set, &version, &original_sha, &patched_sha);
     let revision = json!({
-        "id": revision_id(set, &changes),
+        "id": revision_id(set, &version, &original_sha, &changes),
         "registered": registered.is_some(),
         "legacyRevision": registered.as_ref().and_then(|value| value["label"].as_str()),
         "classification": registered.as_ref().and_then(|value| value["classification"].as_str()).unwrap_or("UNREGISTERED_PREVIEW"),
@@ -468,9 +485,9 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
     });
     let receipt = json!({
         "receiptSchemaVersion": RECEIPT_SCHEMA_VERSION,
-        "status":"EXPORTED", "version":"0.5.65", "compositionId":composition_id,
+        "status":"EXPORTED", "version":version, "compositionId":composition_id,
         "features":features, "installable":false,
-        "originalSha256":OFFICIAL_SHA, "combinedSha256":patched_sha,
+        "originalSha256":original_sha, "combinedSha256":patched_sha,
         "changedFiles":changes.keys().collect::<Vec<_>>(),
         "revision": revision
     });
@@ -490,8 +507,10 @@ fn receipt_schema(receipt: &Value) -> Result<u64> {
 
 fn receipt_set(receipt: &Value) -> Result<PatchSet> {
     let schema = receipt_schema(receipt)?;
-    if receipt["status"] != "EXPORTED" || receipt["version"] != "0.5.65"
-        || receipt["originalSha256"] != OFFICIAL_SHA
+    let version = receipt["version"].as_str().ok_or_else(|| fail("프리뷰 원본 버전이 없습니다."))?;
+    let original_sha = receipt["originalSha256"].as_str().ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
+    if receipt["status"] != "EXPORTED"
+        || !crate::patch_set::is_registered_official_source(version, original_sha)
         || !matches!(schema, 1 | RECEIPT_SCHEMA_VERSION)
         || (schema == RECEIPT_SCHEMA_VERSION && receipt.get("installable") != Some(&Value::Bool(false)))
         || receipt.get("installable").is_some_and(|value| value != &Value::Bool(false)) {
@@ -554,10 +573,12 @@ fn validate_revision_receipt(receipt: &Value, set: PatchSet, archive: &Archive, 
         changed.insert(path.to_owned(), bytes);
     }
 
-    if revision_id_expected != revision_id(set, &changed) {
+    let version = receipt["version"].as_str().ok_or_else(|| fail("프리뷰 원본 버전이 없습니다."))?;
+    let original_sha = receipt["originalSha256"].as_str().ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
+    if revision_id_expected != revision_id(set, version, original_sha, &changed) {
         return Err(fail("패치 개정판 ID가 파일 지문과 다릅니다."));
     }
-    let registered = registered_revision(set, digest);
+    let registered = registered_revision(set, version, original_sha, digest);
     let expected_label = registered.as_ref().and_then(|value| value["label"].as_str());
     let expected_classification = registered.as_ref().and_then(|value| value["classification"].as_str())
         .unwrap_or("UNREGISTERED_PREVIEW");
@@ -580,7 +601,9 @@ fn validate_selection_receipt(
     if receipt_schema(receipt)? != RECEIPT_SCHEMA_VERSION {
         return Ok(());
     }
-    transaction::verify_identity(original, "0.5.65")?;
+    let version = receipt["version"].as_str().ok_or_else(|| fail("프리뷰 원본 버전이 없습니다."))?;
+    let original_sha = receipt["originalSha256"].as_str().ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
+    transaction::verify_identity(original, version)?;
     let recorded_paths: Vec<&str> = receipt["changedFiles"].as_array()
         .ok_or_else(|| fail("변경 파일 목록이 없습니다."))?
         .iter()
@@ -590,10 +613,13 @@ fn validate_selection_receipt(
     // A registered historical receipt must be checked against its pinned
     // revision manifest. Re-composing it with today's source would silently
     // make legitimate r1 receipts unreadable after an r2 update.
-    let registered = crate::patch_set::registered_revisions(set)
+    let registered = crate::patch_set::registered_revisions_for(set, version)
         .into_iter()
-        .find(|revision| digest.eq_ignore_ascii_case(revision.fingerprint.result_sha256));
-    let latest = crate::patch_set::latest_installable_revision(set);
+        .find(|revision| {
+            original_sha.eq_ignore_ascii_case(revision.fingerprint.original_sha256)
+                && digest.eq_ignore_ascii_case(revision.fingerprint.result_sha256)
+        });
+    let latest = crate::patch_set::latest_installable_revision_for(set, version, original_sha);
     if let (Some(revision), Some(latest)) = (registered, latest) {
         if revision.number < latest.number {
             let expected_paths = revision.fingerprint.changed_files;
@@ -634,7 +660,7 @@ fn receipt_digest(receipt: &Value) -> Result<&str> {
     let digest = receipt["combinedSha256"].as_str()
         .filter(|hash| hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_digit() || (b'A'..=b'F').contains(&c)))
         .ok_or_else(|| fail("통합 ASAR 지문 형식이 잘못됐습니다."))?;
-    if digest == OFFICIAL_SHA {
+    if digest.eq_ignore_ascii_case(receipt["originalSha256"].as_str().unwrap_or("")) {
         return Err(fail("통합 ASAR 지문이 공식 원본과 같습니다."));
     }
     Ok(digest)
@@ -652,7 +678,8 @@ pub fn verify_export(directory: &Path) -> Result<Value> {
     let digest = receipt_digest(&receipt)?;
     let original_path = directory.join("original.asar");
     let combined_path = directory.join("combined.asar");
-    if transaction::sha(&original_path)? != OFFICIAL_SHA || transaction::sha(&combined_path)? != digest {
+    let original_sha = receipt["originalSha256"].as_str().ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
+    if transaction::sha(&original_path)? != original_sha || transaction::sha(&combined_path)? != digest {
         return Err(fail("통합 ASAR 또는 원본 복사본의 지문이 기록과 다릅니다."));
     }
     let original = Archive::open(&original_path)?;
@@ -663,7 +690,7 @@ pub fn verify_export(directory: &Path) -> Result<Value> {
         "status":"PREVIEW_HASHES_MATCH", "installable":false,
         "compositionId":set.id(),
         "features":PatchId::ALL.into_iter().filter(|id| set.contains(*id)).map(PatchId::code).collect::<Vec<_>>(),
-        "originalSha256":OFFICIAL_SHA, "combinedSha256":digest
+        "originalSha256":original_sha, "combinedSha256":digest
     }))
 }
 
@@ -676,7 +703,7 @@ mod tests {
         let mut receipt = json!({
             "status":"EXPORTED", "version":"0.5.65", "compositionId":"01+02+03",
             "features":COMBINED_FEATURES, "installable":false,
-            "originalSha256":OFFICIAL_SHA, "combinedSha256":"A".repeat(64)
+            "originalSha256":crate::patch_set::OFFICIAL_V065_SHA256, "combinedSha256":"A".repeat(64)
         });
         assert_eq!(receipt_set(&receipt).unwrap().id(), "01+02+03");
         assert!(receipt_digest(&receipt).is_ok());
@@ -709,7 +736,7 @@ mod tests {
         receipt["installable"] = json!("false");
         assert!(receipt_digest(&receipt).is_err());
         receipt["installable"] = json!(false);
-        for digest in ["wrong", OFFICIAL_SHA] {
+        for digest in ["wrong", crate::patch_set::OFFICIAL_V065_SHA256] {
             receipt["combinedSha256"] = json!(digest);
             assert!(receipt_digest(&receipt).is_err());
         }
@@ -751,9 +778,19 @@ mod tests {
             ("src/app.js".to_owned(), b"patched app v2".to_vec()),
             ("src/index.html".to_owned(), b"patched html".to_vec()),
         ]);
-        assert_eq!(revision_id(set, &original), revision_id(set, &reordered));
-        assert_ne!(revision_id(set, &original), revision_id(set, &modified));
-        assert!(revision_id(set, &original).starts_with("sha256:"));
+        let revision = |files: &BTreeMap<String, Vec<u8>>| revision_id(
+            set,
+            crate::patch_set::VERIFIED_APP_VERSION,
+            crate::patch_set::OFFICIAL_V065_SHA256,
+            files,
+        );
+        assert_eq!(revision(&original), revision(&reordered));
+        assert_ne!(revision(&original), revision(&modified));
+        assert_ne!(
+            revision(&original),
+            revision_id(set, crate::patch_set::VERIFIED_APP_V067_VERSION, crate::patch_set::OFFICIAL_V067_SHA256, &original)
+        );
+        assert!(revision(&original).starts_with("sha256:"));
     }
 
     #[test]
@@ -761,14 +798,14 @@ mod tests {
         let set = PatchSet::parse_id("01+02+03").unwrap();
         let revisions = crate::patch_set::registered_revisions(set);
         let r1 = revisions.iter().find(|revision| revision.id == "r1").unwrap();
-        let r1_receipt = registered_revision(set, r1.fingerprint.result_sha256).unwrap();
+        let r1_receipt = registered_revision(set, crate::patch_set::VERIFIED_APP_VERSION, crate::patch_set::OFFICIAL_V065_SHA256, r1.fingerprint.result_sha256).unwrap();
         assert_eq!(r1_receipt["label"], "r1");
         assert_eq!(r1_receipt["classification"], "REGISTERED_LEGACY");
         let r2 = revisions.iter().find(|revision| revision.id == "r2").unwrap();
-        let r2_receipt = registered_revision(set, r2.fingerprint.result_sha256).unwrap();
+        let r2_receipt = registered_revision(set, crate::patch_set::VERIFIED_APP_VERSION, crate::patch_set::OFFICIAL_V065_SHA256, r2.fingerprint.result_sha256).unwrap();
         assert_eq!(r2_receipt["label"], "r2");
         assert_eq!(r2_receipt["classification"], "REGISTERED_VERIFIED");
-        assert!(registered_revision(set, &"A".repeat(64)).is_none());
+        assert!(registered_revision(set, crate::patch_set::VERIFIED_APP_VERSION, crate::patch_set::OFFICIAL_V065_SHA256, &"A".repeat(64)).is_none());
 
         for (selected, expected_id, expected_sha) in [
             (
@@ -782,9 +819,52 @@ mod tests {
                 crate::patch_set::PATCH_01_02_V065_R3_SHA256,
             ),
         ] {
-            let r3_receipt = registered_revision(selected, expected_sha).unwrap();
+            let r3_receipt = registered_revision(selected, crate::patch_set::VERIFIED_APP_VERSION, crate::patch_set::OFFICIAL_V065_SHA256, expected_sha).unwrap();
             assert_eq!(r3_receipt["label"], expected_id);
             assert_eq!(r3_receipt["classification"], "REGISTERED_VERIFIED");
+        }
+    }
+
+    #[test]
+    fn official_v067_registered_receipts_are_labeled_but_remain_noninstallable_previews() {
+        for (id, expected_revision, expected_sha) in [
+            ("01", "r10", crate::patch_set::PATCH_01_V067_R10_SHA256),
+            ("02", "r8", crate::patch_set::PATCH_02_V067_R8_SHA256),
+            ("01+02", "r17", crate::patch_set::PATCH_01_02_V067_R17_SHA256),
+        ] {
+            let set = PatchSet::parse_id(id).unwrap();
+            let registered = registered_revision(
+                set,
+                crate::patch_set::VERIFIED_APP_V067_VERSION,
+                crate::patch_set::OFFICIAL_V067_SHA256,
+                expected_sha,
+            )
+            .expect("exact v0.5.67 output has a version-scoped registration");
+            assert_eq!(registered["label"], expected_revision);
+            assert_eq!(registered["classification"], "REGISTERED_VERIFIED");
+
+            let receipt = json!({
+                "status":"EXPORTED",
+                "version":crate::patch_set::VERIFIED_APP_V067_VERSION,
+                "compositionId":id,
+                "features":PatchId::ALL.into_iter().filter(|feature| set.contains(*feature)).map(PatchId::code).collect::<Vec<_>>(),
+                "installable":false,
+                "originalSha256":crate::patch_set::OFFICIAL_V067_SHA256,
+                "combinedSha256":expected_sha
+            });
+            assert_eq!(receipt_set(&receipt).unwrap(), set);
+            assert!(receipt_digest(&receipt).is_ok());
+
+            let wrong_source = json!({
+                "status":"EXPORTED",
+                "version":crate::patch_set::VERIFIED_APP_V067_VERSION,
+                "compositionId":id,
+                "features":PatchId::ALL.into_iter().filter(|feature| set.contains(*feature)).map(PatchId::code).collect::<Vec<_>>(),
+                "installable":false,
+                "originalSha256":crate::patch_set::OFFICIAL_V065_SHA256,
+                "combinedSha256":expected_sha
+            });
+            assert!(receipt_set(&wrong_source).is_err(), "{id}");
         }
     }
 
@@ -792,7 +872,7 @@ mod tests {
     fn old_receipts_remain_readable_while_new_revision_receipts_must_be_explicitly_noninstallable() {
         let mut old = json!({
             "status":"EXPORTED", "version":"0.5.65", "compositionId":"01",
-            "features":["01"], "originalSha256":OFFICIAL_SHA,
+            "features":["01"], "originalSha256":crate::patch_set::OFFICIAL_V065_SHA256,
             "combinedSha256":"A".repeat(64)
         });
         assert_eq!(receipt_set(&old).unwrap().id(), "01");

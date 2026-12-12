@@ -1,44 +1,44 @@
-# DinoPatch v0.2.1 로컬 출시 패키지
+# DinoPatch v0.2.1
 
-> 이 빌드는 로컬 후보이며 아직 공개되지 않았습니다. 새 개정판의 실제 GUI 검색·공급원 연결과 AniList 자동 분류 성공 검증이 끝날 때까지 현재 공개 정식 버전은 v0.2.0입니다.
+v0.2.1 adds source-fingerprint-scoped support for the official LilacAnime Desktop v0.5.67 while preserving v0.5.65 support. The manager requires both the expected application version and the exact complete `app.asar` SHA-256; structural similarity or a version string alone never enables patching.
 
-이 문서는 공개 전 Windows x64 로컬 패키지 후보를 설명합니다. 정식 v0.2.0에서 한국어 통합 검색의 해외 공급원 결과 연결과 검색 결과 관련도를 개선하고, 후보 개정판을 갱신했습니다.
+## Official source and registered outputs
 
-## 지원 패치
+| Official source | Original `app.asar` SHA-256 | Patch set | Revision | Patched `app.asar` SHA-256 |
+|---|---|---|---|---|
+| LilacAnime v0.5.65 | `9A5BBCDDDA592F173D6E1C5BC01AC0BBBEC8D003C40CB3A4113AFB307A08DA12` | 01 | r10 | `E27814D4C9AA5FD807DD36DCE408EFC8F08D95C7B4DA5A908FFC34CD2D94F383` |
+| LilacAnime v0.5.65 | `9A5BBCDDDA592F173D6E1C5BC01AC0BBBEC8D003C40CB3A4113AFB307A08DA12` | 02 | r8 | `9C954E3D5A9772B565C0038E6E52624D5F219742DF3FDF4B5C88663A4FA6C306` |
+| LilacAnime v0.5.65 | `9A5BBCDDDA592F173D6E1C5BC01AC0BBBEC8D003C40CB3A4113AFB307A08DA12` | 01+02 | r17 | `5C8FC35A749FABC6C955689674BE134CE0ED9891E53D4A71D849F399CF660DCF` |
+| LilacAnime v0.5.67 | `5C48586F0DC7A2F00A099315D8915813590DA25533B0E6861B32A6E139A89786` | 01 | r10 | `8B058B63548270BC1D509618DA4AD1809D43D9566B70BD0137DCC647F551369D` |
+| LilacAnime v0.5.67 | `5C48586F0DC7A2F00A099315D8915813590DA25533B0E6861B32A6E139A89786` | 02 | r8 | `B978A6E26487A608EDFFBB332B886CBC734A57D0EB5E580CF49E9E7D10A00E1F` |
+| LilacAnime v0.5.67 | `5C48586F0DC7A2F00A099315D8915813590DA25533B0E6861B32A6E139A89786` | 01+02 | r17 | `D1A83F33138D168CAE199EA9AC52F7573D923BE8829F478BE3E560105F8CECD3` |
 
-| 조합 | 개정판 | SHA-256 |
-|---|---|---|
-| 01 | r10 | `E27814D4C9AA5FD807DD36DCE408EFC8F08D95C7B4DA5A908FFC34CD2D94F383` |
-| 02 | r8 | `9C954E3D5A9772B565C0038E6E52624D5F219742DF3FDF4B5C88663A4FA6C306` |
-| 01+02 | r17 | `5C8FC35A749FABC6C955689674BE134CE0ED9891E53D4A71D849F399CF660DCF` |
+v0.5.67's official Windows installer was downloaded from the upstream v0.5.67 release and checked against SHA-256 `F75628E52AA87E4E77EDD95071244E5E999D7A8550FE5A472AA2E47503D97A56`. Its extracted `app.asar` fingerprint is recorded separately above. v0.5.66 and other unregistered or modified archives remain unsupported.
 
-패치 03의 신규 적용은 계속 차단합니다. 기존 개정판 기록과 공식 원본 복원 호환성을 유지합니다.
+## Changes
 
-## 변경 사항
+- Generate each patch set from the matching official source archive instead of overlaying v0.5.65 files onto v0.5.67.
+- Keep historical v0.5.65 revisions and fingerprints intact; register only the current 01 r10, 02 r8 and 01+02 r17 outputs for v0.5.67.
+- Route preview generation, installed-state recognition, revision transitions, backups and restore through the exact source version and original archive hash.
+- Keep v0.5.65 legacy backup naming and records readable. Store backups for a newly encountered official version separately so an upstream application update cannot mix source generations.
+- Reassess the installation as unpatched after an official application update, preserve the previous version's state and backup, and require a separately verified backup before patching the new version.
+- Keep Patch 03 new installs blocked. Historical Patch 03 installations remain recognizable for supported inspection, transition, removal and restore paths.
+- Keep preview receipts `installable=false`; a preview is not itself an install authorization.
 
-- 검증된 한국어 별칭과 작품 제목 변형을 이용해 해외 공급원 검색 결과를 연결합니다.
-- AniList 안정 작품 ID 및 반환된 제목, 또는 공급원별 고유 작품 ID로 검색 후보 근거를 제한합니다.
-- 제목 관련도 점수와 작품 병합 결정을 분리합니다. 유사한 제목만으로 서로 다른 작품이나 시즌을 합치지 않습니다.
-- 한국어 제목이 없는 정상 공급원 결과는 유효한 제목 변형 근거가 있을 때 검색 결과에 보존합니다.
-- 기존 검색 결과 캐시에 제목 변형 근거가 없으면 한국어 검색을 새 파이프라인에서 다시 수행합니다.
-- 01 r10 및 01+02 r17의 전환·재적용·해제·공식 원본 복원 호환성을 유지합니다.
-- Patch 02 r8과 AniList의 엄격한 식별·명시적 Hentai 분류 조건은 변경하지 않았습니다. HTTP 429는 외부 제한이며 자동 재시도하지 않습니다.
+## Verification
 
-## 검증
+- Release manager generated all six registered outputs from the verified v0.5.65 and v0.5.67 source ASARs. Each output SHA-256 matched its version-specific registry entry and each preview receipt remained `installable=false`.
+- Generated-archive Korean integrated-search tests: 50 passed, 0 failed on both the v0.5.65 and v0.5.67 01+02 r17 outputs.
+- Generated-archive AniList/adult-catalog metadata tests: 10 passed, 0 failed on both the v0.5.65 and v0.5.67 02 r8 outputs.
+- Isolated manager transaction E2E: v0.5.65 01+02 r17 state preserved across an upstream update; v0.5.67 01+02 install, reapply, transitions to 01 and 02, restore to the exact official v0.5.67 SHA, and separate v0.5.65/v0.5.67 backups verified. Unregistered v0.5.66 was rejected.
+- Release manager build uses Rust/Cargo 1.100.1 MSVC x64 and static CRT. Final executable and package hashes are recorded in `SHA256SUMS.txt`.
 
-- 소스 검색 회귀 검사: 120 통과, 0 실패, 1 건너뜀.
-- Patch 02 메타데이터 검사: 9 통과, 0 실패, 1 무시.
-- 생성된 01 및 01+02 ASAR 검색 검사: 각각 121 통과, 0 실패.
-- Rust 프리뷰 검사 12/12, 개정판 검사 24/24.
-- 격리 개정판 전환·재적용·조합 변경·공식 원본 복원 검사 통과.
-- v0.2.1 Windows Release 실행 파일과 패키지 체크섬을 `SHA256SUMS.txt`에 기록합니다.
+The ASAR tests execute the generated JavaScript modules. The transaction E2E exercises the real patch manager transaction code against isolated test roots; it is not a LilacAnime GUI test.
 
-위 자동 검사와 격리 검사는 실제 공급원 응답이나 v0.2.1 GUI 실사용 검증을 대신하지 않습니다.
+## Known limitations
 
-## 알려진 제한
-
-- 새 r10/r17 적용 상태에서 실제 GUI 검색 결과와 복수 공급원 연결은 미검증입니다.
-- 실제 AniList 메타데이터 성공 응답부터 자동 분류 화면까지의 동작은 미검증입니다. 이전 HTTP 429 응답은 외부 API 제한으로 확인했습니다.
-- v0.2.0→v0.2.1 실제 온라인 다운로드·바이너리 교체와 실패 복구는 미검증입니다.
-- 패치 03 신규 적용과 스트리밍 성능 개선은 지원하지 않습니다.
-- 기존 라이선스·출처 고지를 유지하며 프로젝트 전체 재배포 권한은 확인되지 않았습니다.
+- Actual LilacAnime v0.5.67 GUI search, provider switching, episode playback and automatic classification were not verified.
+- Successful live AniList metadata response through to a visible automatic classification remains unverified. HTTP 429 is an external rate limit; the classification criteria remain strict.
+- Actual v0.2.0-to-v0.2.1 online updater replacement and failure recovery were not verified.
+- Patch 03 is not enabled for new installs and makes no streaming-performance claim.
+- Existing license and source notices are retained. This release does not redistribute LilacAnime or its ASAR.
