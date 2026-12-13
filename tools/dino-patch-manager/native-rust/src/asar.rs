@@ -102,6 +102,29 @@ fn collect(
     Ok(())
 }
 
+fn validate_payload_ranges(positions: &BTreeMap<String, (u64, u64)>) -> Result<()> {
+    let mut ranges = Vec::with_capacity(positions.len());
+    for (path, (offset, size)) in positions {
+        if *size == 0 { continue; }
+        let end = offset.checked_add(*size)
+            .ok_or_else(|| fail("ASAR 파일 데이터 범위 오버플로"))?;
+        ranges.push((*offset, end, path.as_str()));
+    }
+    ranges.sort_unstable_by_key(|(start, end, _)| (*start, *end));
+    let mut previous: Option<(u64, &str)> = None;
+    for (start, end, path) in ranges {
+        if let Some((previous_end, previous_path)) = previous {
+            if start < previous_end {
+                return Err(fail(format!(
+                    "ASAR 파일 데이터 범위가 겹칩니다: {previous_path}, {path}"
+                )));
+            }
+        }
+        previous = Some((end, path));
+    }
+    Ok(())
+}
+
 impl Archive {
     pub fn open(path: &Path) -> Result<Self> {
         let total = file_only(path)?.len();
@@ -129,6 +152,7 @@ impl Archive {
         let mut positions = BTreeMap::new();
         let mut entries = 0;
         collect(root, "", 0, 8 + header_size as u64, total, &mut positions, &mut entries)?;
+        validate_payload_ranges(&positions)?;
         Ok(Self { path: path.to_owned(), header, positions, data_offset: 8 + header_size as u64 })
     }
 
@@ -146,6 +170,48 @@ impl Archive {
     }
 
     pub fn files(&self) -> BTreeSet<&str> { self.positions.keys().map(String::as_str).collect() }
+
+    /// Verify that every source entry outside the explicit mutation set is
+    /// byte-for-byte identical in another archive. Keep both files open and
+    /// stream bounded chunks so a full-ASAR integrity check does not reopen
+    /// thousands of entries or buffer large media files in memory.
+    pub fn verify_unchanged_entries(&self, candidate: &Archive, modified: &BTreeSet<String>) -> Result<()> {
+        let source_files = self.files();
+        let candidate_files = candidate.files();
+        if !source_files.is_subset(&candidate_files)
+            || candidate_files.iter().any(|path| !source_files.contains(path) && !modified.contains(*path)) {
+            return Err(fail("검증 후보의 ASAR 내부 파일 구성이 원본과 다릅니다."));
+        }
+        let mut source = File::open(&self.path)?;
+        let mut output = File::open(&candidate.path)?;
+        let mut source_buffer = [0u8; 128 * 1024];
+        let mut output_buffer = [0u8; 128 * 1024];
+        let mut entries = self.positions.iter()
+            .filter(|(path, _)| !modified.contains(path.as_str()))
+            .collect::<Vec<_>>();
+        entries.sort_unstable_by_key(|(_, (offset, _))| *offset);
+        for (path, (source_offset, source_size)) in entries {
+            let (output_offset, output_size) = candidate.positions.get(path)
+                .ok_or_else(|| fail(format!("검증 후보에서 원본 파일이 누락됐습니다: {path}")))?;
+            if source_size != output_size {
+                return Err(fail(format!("패치 대상이 아닌 파일 크기가 바뀌었습니다: {path}")));
+            }
+            source.seek(SeekFrom::Start(self.data_offset + *source_offset))?;
+            output.seek(SeekFrom::Start(candidate.data_offset + *output_offset))?;
+            let mut remaining = *source_size;
+            while remaining > 0 {
+                let amount = usize::try_from(remaining.min(source_buffer.len() as u64))
+                    .map_err(|_| fail("ASAR 검증 청크 크기가 잘못됐습니다."))?;
+                source.read_exact(&mut source_buffer[..amount])?;
+                output.read_exact(&mut output_buffer[..amount])?;
+                if source_buffer[..amount] != output_buffer[..amount] {
+                    return Err(fail(format!("패치 대상이 아닌 원본 파일이 변경됐습니다: {path}")));
+                }
+                remaining -= amount as u64;
+            }
+        }
+        Ok(())
+    }
 
     pub fn version(&self) -> Result<String> {
         let package: Value = serde_json::from_slice(&self.read("package.json")?)
@@ -302,6 +368,24 @@ mod tests {
         out.write_all(b"abc")?;
         Ok(())
     }
+
+    fn synthetic_overlapping(path: &Path) -> Result<()> {
+        let content = b"{\"name\":\"lilacanime-desktop\",\"version\":\"0.5.64\"}";
+        let header = json!({"files":{"package.json":{"offset":"0","size":content.len()},"src":{"files":{"app.js":{"offset":"1","size":3}}}}});
+        let serial = serde_json::to_vec(&header)?;
+        let padding = (4 - serial.len() % 4) % 4;
+        let pickle = 8 + serial.len() + padding;
+        let mut out = File::create(path)?;
+        out.write_all(&4u32.to_le_bytes())?;
+        out.write_all(&(pickle as u32).to_le_bytes())?;
+        out.write_all(&((pickle - 4) as u32).to_le_bytes())?;
+        out.write_all(&(serial.len() as u32).to_le_bytes())?;
+        out.write_all(&serial)?;
+        out.write_all(&vec![0u8; padding])?;
+        out.write_all(content)?;
+        out.write_all(b"abc")?;
+        Ok(())
+    }
     #[test]
     fn create_and_modify_preserves_unrelated_data() -> Result<()> {
         let base = std::env::temp_dir().join(format!("dino-native-asar-test-{}", std::process::id()));
@@ -321,6 +405,49 @@ mod tests {
             assert_eq!(after.read("src/app.js")?, b"patched");
             assert_eq!(after.read("src/module.js")?, b"new-module");
             assert_eq!(before.read("package.json")?, after.read("package.json")?);
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&base);
+        result
+    }
+
+    #[test]
+    fn overlapping_asar_payload_ranges_are_rejected() -> Result<()> {
+        let base = std::env::temp_dir().join(format!("dino-native-asar-overlap-{}", std::process::id()));
+        fs::create_dir_all(&base)?;
+        let path = base.join("overlap.asar");
+        let result = (|| -> Result<()> {
+            synthetic_overlapping(&path)?;
+            assert!(Archive::open(&path).is_err());
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&base);
+        result
+    }
+
+    #[test]
+    fn unchanged_entry_stream_verification_accepts_only_the_declared_mutation_set() -> Result<()> {
+        let base = std::env::temp_dir().join(format!("dino-native-asar-stream-check-{}", std::process::id()));
+        fs::create_dir_all(&base)?;
+        let source = base.join("source.asar");
+        let accepted = base.join("accepted.asar");
+        let tampered = base.join("tampered.asar");
+        let result = (|| -> Result<()> {
+            synthetic(&source)?;
+            let original = Archive::open(&source)?;
+            let mut expected_changes = BTreeMap::new();
+            expected_changes.insert("src/app.js".to_owned(), b"patched".to_vec());
+            expected_changes.insert("src/extra.js".to_owned(), b"new module".to_vec());
+            original.write_modified(&accepted, &expected_changes)?;
+            let accepted_archive = Archive::open(&accepted)?;
+            let modified = expected_changes.keys().cloned().collect::<BTreeSet<_>>();
+            original.verify_unchanged_entries(&accepted_archive, &modified)?;
+
+            let mut malicious_changes = expected_changes;
+            malicious_changes.insert("package.json".to_owned(), b"{\"name\":\"other-app\",\"version\":\"0.5.64\"}".to_vec());
+            original.write_modified(&tampered, &malicious_changes)?;
+            let tampered_archive = Archive::open(&tampered)?;
+            assert!(original.verify_unchanged_entries(&tampered_archive, &modified).is_err());
             Ok(())
         })();
         let _ = fs::remove_dir_all(&base);

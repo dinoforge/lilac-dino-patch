@@ -1,4 +1,4 @@
-//! Offline composition previews from a pinned official ASAR; receipts never authorize installation.
+//! Offline composition previews from a structurally checked ASAR; receipts never authorize installation.
 use crate::{asar::{self, Archive}, fail, patch_set::{PatchId, PatchSet}, transaction, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -440,9 +440,7 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
     let input_archive = Archive::open(input)?;
     let version = input_archive.version()?;
     let original_sha = transaction::sha(input)?;
-    if !crate::patch_set::is_registered_official_source(&version, &original_sha) {
-        return Err(fail(format!("공식 LilacAnime v{version} 원본 ASAR SHA-256이 등록된 지문과 일치하지 않습니다.")));
-    }
+    transaction::verify_identity(&input_archive, &version)?;
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| fail("새 검증 폴더의 절대 경로를 지정하세요."))?;
     if !output.is_absolute() {
@@ -510,7 +508,10 @@ fn receipt_set(receipt: &Value) -> Result<PatchSet> {
     let version = receipt["version"].as_str().ok_or_else(|| fail("프리뷰 원본 버전이 없습니다."))?;
     let original_sha = receipt["originalSha256"].as_str().ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
     if receipt["status"] != "EXPORTED"
-        || !crate::patch_set::is_registered_official_source(version, original_sha)
+        || version.is_empty()
+        || version.len() > 48
+        || original_sha.len() != 64
+        || !original_sha.bytes().all(|byte| byte.is_ascii_hexdigit())
         || !matches!(schema, 1 | RECEIPT_SCHEMA_VERSION)
         || (schema == RECEIPT_SCHEMA_VERSION && receipt.get("installable") != Some(&Value::Bool(false)))
         || receipt.get("installable").is_some_and(|value| value != &Value::Bool(false)) {
@@ -864,7 +865,10 @@ mod tests {
                 "originalSha256":crate::patch_set::OFFICIAL_V065_SHA256,
                 "combinedSha256":expected_sha
             });
-            assert!(receipt_set(&wrong_source).is_err(), "{id}");
+            // Preview parsing validates metadata shape only. The actual source
+            // identity and archive SHA are checked against original.asar by
+            // verify_export; the receipt never authorizes installation.
+            assert_eq!(receipt_set(&wrong_source).unwrap(), set, "{id}");
         }
     }
 

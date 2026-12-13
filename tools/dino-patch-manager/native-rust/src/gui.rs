@@ -194,7 +194,19 @@ fn actual_patch_status(
                 ("확인 불가", StatusTone::Warning)
             }
         }
-        "UNPATCHED" | "ALREADY_UNPATCHED" => ("미적용", StatusTone::Neutral),
+        "UNPATCHED" | "ALREADY_UNPATCHED" => {
+            let composition = match id {
+                patch_set::PatchId::IntegratedSearchProviderSwitch => "01",
+                patch_set::PatchId::AdultOnlyTab => "02",
+                patch_set::PatchId::DoubleSpeedBuffering => "03",
+            };
+            match status.compatibility.iter().find(|item| item.composition_id == composition) {
+                Some(item) if item.state == "APPLICABLE" => ("적용 가능", StatusTone::Good),
+                Some(item) if item.state == "INCOMPATIBLE" => ("구조 비호환", StatusTone::Warning),
+                Some(item) if item.state == "PAUSED" => ("신규 적용 보류", StatusTone::Warning),
+                _ => ("미적용", StatusTone::Neutral),
+            }
+        }
         "UNSUPPORTED" => ("지원되지 않음", StatusTone::Warning),
         _ => ("확인 불가", StatusTone::Warning),
     }
@@ -221,6 +233,11 @@ fn patch_row_status(
         }
         patch_set::FeatureAvailability::PreviewOnly => ("미리보기", StatusTone::Preview),
     }
+}
+
+fn selected_set_compatibility(status: &transaction::Status, set: patch_set::PatchSet) -> Option<&transaction::PatchCompatibility> {
+    let id = set.id();
+    status.compatibility.iter().find(|item| item.composition_id == id)
 }
 
 fn patch_selection_enabled(availability: patch_set::FeatureAvailability, selected: bool) -> bool {
@@ -1039,6 +1056,8 @@ impl DinoUi {
 
     fn can_apply_confirmed_selection(&self) -> bool {
         let Some(desired) = self.confirmed_patch_selection.as_patch_set() else { return false; };
+        let structurally_applicable = selected_set_compatibility(&self.status, desired)
+            .is_some_and(|item| item.state == "APPLICABLE");
         let different_from_installed = self.status.status == "UNPATCHED"
             || (self.status.status == "REVISION_UPDATE_AVAILABLE"
                 && self.status.composition_id.as_deref()
@@ -1051,6 +1070,7 @@ impl DinoUi {
             && !self.root.trim().is_empty()
             && self.draft_patch_selection == self.confirmed_patch_selection
             && self.confirmed_patch_selection.manager_install_supported()
+            && structurally_applicable
             && different_from_installed
     }
 
@@ -1066,6 +1086,35 @@ impl DinoUi {
                 "03 신규 적용은 보류 중입니다. 기존 적용본은 01·02 조합으로 변경할 수 있습니다."
             } else {
                 "선택한 패치 조합은 검증된 관리자 설치 대상이 아닙니다."
+            }
+        } else if let Some(set) = self.confirmed_patch_selection.as_patch_set() {
+            if let Some(item) = selected_set_compatibility(&self.status, set) {
+                if item.state != "APPLICABLE" {
+                    return if item.state == "INCOMPATIBLE" {
+                        "선택한 패치의 구조 연결이 현재 설치본과 호환되지 않습니다. 상세 사유를 확인하세요."
+                    } else {
+                        "현재 설치본의 구조 호환 검사가 아직 끝나지 않았습니다."
+                    };
+                }
+            } else {
+                return "현재 설치본의 구조 호환 검사가 아직 끝나지 않았습니다.";
+            }
+            if self.root.trim().is_empty() {
+                "LilacAnime 설치 경로를 먼저 선택하세요."
+            } else if self.status.status == "REVISION_UPDATE_AVAILABLE"
+                && self.status.composition_id.as_deref()
+                    .and_then(|id| patch_set::PatchSet::parse_id(id).ok())
+                    == self.confirmed_patch_selection.as_patch_set() {
+                "현재 원본 기준으로 새 구조 패치 결과를 확인했습니다. 수동 전환을 진행할 수 있습니다."
+            } else if self.status.status == "APPLIED"
+                && self.status.composition_id.as_deref()
+                    .and_then(|id| patch_set::PatchSet::parse_id(id).ok())
+                    .is_some_and(|installed| self.confirmed_patch_selection.as_patch_set() == Some(installed)) {
+                "선택한 조합이 이미 적용돼 있습니다."
+            } else if !matches!(self.status.status.as_str(), "UNPATCHED" | "APPLIED" | "REVISION_UPDATE_AVAILABLE") {
+                "호환되는 원본 또는 검증된 적용 상태를 확인한 뒤 진행할 수 있습니다."
+            } else {
+                ""
             }
         } else if self.root.trim().is_empty() {
             "LilacAnime 설치 경로를 먼저 선택하세요."
@@ -1961,7 +2010,7 @@ impl DinoUi {
                         patch_row_status(feature, &self.status)
                     };
                     let availability = match feature.availability {
-                        patch_set::FeatureAvailability::ManagerSelectable => "검증된 선택 조합 설치 지원",
+                        patch_set::FeatureAvailability::ManagerSelectable => "선택 조합별 설치본 구조 검사",
                         patch_set::FeatureAvailability::NewInstallPaused => "신규 적용 보류 · 기존 적용본 해제/전환 지원",
                         patch_set::FeatureAvailability::PreviewOnly => "미리보기 전용 · 설치 미지원",
                     };
@@ -2338,7 +2387,7 @@ impl DinoUi {
                 ),
             )
             .on_hover_text(
-                "공식 LilacAnime v0.5.65·v0.5.67 원본 지문을 확인한 뒤 저장된 선택 구성을 유지합니다. 신규 설치는 등록된 01·02·01+02 조합만 지원합니다. 기존 03 포함 조합은 검사 후 해제하거나 지원 조합으로 변경할 수 있습니다.",
+                "앱 식별 정보와 ASAR 구조, 선택한 패치의 유일한 연결 지점 및 생성 결과를 검사합니다. 버전 번호와 사전 등록 원본 지문은 적용 허용 기준이 아닙니다. 호환되는 01·02·01+02 조합만 새로 적용하며 03 신규 적용은 보류 중입니다. 기존 03 포함 조합은 검사 후 해제하거나 지원 조합으로 변경할 수 있습니다.",
             )
             .changed();
         if changed {
