@@ -73,13 +73,19 @@ fn status_json(value: transaction::Status) -> Value {
         "targetKind":"INSTALLED_ASAR",
         "patchVersion":"1.0.0",
         "recoveryAvailable":value.recovery_available,
-        "manualUninstall":value.manually_uninstalled
+        "manualUninstall":value.manually_uninstalled,
+        "patchCompatibility":value.compatibility.iter().map(|item| json!({
+            "compositionId":item.composition_id,
+            "state":item.state,
+            "reason":item.reason,
+            "changedFiles":item.changed_files
+        })).collect::<Vec<_>>()
     })
 }
 
 fn execute(args: &[String]) -> Result<Value> {
     if args.is_empty() {
-        return Err(fail("Usage: dino-native-manager <info|inspect|startup|apply|uninstall|review|recover|backups|restore|discover|diagnostics|inspect-update-metadata|export-combined-preview|verify-combined-preview|export-selection-preview> ..."));
+        return Err(fail("Usage: dino-native-manager <info|inspect|startup|apply|apply-selection|uninstall|review|recover|backups|restore|discover|diagnostics|inspect-update-metadata|export-combined-preview|verify-combined-preview|export-selection-preview> ..."));
     }
     let command=args[0].as_str();
     if command == "verify-combined-preview" {
@@ -152,14 +158,15 @@ fn execute(args: &[String]) -> Result<Value> {
     if command=="info" {
         return Ok(json!({"managerVersion":env!("CARGO_PKG_VERSION"),"patchVersion":"1.0.0",
             "engine":"RUST_NATIVE","originalIsBundled":false,
-            "compatibility":"exact-version-and-full-asar-sha256",
-            "registeredVersionsRequired":true,
-            "testedOfficialVersions":["0.5.65","0.5.67"],
-            "testedOfficialSources":[
+            "compatibility":"structural-anchors-and-generated-output-sha256",
+            "registeredVersionsRequired":false,
+            "patch03NewInstall":"paused",
+            "regressionReferenceVersions":["0.5.65","0.5.67"],
+            "historicalFingerprints":[
                 {"version":"0.5.65","appAsarSha256":patch_set::OFFICIAL_V065_SHA256,
-                 "installableCompositions":["01","02","01+02"]},
+                 "purpose":"regression-reference-only"},
                 {"version":"0.5.67","appAsarSha256":patch_set::OFFICIAL_V067_SHA256,
-                 "installableCompositions":["01","02","01+02"]}
+                 "purpose":"regression-reference-only"}
             ]}));
     }
     if command=="discover" {
@@ -182,6 +189,13 @@ fn execute(args: &[String]) -> Result<Value> {
         "inspect" => Ok(status_json(transaction::inspect(&path))),
         "startup" => Ok(status_json(transaction::apply(&path,false)?)),
         "apply" => Ok(status_json(transaction::apply(&path,true)?)),
+        "apply-selection" => {
+            if args.len() != 3 {
+                return Err(fail("Usage: dino-native-manager apply-selection <install-root> <01|02|01+02>"));
+            }
+            let set = patch_set::PatchSet::parse_id(&args[2]).map_err(fail)?;
+            Ok(status_json(transaction::apply_selection(&path, set, true)?))
+        },
         "uninstall" => Ok(status_json(transaction::uninstall(&path)?)),
         "review" => Ok(status_json(transaction::review_recovery(&path)?)),
         "recover" => Ok(status_json(transaction::recover(&path)?)),

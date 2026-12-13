@@ -1,8 +1,9 @@
 //! Non-mutating catalog and preflight model for the three DinoPatch features.
 //!
-//! This module keeps the feature catalog separate from mutation. Only a
-//! combination with an exact registered fingerprint and passing isolated
-//! transaction verification may be installed by the transaction engine.
+//! This module keeps feature selection separate from mutation. Historical
+//! fingerprints identify older records and regression fixtures; new installs
+//! are authorized by the transaction engine's per-composition structural
+//! compatibility report and generated-output validation.
 
 pub const VERIFIED_APP_VERSION: &str = "0.5.65";
 pub const OFFICIAL_V065_SHA256: &str =
@@ -499,6 +500,8 @@ pub struct KnownFingerprint {
     pub evidence: &'static str,
 }
 
+/// Fingerprints attached to these capabilities are historical references.
+/// Live-source compatibility is reported by `transaction::compatibility_report`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CombinationCapability {
     pub generation: GenerationSupport,
@@ -506,8 +509,9 @@ pub struct CombinationCapability {
     pub fingerprint: Option<KnownFingerprint>,
 }
 
-/// A registered output for one combination and revision. A preview receipt is
-/// never a registration; this catalog is the install authorization boundary.
+/// A historical registered output for one combination and revision. A preview
+/// receipt is never a registration; neither this catalog nor a preview grants
+/// authorization for a new structural install.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PatchRevision {
     pub id: &'static str,
@@ -1085,9 +1089,10 @@ pub fn latest_installable_revision(set: PatchSet) -> Option<PatchRevision> {
         .max_by_key(|revision| revision.number)
 }
 
-/// Revisions known for a supported app generation. v0.5.65 keeps its complete
-/// historical registry. v0.5.67 registers only the current feature revisions,
-/// each with a distinct output fingerprint generated from the pinned source.
+/// Historical revision records retained for schema-1 installations,
+/// compatibility migration, and regression tests. New installation eligibility
+/// is decided from the current ASAR's structural compatibility report in
+/// `transaction`, not from this version-indexed history.
 pub fn registered_revisions_for(set: PatchSet, app_version: &str) -> Vec<PatchRevision> {
     if app_version == VERIFIED_APP_VERSION {
         return registered_revisions(set);
@@ -1128,7 +1133,9 @@ fn v067_result_sha256(set: PatchSet) -> Option<&'static str> {
     }
 }
 
-/// Latest verified installable revision for this exact official source.
+/// Latest historical revision for the exact registered source. This is used
+/// only to recognize or migrate old registered records; it is not a gate for
+/// new structural installs.
 pub fn latest_installable_revision_for(
     set: PatchSet,
     app_version: &str,
@@ -1243,6 +1250,8 @@ pub fn combination_capability(set: PatchSet) -> CombinationCapability {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CandidateManifest<'a> {
+    /// Describes a preview or legacy artifact, not a live install request.
+    /// Preview receipts remain non-installable.
     pub combination_id: &'a str,
     /// Missing in legacy receipts. Those are resolved by the exact registered
     /// result SHA-256 rather than by guessing a revision.
