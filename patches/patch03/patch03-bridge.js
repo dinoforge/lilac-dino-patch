@@ -1008,9 +1008,10 @@
     try {
       let result = await api.searchProviders({ ...options, query });
       if (sequence !== searchSequence) return;
-      const missing = api.providersNeedingTitleVariants(result, providers);
+      const missing = api.providersNeedingTitleVariants(result, providers, query);
       const groups = api.groupResults(result.items, selectedProvider());
-      const reference = groups.find(group => group.sourceItems.some(item => item.provider === selectedProvider())) || groups[0];
+      const relevantGroups = api.rankGroups(groups, query);
+      const reference = relevantGroups.find(group => group.sourceItems.some(item => item.provider === selectedProvider())) || relevantGroups[0];
       if (reference) {
         for (const status of result.statuses || []) {
           if ((status.state === 'ready' || status.state === 'partial')

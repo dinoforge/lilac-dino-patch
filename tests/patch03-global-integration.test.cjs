@@ -166,6 +166,35 @@ test('a provider with unrelated successful hits is retried by alternate title',a
   assert.ok(app.calls.search.some(x=>x.provider==='miruro'&&x.query==='Alternate Title'));
   assert.ok(!buttons(app).some(x=>x.dataset.providerSource==='miruro:unrelated'));
 });
+test('Korean search retries a noisy provider with verified title variants when no Korean anchor exists',async()=>{
+  const app=harness();
+  const unrelated={provider:'ohli24',id:'fallback-noise',mal_id:'ohli24:fallback-noise',
+    anilistId:99001,malId:99002,title:'Unrelated provider fallback',year:2023,type:'TV'};
+  const translated={provider:'ohli24',id:'verified-foreign',mal_id:'ohli24:verified-foreign',
+    anilistId:99000,malId:99003,title:'Verified Original Title',year:2023,type:'TV'};
+  app.window.lilac.catalogKoreanSearch=async()=>[];
+  app.window.lilac.titleVariants=async()=>['Verified Original Title'];
+  app.window.lilac.titleVariantEvidence=async()=>({terms:['Verified Original Title'],evidence:[{
+    term:'Verified Original Title',kind:'anilist',identity:{anilistId:99000,malId:99003,year:2023,
+      type:'TV',title_english:'Verified Original Title',title_romaji:'Verified Original Title'}
+  }]});
+  app.window.lilac.providerCatalog=async(provider,query,offset=0,sort='')=>{
+    app.calls.search.push({provider,query,offset,sort});
+    if(provider==='ohli24'&&query==='한국어 검색어')return {data:[unrelated]};
+    if(provider==='ohli24'&&query==='Verified Original Title')return {data:[translated]};
+    return {data:[]};
+  };
+
+  await app.window.doSearch('한국어 검색어');
+
+  assert.ok(app.calls.search.some(call=>call.provider==='ohli24'&&call.query==='Verified Original Title'),
+    'a provider with only unrelated fallback rows must still receive the verified foreign title');
+  const rendered=app.calls.render.at(-1)?.items||[];
+  assert.ok(rendered.some(group=>group.sourceItems?.some(source=>source.id==='verified-foreign')),
+    'the identity-verified foreign result reaches the search UI when no Korean catalog anchor exists');
+  assert.equal(rendered.some(group=>group.sourceItems?.some(source=>source.id==='fallback-noise')),false,
+    'unrelated fallback rows remain filtered');
+});
 test('an individual provider mode delegates without any integrated probing',async()=>{
   const app=harness({integrated:false});
   await app.window.openDetail(app.home.mal_id);
