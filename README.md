@@ -4,10 +4,9 @@ DinoPatch는 LilacAnime Desktop과 별도로 동작하는 비공식 Windows x64 
 
 ## 현재 공개 정식 버전
 
-- 최신 공개 정식 버전: [DinoPatch v0.2.1](https://github.com/dinoforge/lilac-dino-patch/releases/tag/dino-v0.2.1)
-- [Windows x64 ZIP 직접 다운로드](https://github.com/dinoforge/lilac-dino-patch/releases/download/dino-v0.2.1/DinoPatch-v0.2.1-Windows-x64.zip)
+- 최신 공개 정식 버전 및 Windows x64 다운로드: [GitHub Releases](https://github.com/dinoforge/lilac-dino-patch/releases/latest)
 
-v0.2.1은 앱 버전 번호와 사전 등록된 전체 ASAR 지문을 새 설치 허용 목록으로 사용하지 않습니다. 실제 ASAR 구조, 앱 식별, 선택한 패치의 고유 연결점, 조합 충돌 및 생성 결과 검증으로 적용 가능 여부를 판단합니다. 01, 02, 01+02는 각각 구조 검사를 통과할 때 적용할 수 있습니다. Patch 03 신규 적용은 차단되어 있습니다.
+DinoPatch는 앱 버전 번호와 사전 등록된 전체 ASAR 지문을 새 설치 허용 목록으로 사용하지 않습니다. 실제 ASAR 구조, 앱 식별, 선택한 패치의 고유 연결점, 조합 충돌 및 생성 결과 검증으로 적용 가능 여부를 판단합니다. 01, 02, 01+02는 각각 구조 검사를 통과할 때 적용할 수 있습니다. Patch 03 신규 적용은 차단되어 있습니다.
 
 ## 구조 기반 호환성
 
@@ -21,7 +20,7 @@ v0.2.0 테스트 복사본에서는 검색 결과, 작품 상세, 회차 목록 
 
 미검증 항목은 v0.5.67의 실제 GUI 검색·공급원 전환·재생, AniList 자동 분류 성공, 패치 적용 상태의 온라인 업데이트와 설치 기록 보존, 배포용 updater의 실패 롤백, v0.2.0에서 v0.2.1로의 실제 바이너리 교체입니다. 모든 기능의 실사용 검증이 끝난 것으로 보지 마세요.
 
-자세한 내용은 [사용자 안내서](docs/USER_GUIDE.md)와 [v0.2.1 릴리스 노트](docs/releases/dino-v0.2.1.md)를 확인하세요.
+자세한 내용은 [사용자 안내서](docs/USER_GUIDE.md)와 [GitHub 릴리스 기록](https://github.com/dinoforge/lilac-dino-patch/releases)을 확인하세요.
 
 ## 설치 및 복원
 
