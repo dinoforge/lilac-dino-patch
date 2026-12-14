@@ -74,10 +74,13 @@ function catalogQueries(items) {
     const id = anilistId || malId;
     if (kind) {
       const key = `${kind}:${id}`;
-      if (!requests.has(key)) requests.set(key, { kind, id, linkedIds: { anilistIds: new Set(), malIds: new Set() } });
+      if (!requests.has(key)) requests.set(key, {
+        kind, id, linkedIds: { anilistIds: new Set(), malIds: new Set() }, sourceWorkKeys: new Set()
+      });
       const request = requests.get(key);
       if (anilistId) request.linkedIds.anilistIds.add(anilistId);
       if (malId) request.linkedIds.malIds.add(malId);
+      request.sourceWorkKeys.add(item.mal_id);
       continue;
     }
     const identity = sourceIdentity(item);
@@ -246,6 +249,8 @@ async function lookupAdultCatalogMetadata(items, requestGraphql, { onDiagnostic 
     const batches = [];
     const revalidatedAniListIds = new Set();
     const revalidatedMalIds = new Set();
+    let requestFailure = null;
+    let failedOffset = catalog.requests.length;
     for (let offset = 0; offset < catalog.requests.length; offset += MAX_REQUESTS_PER_QUERY) {
       const requests = catalog.requests.slice(offset, offset + MAX_REQUESTS_PER_QUERY);
       const { query, variables } = buildQuery(requests);
@@ -260,10 +265,14 @@ async function lookupAdultCatalogMetadata(items, requestGraphql, { onDiagnostic 
       } catch (error) {
         const diagnosis = diagnoseMetadataError(error);
         const phase = ['GRAPHQL_ERROR', 'RESPONSE_FORMAT_ERROR'].includes(diagnosis.code) ? 'response' : 'request';
-        return unavailable(diagnosis.code, catalog.requests.length, { httpStatus: diagnosis.httpStatus, phase });
+        requestFailure = { ...diagnosis, phase };
+        failedOffset = offset;
+        break;
       }
       if (Array.isArray(data?.errors) && data.errors.length) {
-        return unavailable('GRAPHQL_ERROR', catalog.requests.length, { phase: 'response' });
+        requestFailure = { code: 'GRAPHQL_ERROR', phase: 'response' };
+        failedOffset = offset;
+        break;
       }
       let mediaIndex = 0;
       let searchIndex = 0;
@@ -280,7 +289,11 @@ async function lookupAdultCatalogMetadata(items, requestGraphql, { onDiagnostic 
         return !Object.hasOwn(data, key) ||
           (data[key] !== null && (typeof data[key] !== 'object' || Array.isArray(data[key])));
       });
-      if (malformed) return unavailable('RESPONSE_FORMAT_ERROR', catalog.requests.length, { phase: 'response' });
+      if (malformed) {
+        requestFailure = { code: 'RESPONSE_FORMAT_ERROR', phase: 'response' };
+        failedOffset = offset;
+        break;
+      }
       batches.push({ requests, data });
     }
 
@@ -355,12 +368,24 @@ async function lookupAdultCatalogMetadata(items, requestGraphql, { onDiagnostic 
     }
     const diagnostics = [...outcomeCounts].filter(([, count]) => count > 0)
       .map(([code, count]) => ({ code, count }));
+    const retryWorkKeys = requestFailure
+      ? [...new Set(catalog.requests.slice(failedOffset).flatMap(request => request.kind === 'search'
+        ? request.identities.map(identity => identity.workKey)
+        : [...request.sourceWorkKeys]))]
+      : [];
+    if (requestFailure) {
+      diagnostics.push(safeDiagnostic(requestFailure.code, catalog.requests.length, {
+        httpStatus: requestFailure.httpStatus, phase: requestFailure.phase
+      }));
+    }
     emitMetadataDiagnostics(onDiagnostic, diagnostics, catalog.requests.length);
+    const revalidated = {
+      anilistIds: [...revalidatedAniListIds], malIds: [...revalidatedMalIds], sourceWorkKeys: revalidatedSourceKeys
+    };
     return {
-      available: true, requested: catalog.requests.length, records, diagnostics,
-      revalidated: {
-        anilistIds: [...revalidatedAniListIds], malIds: [...revalidatedMalIds], sourceWorkKeys: revalidatedSourceKeys
-      }
+      available: !requestFailure || batches.length > 0, requested: catalog.requests.length, records, diagnostics,
+      ...(batches.length ? { revalidated } : {}),
+      ...(requestFailure ? { retryWorkKeys } : {})
     };
   } catch (error) {
     const diagnosis = diagnoseMetadataError(error);

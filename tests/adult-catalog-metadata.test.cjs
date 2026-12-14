@@ -149,7 +149,7 @@ test('title lookup rejects wrong year, format, season, near titles, and ambiguou
   });
 });
 
-test('large ID pages are split into bounded sequential requests and partial batches never confirm results', async () => {
+test('large ID pages preserve verified batches and retry only failed or unattempted source work', async () => {
   const items=Array.from({length:36},(_,index)=>item({id:`batch-${index}`,mal_id:`reanime:batch-${index}`,
     title:`Batch title ${index}`,title_english:'',title_japanese:'',anilistId:10_000+index,malId:null,year:2021,type:'TV'}));
   const batchSizes=[];
@@ -170,14 +170,21 @@ test('large ID pages are split into bounded sequential requests and partial batc
   let failedBatchCalls=0;
   const partial=await lookupAdultCatalogMetadata(items.slice(0,13),async(_query,variables)=>{
     failedBatchCalls++;
-    if(failedBatchCalls===2)throw new Error('429');
+    if(failedBatchCalls===2)throw Object.assign(new Error('rate limited'),{status:429});
     return Object.fromEntries(Object.keys(variables).map((key,index)=>[
-      `media${index}`,{id:variables[key],seasonYear:2021,format:'TV',title:{romaji:'Batch title 0'},genres:['Hentai']}
+      `media${index}`,{id:variables[key],seasonYear:2021,format:'TV',title:{romaji:`Batch title ${Number(variables[key])-10_000}`},genres:['Hentai']}
     ]));
   });
   assert.equal(failedBatchCalls,2);
-  assert.equal(partial.available,false);
-  assert.deepEqual(partial.records,[]);
+  assert.equal(partial.available,true,'a failed later batch does not invalidate verified earlier responses');
+  assert.equal(partial.records.length,12);
+  assert.equal(partial.records[0].anilistId,10_000);
+  assert.equal(partial.records.at(-1).anilistId,10_011);
+  assert.deepEqual(partial.retryWorkKeys,[items[12].mal_id]);
+  assert.equal(partial.revalidated.anilistIds.length,12);
+  assert.deepEqual(partial.diagnostics,[{
+    code:'HTTP_429',count:1,requested:13,phase:'request',httpStatus:429
+  }]);
 });
 
 test('adult rating, Ecchi, missing genres, unsafe identifiers, and overlarge pages never confirm Hentai', async () => {

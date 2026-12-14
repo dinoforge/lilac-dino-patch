@@ -581,8 +581,11 @@ async function loadAdultCatalogPage() {
       ?await window.lilac.adultCatalogMetadata(page.data):{available:false,records:[],diagnostics:[{code:'HTTP_REQUEST_FAILED',count:1}]};
     if(request!==adultCatalog.request)return;
     adultCatalog.metadataDiagnostics=Array.isArray(metadataResult?.diagnostics)?metadataResult.diagnostics:[];
-    if(metadataResult?.available===true)cacheAdultCatalogMetadata(metadataResult.records,{revalidated:metadataResult.revalidated});
-    else rememberAdultCatalogMetadataRetryItems(page.data);
+    if(metadataResult?.available===true){
+      cacheAdultCatalogMetadata(metadataResult.records,{revalidated:metadataResult.revalidated});
+      if(Array.isArray(metadataResult.retryWorkKeys))rememberAdultCatalogMetadataRetryItems(page.data,metadataResult.retryWorkKeys);
+    }else rememberAdultCatalogMetadataRetryItems(page.data,
+      Array.isArray(metadataResult?.retryWorkKeys)?metadataResult.retryWorkKeys:null);
     const verifiedMetadata=readAdultCatalogMetadata();
     let newIds=0;
     for(const item of page.data){
@@ -605,10 +608,12 @@ async function loadAdultCatalogPage() {
   }
 }
 
-function rememberAdultCatalogMetadataRetryItems(items) {
+function rememberAdultCatalogMetadataRetryItems(items, workKeys=null) {
+  const retryKeys=Array.isArray(workKeys)?new Set(workKeys):null;
   for(const item of items){
     const identity=adultCatalogIdentity(item);
-    if(identity?.provider==='reanime'&&identity.workKey)adultCatalog.metadataRetryItems.set(identity.workKey,item);
+    if(identity?.provider==='reanime'&&identity.workKey&&(!retryKeys||retryKeys.has(identity.workKey)))
+      adultCatalog.metadataRetryItems.set(identity.workKey,item);
   }
   adultCatalog.metadataUnavailable=adultCatalog.metadataRetryItems.size>0;
 }
@@ -650,8 +655,13 @@ async function retryAdultCatalogMetadata() {
       }
       cacheAdultCatalogMetadata(metadataResult.records,{revalidated:metadataResult.revalidated});
       if(Array.isArray(metadataResult?.diagnostics))diagnostics.push(...metadataResult.diagnostics);
-      classifyAdultCatalogItems(batch,readAdultCatalogMetadata());
-      for(const item of batch){
+      const retryKeys=Array.isArray(metadataResult.retryWorkKeys)?new Set(metadataResult.retryWorkKeys):null;
+      const completedBatch=retryKeys?batch.filter(item=>{
+        const identity=adultCatalogIdentity(item);
+        return !identity?.workKey||!retryKeys.has(identity.workKey);
+      }):batch;
+      classifyAdultCatalogItems(completedBatch,readAdultCatalogMetadata());
+      for(const item of completedBatch){
         const identity=adultCatalogIdentity(item);
         if(identity?.workKey&&adultCatalog.metadataRetryItems.get(identity.workKey)===item)adultCatalog.metadataRetryItems.delete(identity.workKey);
       }
