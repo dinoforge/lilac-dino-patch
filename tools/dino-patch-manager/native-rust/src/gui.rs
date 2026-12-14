@@ -649,6 +649,7 @@ fn compact_pill(ui: &mut Ui, text: &str, tone: StatusTone) {
 fn badge_for(status: &transaction::Status) -> (&'static str, StatusTone) {
     match status.status.as_str() {
         "APPLIED" | "ALREADY_APPLIED" => ("적용됨 · 호환", StatusTone::Good),
+        "REVISION_UPDATE_AVAILABLE" => ("개정판 갱신 가능", StatusTone::Warning),
         "UNPATCHED" if status.manually_uninstalled => ("수동 해제 · 미적용", StatusTone::Warning),
         "UNPATCHED" | "ALREADY_UNPATCHED" => ("호환 · 미적용", StatusTone::Warning),
         "NO_SOURCE" => ("원본 미발견", StatusTone::Neutral),
@@ -701,6 +702,7 @@ fn next_step(status: &transaction::Status, busy: bool) -> &'static str {
         }
         "UNPATCHED" | "ALREADY_UNPATCHED" => "호환 확인됨 · 패치를 적용할 수 있습니다.",
         "APPLIED" | "ALREADY_APPLIED" => "필요하면 패치 상태를 다시 검사하세요.",
+        "REVISION_UPDATE_AVAILABLE" => "현재 원본 기준의 새 패치 결과가 확인됐습니다. 갱신하려면 수동 적용을 선택하세요.",
         "CONFLICT" | "PARTIAL_OR_UNKNOWN" | "UNSUPPORTED" => "진단을 펼쳐 원인을 확인하세요.",
         _ => "원본 상태를 확인하세요.",
     }
@@ -853,6 +855,7 @@ fn completed_operation_state(
         Some("CONFLICT") => "확인 완료 · 파일 충돌 감지",
         Some("PARTIAL_OR_UNKNOWN") => "확인 완료 · 상태 재검증 필요",
         Some("UNSUPPORTED") => "검사 완료 · 호환되지 않는 소스",
+        Some("REVISION_UPDATE_AVAILABLE") => "확인 완료 · 검증된 패치 갱신 가능",
         Some("APPLIED") | Some("ALREADY_APPLIED") => "완료 · 통합 검색·공급원 전환 적용 확인",
         Some("UNPATCHED") | Some("ALREADY_UNPATCHED") => "완료 · 원본 상태 확인",
         Some("NO_SOURCE") => "확인 완료 · 설치 원본 미발견",
@@ -3892,6 +3895,17 @@ mod backup_list_tests {
         assert_eq!(
             badge_for(&transaction::Status::new("SOURCE_MISSING", "", "")),
             ("원본 파일 없음", StatusTone::Warning)
+        );
+        let revision_update = transaction::Status::new(
+            "REVISION_UPDATE_AVAILABLE",
+            "0.5.67",
+            "새 구조 패치 결과 확인",
+        );
+        assert_eq!(badge_for(&revision_update), ("개정판 갱신 가능", StatusTone::Warning));
+        assert!(super::next_step(&revision_update, false).contains("수동 적용"));
+        assert_eq!(
+            super::completed_operation_state(None, Some(&revision_update)),
+            "확인 완료 · 검증된 패치 갱신 가능"
         );
     }
 
