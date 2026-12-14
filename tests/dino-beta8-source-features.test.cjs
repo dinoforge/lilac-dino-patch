@@ -619,6 +619,79 @@ test('adult catalog metadata retry batches stay within the adapter limit and ret
   assert.equal($('#adultCatalogMetadataRetry').hidden,true);
 });
 
+test('adult catalog retry stops after an intermediate 429 and keeps failed and unattempted works queued', async () => {
+  const elements=new Map(),rendered=[];
+  const $=selector=>{
+    if(!elements.has(selector)){
+      const element={value:'',textContent:'',disabled:false,hidden:false,classList:{toggle(_name,hidden){element.hidden=hidden;}}};
+      elements.set(selector,element);
+    }
+    return elements.get(selector);
+  };
+  const pages=Array.from({length:3},(_,page)=>Array.from({length:40},(_,index)=>{
+    const id=page*40+index;
+    return {provider:'reanime',id:`work-${id}`,mal_id:`reanime:work-${id}`,title:`Work ${id}`,
+      anilistId:1000+id,year:2020,type:'TV',season:'SUMMER 2020',genres:[]};
+  }));
+  const requestedSizes=[],settings=new Map([['dinoAdultCatalogOverrides',{version:1,
+    entries:[{workKey:'reanime:work-1',action:'exclude'}]}]]);
+  let providerCalls=0,metadataCalls=0;
+  const verifiedRecord={source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:1000,malId:2000,
+    year:2020,format:'TV',season:'SUMMER',titles:['Work 0'],evidence:{field:'genres',value:'Hentai'}};
+  const context={
+    $,store:{get:(key,fallback)=>settings.get(key)??fallback,set:(key,value)=>settings.set(key,value)},
+    normalizeSearchText:value=>String(value||'').toLowerCase(),
+    normalizeAdultCatalogText:value=>String(value||'').normalize('NFKC').toLowerCase().trim(),
+    titleOf:item=>item.title,
+    renderCards:(_target,items)=>rendered.splice(0,rendered.length,...items.map(item=>item.mal_id)),
+    window:{lilac:{
+      providerCatalog:async()=>{
+        const page=providerCalls++;
+        return {data:pages[page],total:120,done:page===2};
+      },
+      adultCatalogMetadata:async items=>{
+        requestedSizes.push(items.length);
+        metadataCalls++;
+        if(metadataCalls<=3)return {available:false,records:[],diagnostics:[
+          {code:'HTTP_REQUEST_FAILED',count:items.length,requested:items.length,phase:'request',httpStatus:503}],
+          retryWorkKeys:items.map(item=>item.mal_id)};
+        if(metadataCalls===4)return {available:true,records:[verifiedRecord],diagnostics:[],
+          revalidated:{anilistIds:[1000],malIds:[2000],sourceWorkKeys:[]}};
+        if(metadataCalls===5)return {available:false,records:[],diagnostics:[
+          {code:'HTTP_429',count:items.length,requested:items.length,phase:'request',httpStatus:429}],
+          retryWorkKeys:items.map(item=>item.mal_id)};
+        return {available:true,records:[],diagnostics:[]};
+      },
+    }},
+  };
+  const start=app.indexOf('const adultCatalog='),end=app.indexOf('function toggleLibrary(',start);
+  assert.ok(start>=0&&end>start);
+  const vmContext=vm.createContext(context);
+  vm.runInContext(app.slice(start,end),vmContext);
+  await $('#adultCatalogMore').onclick();
+  await $('#adultCatalogMore').onclick();
+  await $('#adultCatalogMore').onclick();
+  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),120);
+
+  await $('#adultCatalogMetadataRetry').onclick();
+
+  assert.deepEqual(requestedSizes,[40,40,40,36,36],
+    'after a mid-run 429, the remaining 36- and 12-item batches must not be sent');
+  assert.equal(providerCalls,3,'metadata retry must not refetch provider pages');
+  assert.equal(metadataCalls,5,'there must be no automatic retry after the rate limit');
+  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),84,
+    'the failed 36-item batch and 48 unattempted works must remain retryable');
+  assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:work-0').status",vmContext),'CONFIRMED_HENTAI',
+    'verified metadata from the earlier completed batch must remain applied');
+  assert.equal(vm.runInContext("adultCatalog.items.has('reanime:work-0')",vmContext),true);
+  assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:work-1').manual",vmContext),'exclude',
+    'saved manual classification must remain authoritative');
+  assert.deepEqual(rendered,['reanime:work-0']);
+  assert.match($('#adultCatalogStatus').textContent,/요청 제한\(429\)/);
+  assert.equal($('#adultCatalogMetadataRetry').hidden,false);
+  assert.equal($('#adultCatalogMetadataRetry').disabled,false);
+});
+
 test('2x HLS buffer stays at the measured 60-second baseline', {
   skip: Boolean(previewPath && !/function updateFastHlsBuffer\(/.test(app)),
 }, () => {
