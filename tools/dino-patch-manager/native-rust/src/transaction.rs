@@ -515,6 +515,13 @@ pub fn compatibility_report(archive: &Archive) -> Vec<PatchCompatibility> {
     reports
 }
 
+fn structurally_refreshable(set: PatchSet, compatibility: &[PatchCompatibility]) -> bool {
+    patch_set::new_install_allowed(set)
+        && compatibility.iter().any(|item| {
+            item.composition_id == set.id() && item.state == "APPLICABLE"
+        })
+}
+
 fn compose_verified_selection(archive: &Archive, archive_path: &Path, set: PatchSet) -> Result<GeneratedPatchPlan> {
     if !patch_set::new_install_allowed(set) { return Err(fail("03 포함 조합의 신규 적용은 보류 중입니다.")); }
     let version = archive.version()?;
@@ -807,18 +814,29 @@ fn install_verified_selection(root: &Path, set: PatchSet, manual: bool) -> Resul
         } else {
             let installed_revision = recorded_revision(&state, set)?;
             let original_sha = state["originalSha256"].as_str().unwrap_or("");
-            let latest = patch_set::latest_installable_revision_for(set, &current.version, original_sha)
-                .ok_or_else(|| fail("선택한 조합에 설치 가능한 개정판이 없습니다."))?;
-            if installed_revision.id == latest.id {
-                return Ok(Status::new("ALREADY_APPLIED", &current.version, "선택한 조합과 개정판이 이미 적용돼 있습니다.")
-                    .with_composition(set).with_revision(installed_revision));
-            }
-            if !manual {
-                return Ok(Status::new(
-                    "REVISION_UPDATE_AVAILABLE",
-                    &current.version,
-                    format!("{} 조합의 {} 개정판이 적용돼 있습니다. 검증된 {} 개정판으로 바꾸려면 수동 적용을 선택하세요.", set.id(), installed_revision.id, latest.id),
-                ).with_composition(set).with_revision(installed_revision));
+            let structural_refresh_available = structurally_refreshable(set, &current.compatibility);
+            if structural_refresh_available {
+                if !manual {
+                    return Ok(Status::new(
+                        "REVISION_UPDATE_AVAILABLE",
+                        &current.version,
+                        format!("기존 {} 등록 결과를 현재 구조 기반 생성 결과와 대조할 수 있습니다. 갱신하려면 수동 적용을 선택하세요.", set.id()),
+                    ).with_composition(set).with_revision(installed_revision));
+                }
+            } else {
+                let latest = patch_set::latest_installable_revision_for(set, &current.version, original_sha)
+                    .ok_or_else(|| fail("선택한 조합에 설치 가능한 개정판이 없습니다."))?;
+                if installed_revision.id == latest.id {
+                    return Ok(Status::new("ALREADY_APPLIED", &current.version, "선택한 조합과 개정판이 이미 적용돼 있습니다.")
+                        .with_composition(set).with_revision(installed_revision));
+                }
+                if !manual {
+                    return Ok(Status::new(
+                        "REVISION_UPDATE_AVAILABLE",
+                        &current.version,
+                        format!("{} 조합의 {} 개정판이 적용돼 있습니다. 검증된 {} 개정판으로 바꾸려면 수동 적용을 선택하세요.", set.id(), installed_revision.id, latest.id),
+                    ).with_composition(set).with_revision(installed_revision));
+                }
             }
         }
     } else if !matches!(current.status.as_str(), "UNPATCHED" | "APPLIED" | "REVISION_UPDATE_AVAILABLE") {
@@ -828,8 +846,8 @@ fn install_verified_selection(root: &Path, set: PatchSet, manual: bool) -> Resul
         return Ok(current);
     }
 
-    assert_not_running()?;
     let root = installed_root(root)?;
+    assert_not_running(&root)?;
     let archive_file = archive_path(&root);
     let installed_sha = sha(&archive_file)?;
     let previous = read_state(&root)?;
@@ -847,7 +865,11 @@ fn install_verified_selection(root: &Path, set: PatchSet, manual: bool) -> Resul
         (backup_for_state(&root, previous)?, Some(old_set))
     } else {
         if let Some(previous) = previous.as_ref() {
-            if same_version_previous.is_none() {
+            let current_source_reassessed = current.status == "UNPATCHED"
+                && current.compatibility.iter().any(|item| {
+                    item.composition_id == set.id() && item.state == "APPLICABLE"
+                });
+            if same_version_previous.is_none() && !current_source_reassessed {
                 validate_persisted_state(&root, previous).map_err(|error| {
                     fail(format!("이전 원본 세대 상태 또는 백업 검증 실패: {error}"))
                 })?;
@@ -1203,12 +1225,13 @@ pub fn inspect(root:&Path)->Status {
                     "설치 기록의 DinoPatch 버전이 현재 관리자와 다릅니다. 이전 기록과 백업은 보존합니다."));
             }
             if state["version"]!=version {
-                if validate_persisted_state(&root, &state).is_ok() && actual != state["originalSha256"]
-                    && !has_patch_runtime_markers(&archive) {
+                let still_recorded_patch = state["status"] == "APPLIED"
+                    && state["patchedSha256"].as_str() == Some(actual.as_str());
+                if !still_recorded_patch && !has_patch_runtime_markers(&archive) {
                     let compatibility=compatibility_report(&archive);
                     if compatibility.iter().any(|item| item.state=="APPLICABLE") {
                         let mut updated=Status::new("UNPATCHED",&version,
-                            format!("LilacAnime 원본 세대 변경을 감지하고 현재 ASAR 구조를 다시 검사했습니다. 이전 v{} 상태와 백업은 별도로 보존합니다.",
+                            format!("현재 ASAR가 이전 v{} 기록과 다른 원본 세대입니다. 현재 구조 검사를 다시 수행했고 이전 상태와 백업은 별도로 보존합니다.",
                                 state["version"].as_str().unwrap_or("?")))
                             .with_compatibility(compatibility);
                         updated.manually_uninstalled=state["status"]=="UNPATCHED";
@@ -1233,8 +1256,7 @@ pub fn inspect(root:&Path)->Status {
             };
             if state["status"]=="APPLIED"{
                 if actual!=patched {
-                    if validate_persisted_state(&root, &state).is_ok()
-                        && !has_patch_runtime_markers(&archive) {
+                    if !has_patch_runtime_markers(&archive) {
                         let compatibility=compatibility_report(&archive);
                         if compatibility.iter().any(|item| item.state=="APPLICABLE") {
                             let mut updated=Status::new("UNPATCHED",&version,
@@ -1271,23 +1293,30 @@ pub fn inspect(root:&Path)->Status {
                         &version,
                         original,
                     );
-                    let update_available = patch_set::new_install_allowed(composition)
-                        && latest.is_some_and(|item| item.number > revision.number);
+                    let compatibility = compatibility_report(&Archive::open(&backup)?);
+                    let structural_refresh_available = structurally_refreshable(composition, &compatibility);
+                    let update_available = structural_refresh_available
+                        || (patch_set::new_install_allowed(composition)
+                            && latest.is_some_and(|item| item.number > revision.number));
                     let status = if update_available {
                         "REVISION_UPDATE_AVAILABLE"
                     } else {
                         "APPLIED"
                     };
                     let reason = if update_available {
-                        let latest = latest.expect("checked as present");
-                        format!("선택 조합 {}의 {} 개정판과 원본 백업을 확인했습니다. 검증된 {} 개정판으로 전환할 수 있습니다.", composition.id(), revision.id, latest.id)
+                        if structural_refresh_available {
+                            format!("기존 {} 등록 기록을 현재 구조 기반 생성 결과와 대조할 수 있습니다. 수동 적용으로 안전하게 갱신하세요.", composition.id())
+                        } else {
+                            let latest = latest.expect("checked as present");
+                            format!("선택 조합 {}의 {} 개정판과 원본 백업을 확인했습니다. 검증된 {} 개정판으로 전환할 수 있습니다.", composition.id(), revision.id, latest.id)
+                        }
                     } else {
                         format!("선택 조합 {} {} 적용 및 원본 백업 무결성 확인 완료", composition.id(), revision.id)
                     };
                     return Ok(Status::new(status, &version, reason)
                         .with_composition(composition)
                         .with_revision(revision)
-                        .with_compatibility(compatibility_report(&Archive::open(&backup)?)));
+                        .with_compatibility(compatibility));
                 }
                 // A user's older verified patch is still safe to uninstall.
                 // Never silently replace it, but make the newly embedded
@@ -1306,8 +1335,7 @@ pub fn inspect(root:&Path)->Status {
             }
             if state["status"]=="UNPATCHED" {
                 if actual!=original {
-                    if validate_persisted_state(&root, &state).is_ok()
-                        && !has_patch_runtime_markers(&archive) {
+                    if !has_patch_runtime_markers(&archive) {
                         let compatibility=compatibility_report(&archive);
                         if compatibility.iter().any(|item| item.state=="APPLICABLE") {
                             let mut updated=Status::new("UNPATCHED",&version,
@@ -1429,10 +1457,46 @@ fn copy_new_with(
 }
 
 #[cfg(windows)]
-fn assert_not_running() -> Result<()> {
+fn normalize_process_path(path: &Path) -> Option<String> {
+    let canonical = fs::canonicalize(path).ok()?;
+    Some(
+        canonical
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase(),
+    )
+}
+
+#[cfg(windows)]
+fn process_image_belongs_to_install(root: &Path, image: &Path) -> bool {
+    let Some(name) = image.file_name().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    if !name.eq_ignore_ascii_case("LilacAnime.exe")
+        && !name.eq_ignore_ascii_case("electron.exe")
+    {
+        return false;
+    }
+    let Some(root_path) = normalize_process_path(root) else {
+        return false;
+    };
+    let Some(image_parent) = image.parent().and_then(normalize_process_path) else {
+        return false;
+    };
+    root_path == image_parent
+}
+
+#[cfg(windows)]
+fn assert_not_running(root: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
     unsafe{
         let handle=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
@@ -1447,9 +1511,41 @@ fn assert_not_running() -> Result<()> {
         while result!=0{
             let length=process.szExeFile.iter().position(|&x|x==0).unwrap_or(process.szExeFile.len());
             let name=String::from_utf16_lossy(&process.szExeFile[..length]);
-            if name.eq_ignore_ascii_case("LilacAnime.exe") || name.eq_ignore_ascii_case("electron.exe"){
-                CloseHandle(handle);
-                return Err(fail("LilacAnime 또는 Electron이 실행 중입니다. 원본을 종료한 뒤 다시 시도하세요."));
+            if name.eq_ignore_ascii_case("LilacAnime.exe") || name.eq_ignore_ascii_case("electron.exe") {
+                let process_handle = OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    process.th32ProcessID,
+                );
+                if process_handle.is_null() {
+                    // A generic Electron process may belong to an unrelated
+                    // application. Only the product-specific name is fail-closed.
+                    if name.eq_ignore_ascii_case("LilacAnime.exe") {
+                        CloseHandle(handle);
+                        return Err(fail("LilacAnime가 실행 중인지 확인할 수 없습니다. 앱을 종료한 뒤 다시 시도하세요."));
+                    }
+                    result=Process32NextW(handle,&mut process);
+                    continue;
+                }
+                let mut buffer=vec![0u16;32768];
+                let mut size=buffer.len() as u32;
+                let ok=QueryFullProcessImageNameW(
+                    process_handle,
+                    PROCESS_NAME_WIN32,
+                    buffer.as_mut_ptr(),
+                    &mut size,
+                );
+                CloseHandle(process_handle);
+                if ok != 0 {
+                    let image=PathBuf::from(std::ffi::OsString::from_wide(&buffer[..size as usize]));
+                    if process_image_belongs_to_install(root,&image) {
+                        CloseHandle(handle);
+                        return Err(fail("선택한 LilacAnime 설치본이 실행 중입니다. 먼저 앱을 종료하세요."));
+                    }
+                } else if name.eq_ignore_ascii_case("LilacAnime.exe") {
+                    CloseHandle(handle);
+                    return Err(fail("LilacAnime 실행 경로를 확인할 수 없습니다. 앱을 종료한 뒤 다시 시도하세요."));
+                }
             }
             result=Process32NextW(handle,&mut process);
         }
@@ -1458,7 +1554,7 @@ fn assert_not_running() -> Result<()> {
     Ok(())
 }
 #[cfg(not(windows))]
-fn assert_not_running()->Result<()>{
+fn assert_not_running(_root:&Path)->Result<()>{
     Err(fail("실제 설치본 패치 쓰기는 Windows 빌드에서만 지원합니다."))
 }
 
@@ -1518,7 +1614,7 @@ pub fn uninstall(root:&Path)->Result<Status>{
     if !matches!(checked.status.as_str(), "APPLIED" | "REVISION_UPDATE_AVAILABLE") {
         return Err(fail(format!("원복 전 상태 확인 실패: {}",checked.reason)));
     }
-    assert_not_running()?;
+    assert_not_running(&root)?;
     let state=read_state(&root)?.ok_or_else(||fail("설치본 패치 상태 기록이 없습니다."))?;
     let source=backup_for_state(&root,&state)?;
     let archive=archive_path(&root);
@@ -1659,7 +1755,7 @@ pub fn review_recovery(root:&Path)->Result<Status>{
 
 pub fn recover(root:&Path)->Result<Status>{
     let root=installed_root(root)?;
-    assert_not_running()?;
+    assert_not_running(&root)?;
     let verified=review_recovery(&root)?;
     if !verified.recovery_available {return Err(fail("복구 가능성이 검증되지 않았습니다."));}
     let data=state_root(&root)?;
@@ -1923,6 +2019,17 @@ mod versionless_tests {
 
     static APPDATA_LOCK: Mutex<()> = Mutex::new(());
 
+    struct RestoreAppData(Option<std::ffi::OsString>);
+    impl Drop for RestoreAppData {
+        fn drop(&mut self) {
+            if let Some(value) = self.0.take() {
+                env::set_var("APPDATA", value);
+            } else {
+                env::remove_var("APPDATA");
+            }
+        }
+    }
+
     // A synthetic official-layout ASAR carries the exact current insertion
     // anchors. It exercises structural selection without bundling user data.
     fn fixture(path:&Path, version:&str, broken:bool)->Result<()> {
@@ -1948,6 +2055,143 @@ mod versionless_tests {
         })();
         let _=fs::remove_dir_all(&base);
         result
+    }
+
+    #[test]
+    fn structural_refresh_is_available_for_same_registered_revision() {
+        let set = PatchSet::parse_id("01").expect("known patch set");
+        let compatibility = vec![PatchCompatibility {
+            composition_id: "01".into(),
+            state: "APPLICABLE".into(),
+            reason: "test structural anchors".into(),
+            changed_files: vec!["src/app.js".into()],
+        }];
+        assert!(structurally_refreshable(set, &compatibility));
+
+        let incompatible = vec![PatchCompatibility {
+            composition_id: "01".into(),
+            state: "INCOMPATIBLE".into(),
+            reason: "missing unique anchor".into(),
+            changed_files: Vec::new(),
+        }];
+        assert!(!structurally_refreshable(set, &incompatible));
+
+        let paused = PatchSet::parse_id("03").expect("known patch set");
+        assert!(!structurally_refreshable(paused, &compatibility));
+    }
+
+    #[test]
+    fn unrelated_legacy_record_does_not_block_applicable_new_source_generation() -> Result<()> {
+        let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
+        let base = env::temp_dir().join(format!(
+            "dinopatch-legacy-generation-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let install = base.join("install-copy");
+        let resources = install.join("resources");
+        let profile = base.join("isolated-appdata");
+        fs::create_dir_all(&resources)?;
+        fs::create_dir_all(&profile)?;
+        fs::write(install.join("LilacAnime.exe"), b"isolated test fixture only")?;
+        let archive_file = resources.join("app.asar");
+        let legacy_backup = base.join("legacy-v0.5.65-original.asar");
+        fixture(&legacy_backup, "0.5.65", false)?;
+        fixture(&archive_file, "0.5.999", false)?;
+
+        let previous_appdata = RestoreAppData(env::var_os("APPDATA"));
+        env::set_var("APPDATA", &profile);
+        let outcome = (|| -> Result<()> {
+            let root = installed_root(&install)?;
+            let data = ensure_state_dir(&root)?;
+            let legacy_original_sha = sha(&legacy_backup)?;
+            let current_original_sha = sha(&archive_file)?;
+            let legacy_backup_path = data.join("original-app.asar");
+            copy_new(&legacy_backup, &legacy_backup_path)?;
+            let legacy_state = json!({
+                "schemaVersion": 1,
+                "target": root.to_string_lossy(),
+                "version": "0.5.65",
+                "patchVersion": PATCH_VERSION,
+                "status": "APPLIED",
+                "originalSha256": legacy_original_sha,
+                // This old result was not registered by the current manager.
+                "patchedSha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "createdAt": "2026-11-13T14:16:33Z"
+            });
+            let legacy_state_path = data.join(state_filename("0.5.65"));
+            write_json_atomic(&legacy_state_path, &legacy_state)?;
+            let legacy_state_bytes = fs::read(&legacy_state_path)?;
+            let legacy_backup_sha = sha(&legacy_backup_path)?;
+
+            let checked = inspect(&root);
+            assert_eq!(checked.status, "UNPATCHED", "{}", checked.reason);
+            assert_eq!(checked.version, "0.5.999");
+            for id in ["01", "02", "01+02"] {
+                assert_eq!(
+                    checked.compatibility.iter()
+                        .find(|item| item.composition_id == id)
+                        .map(|item| item.state.as_str()),
+                    Some("APPLICABLE"),
+                    "{id}"
+                );
+            }
+
+            let set = PatchSet::parse_id("01+02").map_err(fail)?;
+            let applied = apply_selection(&root, set, true)?;
+            assert_eq!(applied.status, "APPLIED", "{}", applied.reason);
+            let active = read_state(&root)?.ok_or_else(|| fail("new structural state is missing"))?;
+            assert!(is_dynamic_record(&active));
+            assert_eq!(active["version"], "0.5.999");
+            assert_eq!(active["sourceGenerationSha256"], current_original_sha);
+            assert_eq!(sha(&backup_for_state(&root, &active)?)?, current_original_sha);
+            assert_eq!(fs::read(&legacy_state_path)?, legacy_state_bytes);
+            assert_eq!(sha(&legacy_backup_path)?, legacy_backup_sha);
+            assert!(fs::read_dir(&data)?.filter_map(|entry| entry.ok()).any(|entry| {
+                entry.file_name().to_string_lossy().starts_with("state-history-")
+            }));
+
+            assert_eq!(uninstall(&root)?.status, "UNPATCHED");
+            assert_eq!(sha(&archive_file)?, current_original_sha);
+            assert_eq!(fs::read(&legacy_state_path)?, legacy_state_bytes);
+            assert_eq!(sha(&legacy_backup_path)?, legacy_backup_sha);
+            Ok(())
+        })();
+        drop(previous_appdata);
+        let _ = fs::remove_dir_all(&base);
+        outcome
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn process_guard_matches_only_electron_processes_under_selected_install() -> Result<()> {
+        let base = env::temp_dir().join(format!(
+            "dinopatch-process-path-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let target = base.join("LilacAnime");
+        let unrelated = base.join("OtherElectronApp");
+        fs::create_dir_all(&target)?;
+        fs::create_dir_all(&unrelated)?;
+        let target_electron = target.join("electron.exe");
+        let unrelated_electron = unrelated.join("electron.exe");
+        let unrelated_lilac = unrelated.join("LilacAnime.exe");
+        let unrelated_manager = target.join("other.exe");
+        for path in [
+            &target_electron,
+            &unrelated_electron,
+            &unrelated_lilac,
+            &unrelated_manager,
+        ] {
+            fs::write(path, b"test process image")?;
+        }
+        assert!(process_image_belongs_to_install(&target, &target_electron));
+        assert!(!process_image_belongs_to_install(&target, &unrelated_electron));
+        assert!(!process_image_belongs_to_install(&target, &unrelated_lilac));
+        assert!(!process_image_belongs_to_install(&target, &unrelated_manager));
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
     }
 
     fn append_missing(source: &mut String, anchors: &[&str]) {
