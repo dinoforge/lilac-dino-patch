@@ -633,6 +633,26 @@ function classifyAdultCatalogItems(items, verifiedMetadata) {
   }
 }
 
+function adultCatalogRateLimitEntry(value) {
+  const diagnostics=Array.isArray(value?.diagnostics)?value.diagnostics:[];
+  return [...diagnostics,value].find(entry=>
+    String(entry?.code||'').toUpperCase()==='HTTP_429'||
+    Number(entry?.httpStatus??entry?.status??entry?.statusCode)===429) || null;
+}
+
+function normalizedAdultCatalogRateLimit(value, requested) {
+  const entry=adultCatalogRateLimitEntry(value);
+  if(!entry)return null;
+  const reportedCount=Number(entry.count);
+  const reportedRequested=Number(entry.requested);
+  return {
+    code:'HTTP_429',
+    count:Number.isFinite(reportedCount)&&reportedCount>0?Math.min(requested,reportedCount):requested,
+    requested:Number.isFinite(reportedRequested)&&reportedRequested>0?Math.min(requested,reportedRequested):requested,
+    phase:'request',httpStatus:429
+  };
+}
+
 async function retryAdultCatalogMetadata() {
   if(adultCatalog.loading||adultCatalog.metadataRetrying||!adultCatalog.metadataRetryItems.size)return;
   const requestItems=[...adultCatalog.metadataRetryItems.values()];
@@ -647,24 +667,38 @@ async function retryAdultCatalogMetadata() {
       try{
         metadataResult=typeof window.lilac.adultCatalogMetadata==='function'
           ?await window.lilac.adultCatalogMetadata(batch):{available:false,records:[],diagnostics:[{code:'HTTP_REQUEST_FAILED',count:1}]};
-      }catch{diagnostics.push({code:'NETWORK_ERROR',count:batch.length});continue;}
+      }catch(error){
+        const rateLimit=normalizedAdultCatalogRateLimit(error,batch.length);
+        if(rateLimit){diagnostics.push(rateLimit);break;}
+        diagnostics.push({code:'NETWORK_ERROR',count:batch.length});
+        continue;
+      }
+      const rateLimit=normalizedAdultCatalogRateLimit(metadataResult,batch.length);
       if(metadataResult?.available!==true){
-        if(Array.isArray(metadataResult?.diagnostics))diagnostics.push(...metadataResult.diagnostics);
+        if(Array.isArray(metadataResult?.diagnostics)){
+          diagnostics.push(...metadataResult.diagnostics.filter(entry=>!adultCatalogRateLimitEntry(entry)));
+          if(rateLimit)diagnostics.push(rateLimit);
+        }else if(rateLimit)diagnostics.push(rateLimit);
         else diagnostics.push({code:'NETWORK_ERROR',count:batch.length});
+        if(rateLimit)break;
         continue;
       }
       cacheAdultCatalogMetadata(metadataResult.records,{revalidated:metadataResult.revalidated});
-      if(Array.isArray(metadataResult?.diagnostics))diagnostics.push(...metadataResult.diagnostics);
+      if(Array.isArray(metadataResult?.diagnostics)){
+        diagnostics.push(...metadataResult.diagnostics.filter(entry=>!adultCatalogRateLimitEntry(entry)));
+        if(rateLimit)diagnostics.push(rateLimit);
+      }else if(rateLimit)diagnostics.push(rateLimit);
       const retryKeys=Array.isArray(metadataResult.retryWorkKeys)?new Set(metadataResult.retryWorkKeys):null;
       const completedBatch=retryKeys?batch.filter(item=>{
         const identity=adultCatalogIdentity(item);
         return !identity?.workKey||!retryKeys.has(identity.workKey);
-      }):batch;
+      }):rateLimit?[]:batch;
       classifyAdultCatalogItems(completedBatch,readAdultCatalogMetadata());
       for(const item of completedBatch){
         const identity=adultCatalogIdentity(item);
         if(identity?.workKey&&adultCatalog.metadataRetryItems.get(identity.workKey)===item)adultCatalog.metadataRetryItems.delete(identity.workKey);
       }
+      if(rateLimit)break;
     }
     adultCatalog.metadataUnavailable=adultCatalog.metadataRetryItems.size>0;
     adultCatalog.metadataDiagnostics=diagnostics;
