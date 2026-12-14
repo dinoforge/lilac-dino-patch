@@ -4,7 +4,7 @@ DinoPatch는 LilacAnime Desktop과 별도로 동작하는 비공식 Windows x64 
 
 ## 현재 공개 정식 버전
 
-- 최신 공개 정식 버전 및 Windows x64 다운로드: [GitHub Releases](https://github.com/dinoforge/lilac-dino-patch/releases/latest). 관리자 적용 결과 상태 개선은 [v0.2.3 릴리스 기록](docs/releases/dino-v0.2.3.md)을 확인하세요.
+- 최신 공개 정식 버전: **v0.2.3** — [Windows x64 다운로드](https://github.com/dinoforge/lilac-dino-patch/releases/latest/download/DinoPatch-v0.2.3-Windows-x64.zip), [전체 릴리스 자산 및 체크섬](https://github.com/dinoforge/lilac-dino-patch/releases/latest). AniList HTTP 429 재시도 중단 및 부분 결과 보존 내용은 [v0.2.3 릴리스 기록](docs/releases/dino-v0.2.3.md)을 확인하세요.
 
 DinoPatch는 앱 버전 번호와 사전 등록된 전체 ASAR 지문을 새 설치 허용 목록으로 사용하지 않습니다. 실제 ASAR 구조, 앱 식별, 선택한 패치의 고유 연결점, 조합 충돌 및 생성 결과 검증으로 적용 가능 여부를 판단합니다. 01, 02, 01+02는 각각 구조 검사를 통과할 때 적용할 수 있습니다. Patch 03 신규 적용은 차단되어 있습니다.
 
