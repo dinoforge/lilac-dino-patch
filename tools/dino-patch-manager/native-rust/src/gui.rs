@@ -713,6 +713,7 @@ struct ResultMessage {
     generation: u64,
     name: String,
     operation_error: Option<String>,
+    operation_status: Option<transaction::Status>,
     status: Option<transaction::Status>,
     status_error: Option<String>,
     backups: std::result::Result<Vec<BackupItem>, String>,
@@ -860,6 +861,35 @@ fn completed_operation_state(
         Some("UNPATCHED") | Some("ALREADY_UNPATCHED") => "완료 · 원본 상태 확인",
         Some("NO_SOURCE") => "확인 완료 · 설치 원본 미발견",
         _ => "작업 완료 · 결과 상태 확인",
+    }
+}
+
+fn operation_completion_state(
+    name: &str,
+    operation_status: Option<&transaction::Status>,
+    inspected_status: Option<&transaction::Status>,
+) -> String {
+    let is_apply = matches!(name, "자동 검사" | "디노 패치 수동 적용");
+    if !is_apply || (name == "자동 검사" && operation_status.is_none()) {
+        return completed_operation_state(None, inspected_status).into();
+    }
+    let Some(result) = operation_status else {
+        return "적용 결과를 받지 못했습니다. 현재 파일 상태와 진단 로그를 확인하세요.".into();
+    };
+    let inspected = inspected_status.map(|status| status.status.as_str());
+    match result.status.as_str() {
+        "APPLIED" => match inspected {
+            Some("APPLIED" | "ALREADY_APPLIED") => "완료 · 엔진 적용 결과와 현재 파일 상태가 일치합니다.".into(),
+            Some(state) => format!("상태 재확인 필요 · 엔진은 적용을 완료했지만 현재 상태는 {state}입니다."),
+            None => "적용은 완료됐지만 현재 파일 상태를 확인하지 못했습니다.".into(),
+        },
+        "ALREADY_APPLIED" => match inspected {
+            Some("APPLIED" | "ALREADY_APPLIED") => "이미 적용됨 · 엔진 결과와 현재 파일 상태가 일치합니다.".into(),
+            Some(state) => format!("상태 재확인 필요 · 엔진은 이미 적용된 상태로 반환했지만 현재 상태는 {state}입니다."),
+            None => "이미 적용된 상태로 반환했지만 현재 파일 상태를 확인하지 못했습니다.".into(),
+        },
+        "REVISION_UPDATE_AVAILABLE" => format!("갱신되지 않음 · {}", result.reason),
+        _ => format!("적용되지 않음 · {}", result.reason),
     }
 }
 
@@ -1237,7 +1267,7 @@ impl DinoUi {
                 });
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     match kind {
-                        "원본 다시 확인" | "백업 목록 새로 고침" => Ok(()),
+                        "원본 다시 확인" | "백업 목록 새로 고침" => Ok(None),
                         "자동 검사" => {
                             let checked = transaction::inspect(&root);
                             if automatic_apply_needed(&checked, confirmed_selection) {
@@ -1246,32 +1276,33 @@ impl DinoUi {
                                 // automatic application from doing work for an already patched,
                                 // unsupported, conflicting, or manually uninstalled source.
                                 match confirmed_selection.as_patch_set() {
-                                    Some(set) => transaction::apply_selection(&root, set, false).map(|_| ()),
+                                    Some(set) => transaction::apply_selection(&root, set, false).map(Some),
                                     None => Err(crate::fail("자동 적용할 패치 조합이 확정되지 않았습니다.")),
                                 }
                             } else {
-                                Ok(())
+                                Ok(None)
                             }
                         }
                         "디노 패치 수동 적용" => match confirmed_selection.as_patch_set() {
-                            Some(set) => transaction::apply_selection(&root, set, true).map(|_| ()),
+                            Some(set) => transaction::apply_selection(&root, set, true).map(Some),
                             None => Err(crate::fail("적용할 패치 조합이 선택되지 않았습니다.")),
                         },
-                        "디노 패치 해제" => transaction::uninstall(&root).map(|_| ()),
-                        "복구 상태 검사" => transaction::review_recovery(&root).map(|_| ()),
-                        "복구 기록 정리" => transaction::recover(&root).map(|_| ()),
+                        "디노 패치 해제" => transaction::uninstall(&root).map(Some),
+                        "복구 상태 검사" => transaction::review_recovery(&root).map(Some),
+                        "복구 기록 정리" => transaction::recover(&root).map(Some),
                         "백업 복원" => match backup_id.as_deref() {
-                            Some(id) => transaction::restore(&root, id).map(|_| ()),
+                            Some(id) => transaction::restore(&root, id).map(Some),
                             None => Err(crate::fail("복원할 백업 ID가 선택되지 않았습니다.")),
                         },
                         _ => Err(crate::fail("지원하지 않는 관리자 작업입니다.")),
                     }
                 }));
-                let operation_error = match outcome {
-                    Ok(Ok(())) => None,
-                    Ok(Err(error)) => Some(error.to_string()),
-                    Err(_) => Some(
-                        "Rust 작업 내부 오류가 발생했습니다. 원본과 백업을 유지하고 진단 로그를 확인하세요.".into(),
+                let (operation_status, operation_error) = match outcome {
+                    Ok(Ok(status)) => (status, None),
+                    Ok(Err(error)) => (None, Some(error.to_string())),
+                    Err(_) => (
+                        None,
+                        Some("Rust 작업 내부 오류가 발생했습니다. 원본과 백업을 유지하고 진단 로그를 확인하세요.".into()),
                     ),
                 };
                 let _ = sender.send(WorkerMessage::Progress {
@@ -1300,6 +1331,7 @@ impl DinoUi {
                     generation,
                     name: kind.to_string(),
                     operation_error,
+                    operation_status,
                     status,
                     status_error,
                     backups,
@@ -1369,9 +1401,22 @@ impl DinoUi {
                         } else {
                             self.record(format!("{} · {} · {}", event.name,
                                 self.status.status, self.status.reason));
-                            self.operation_state = completed_operation_state(
-                                None, Some(&self.status)
-                            ).into();
+                            if let Some(result) = event.operation_status.as_ref() {
+                                self.record(format!("{} 엔진 결과 · {} · {}", event.name, result.status, result.reason));
+                            }
+                            self.operation_state = operation_completion_state(
+                                &event.name,
+                                event.operation_status.as_ref(),
+                                Some(&self.status),
+                            );
+                            if matches!(event.name.as_str(), "자동 검사" | "디노 패치 수동 적용")
+                                && event.operation_status.as_ref().is_some_and(|result| {
+                                    !matches!(result.status.as_str(), "APPLIED" | "ALREADY_APPLIED")
+                                })
+                            {
+                                self.show_advanced = true;
+                                self.show_log = true;
+                            }
                         }
                     }
                 WorkerMessage::Completed(_) => {}
@@ -3907,6 +3952,48 @@ mod backup_list_tests {
             super::completed_operation_state(None, Some(&revision_update)),
             "확인 완료 · 검증된 패치 갱신 가능"
         );
+    }
+
+    #[test]
+    fn apply_completion_uses_engine_result_and_rechecked_file_state() {
+        let refused = transaction::Status::new(
+            "UNSUPPORTED",
+            "0.5.67",
+            "선택한 패치의 구조 연결점이 없습니다.",
+        );
+        let unpatched = transaction::Status::new("UNPATCHED", "0.5.67", "원본 유지");
+        assert_eq!(
+            super::operation_completion_state(
+                "디노 패치 수동 적용",
+                Some(&refused),
+                Some(&unpatched),
+            ),
+            "적용되지 않음 · 선택한 패치의 구조 연결점이 없습니다."
+        );
+
+        let applied = transaction::Status::new("APPLIED", "0.5.67", "구조 패치 적용 완료");
+        let applied_after_recheck = transaction::Status::new("APPLIED", "0.5.67", "현재 상태 확인");
+        assert_eq!(
+            super::operation_completion_state(
+                "디노 패치 수동 적용",
+                Some(&applied),
+                Some(&applied_after_recheck),
+            ),
+            "완료 · 엔진 적용 결과와 현재 파일 상태가 일치합니다."
+        );
+
+        assert!(super::operation_completion_state(
+            "디노 패치 수동 적용",
+            Some(&applied),
+            Some(&unpatched),
+        )
+        .contains("상태 재확인 필요"));
+        assert!(super::operation_completion_state(
+            "디노 패치 수동 적용",
+            None,
+            Some(&unpatched),
+        )
+        .contains("적용 결과를 받지 못했습니다"));
     }
 
     #[test]

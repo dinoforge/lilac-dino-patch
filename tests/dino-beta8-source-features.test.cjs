@@ -514,6 +514,62 @@ test('adult catalog keeps failed metadata retryable after pagination ends and pr
   assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:manual').manual",vmContext),'exclude');
 });
 
+test('adult catalog displays verified metadata from completed batches and retries only failed works', async () => {
+  const elements=new Map(),rendered=[];
+  const $=selector=>{
+    if(!elements.has(selector)){
+      const element={value:'',textContent:'',disabled:false,hidden:false,classList:{toggle(_name,hidden){element.hidden=hidden;}}};
+      elements.set(selector,element);
+    }
+    return elements.get(selector);
+  };
+  const pageItems=[
+    {provider:'reanime',id:'verified',mal_id:'reanime:verified',title:'Verified Work',anilistId:301,
+      year:2021,type:'TV',season:'FALL 2021',genres:[]},
+    {provider:'reanime',id:'rate-limited',mal_id:'reanime:rate-limited',title:'Rate Limited Work',anilistId:302,
+      year:2021,type:'TV',season:'FALL 2021',genres:[]},
+  ];
+  const settings=new Map([['dinoAdultCatalogOverrides',{version:1,entries:[{workKey:'reanime:rate-limited',action:'exclude'}]}]]);
+  let metadataCalls=0,providerCalls=0;
+  const verifiedRecord={source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:301,malId:401,
+    year:2021,format:'TV',season:'FALL',titles:['Verified Work'],evidence:{field:'genres',value:'Hentai'}};
+  const context={
+    $,store:{get:(key,fallback)=>settings.get(key)??fallback,set:(key,value)=>settings.set(key,value)},
+    normalizeSearchText:value=>String(value||'').toLowerCase(),
+    normalizeAdultCatalogText:value=>String(value||'').normalize('NFKC').toLowerCase().trim(),
+    titleOf:item=>item.title,
+    renderCards:(_target,items)=>rendered.splice(0,rendered.length,...items.map(item=>item.mal_id)),
+    window:{lilac:{
+      providerCatalog:async()=>{providerCalls++;return {data:pageItems,total:2,done:true};},
+      adultCatalogMetadata:async()=>{
+        metadataCalls++;
+        if(metadataCalls===1)return {available:true,records:[verifiedRecord],diagnostics:[
+          {code:'HTTP_429',count:1,requested:2,phase:'request',httpStatus:429}],
+          revalidated:{anilistIds:[301],malIds:[401],sourceWorkKeys:[]},retryWorkKeys:['reanime:rate-limited']};
+        return {available:true,records:[{...verifiedRecord,anilistId:302,malId:402,titles:['Rate Limited Work']}],diagnostics:[],
+          revalidated:{anilistIds:[302],malIds:[402],sourceWorkKeys:[]}};
+      },
+    }},
+  };
+  const start=app.indexOf('const adultCatalog='),end=app.indexOf('function toggleLibrary(',start);
+  assert.ok(start>=0&&end>start);
+  const vmContext=vm.createContext(context);
+  vm.runInContext(app.slice(start,end),vmContext);
+  await $('#adultCatalogMore').onclick();
+  assert.equal(providerCalls,1,'metadata retry must not reload the catalog page');
+  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),1);
+  assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:verified').status",vmContext),'CONFIRMED_HENTAI');
+  assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:rate-limited').manual",vmContext),'exclude');
+  assert.deepEqual(rendered,['reanime:verified']);
+  assert.match($('#adultCatalogStatus').textContent,/요청 제한\(429\)/);
+
+  await $('#adultCatalogMetadataRetry').onclick();
+  assert.equal(metadataCalls,2);
+  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),0);
+  assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:rate-limited').manual",vmContext),'exclude');
+  assert.deepEqual(rendered,['reanime:verified'],'verified metadata must not override the saved manual exclusion');
+});
+
 test('adult catalog metadata retry batches stay within the adapter limit and retain only failed batches', async () => {
   const elements=new Map(),rendered=[];
   const $=selector=>{
