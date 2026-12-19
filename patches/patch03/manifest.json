@@ -47,7 +47,7 @@
     {
       "source": "src/integrated-search.js",
       "destination": "src/integrated-search.js",
-      "sha256": "10F7B0489ED8AB55CC5BDA2C9F3206BA564719133C70BC95DCB15A7BF10E3FF0"
+      "sha256": "75B8CF4FD2D6E7120134F9D75654168DC71345481081372F74E1BCD819D11AFE"
     },
     {
       "source": "electron/dino-korean-search.cjs",
@@ -55,14 +55,19 @@
       "sha256": "5C128409A4A1D0A74EDEB4E92C36136310CBADBDBD5B3BC09B6C68985A56EFA0"
     },
     {
+      "source": "electron/provider-catalog-jobs.cjs",
+      "destination": "electron/provider-catalog-jobs.cjs",
+      "sha256": "11809F782815A9A5D12C5B6DB317D7A97EB64A975533417F2C2D5E5EEF585E06"
+    },
+    {
       "source": "src/integrated-search.css",
       "destination": "src/integrated-search.css",
-      "sha256": "6CBFFCABCD38DEEFA5E4787CBD1B5B6AF3A430C2B50EF3C7BA2D223B5AF142B7"
+      "sha256": "1B6942727BFCA88788D539806AEA1FE0C18B40925D7A940520CA64D3F00E343D"
     },
     {
       "source": "patches/patch03/patch03-bridge.js",
       "destination": "src/patch03-bridge.js",
-      "sha256": "B6AB6735780552A30553881993F74C93A8E2602EEDCC8F439F324209A8E54CB0"
+      "sha256": "F6B9B8E238FF338F6F5893BD9B10A0BC019855D08939E5CDF44A24B5B77EBC5D"
     },
     {
       "source": "src/dino-sqlite-sync.js",

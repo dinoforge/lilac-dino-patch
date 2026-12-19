@@ -32,6 +32,7 @@ const { selectMiruroServer } = require('./miruro-playback.cjs');
 const { createMiruroBrowser } = require('./miruro-browser.cjs');
 const { createSubtitleSync } = require('./subtitle-sync.cjs');
 const { createWhisper } = require('./whisper.cjs');
+const { installCancelableIpc } = require('./provider-catalog-jobs.cjs');
 const { QUARTER_PROVIDERS, quarterForDate, quarterPeriod, quarterQuery } = require('./quarter-catalog.cjs');
 const { fetchLatestEpisodes } = require('./latest-episodes.cjs');
 const { createWeeklySchedule } = require('./weekly-schedule.cjs');
@@ -52,6 +53,7 @@ app.commandLine.appendSwitch('disable-background-media-suspend');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.setAppUserModelId('com.lilac.anime.desktop');
 let mainWindow = null;
+installCancelableIpc({ ipcMain, fetchTargets: [globalThis, net], maxConcurrent: 6 });
 let startupComplete = false;
 const singleInstanceLock = app.requestSingleInstanceLock();
 if (!singleInstanceLock) {
@@ -202,20 +204,34 @@ async function linkkfCatalog() {
 }
 function linkkfSearchKey(value = '') { return String(value).toLowerCase().normalize('NFKC').replace(/[\s\-_:·.,!?'"()[\]~]+/g, ''); }
 
-async function providerFetch(url, { json = false, referer } = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45000); // Android ReAnimeClient call timeout
+function providerSearchAbortError() {
+  const error = new Error('검색 요청이 취소되었습니다.');
+  error.name = 'AbortError';
+  return error;
+}
+function throwIfProviderSearchAborted(signal) {
+  if (signal?.aborted) throw providerSearchAbortError();
+}
+function providerSearchTimeoutSignal(signal, timeoutMs) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+async function providerFetch(url, { json = false, referer, signal } = {}) {
+  throwIfProviderSearchAborted(signal);
   try {
-    const response = await fetch(url, { signal: controller.signal, headers: {
+    const response = await fetch(url, { signal: providerSearchTimeoutSignal(signal, 45000), headers: {
       'User-Agent': LINKKF_UA, Accept: json ? 'application/json' : 'text/html,application/xhtml+xml',
       'Accept-Language': 'en-US,en;q=0.9,ko;q=0.7', Referer: referer || new URL(url).origin + '/'
     }});
+    throwIfProviderSearchAborted(signal);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return json ? response.json() : response.text();
   } catch (error) {
-    if (error.name === 'AbortError') throw new Error('서버 응답 시간이 초과되었습니다.');
+    if (signal?.aborted) throw providerSearchAbortError();
+    if (error.name === 'AbortError' || error.name === 'TimeoutError') throw new Error('서버 응답 시간이 초과되었습니다.');
     throw error;
-  } finally { clearTimeout(timer); }
+  }
 }
 
 function reanimeItems(root) {
@@ -529,7 +545,8 @@ function animenosubServers(html,pageUrl){
 // 12 or 15 entries a page and are paged with a cursor.
 const MIRURO_KEY=Buffer.from('miruro/catalog');
 const miruroRequest=createMiruroBrowser({BrowserWindow});
-async function miruroApi(pathname,params={}){
+async function miruroApi(pathname,params={},signal){
+  throwIfProviderSearchAborted(signal);
   // Keep .to primary and use compatible mirrors only for transport/server failures.
   // Do not route around HTTP access denials or rate limits by trying another host.
   let lastError;
@@ -537,7 +554,8 @@ async function miruroApi(pathname,params={}){
     const url=new URL(`/api/v1/${pathname}`,origin);
     for(const [key,value] of Object.entries(params))if(value!==undefined&&value!==null&&value!=='')url.searchParams.set(key,String(value));
     try{
-      const {response,body}=await miruroRequest(url.href);
+      const {response,body}=await miruroRequest(url.href,{signal});
+      throwIfProviderSearchAborted(signal);
       const data=Buffer.from(body);
       if(!response.ok){const error=new Error(`Miruro HTTP ${response.status} at ${url.host}`);error.permanent=response.status>=400&&response.status<500&&response.status!==408;throw error}
       for(let i=0;i<data.length;i++)data[i]^=MIRURO_KEY[i%MIRURO_KEY.length];
@@ -699,10 +717,14 @@ function ohliScheduleAnime(item={}){
     availableEpisodes:count,totalEpisodes:Number(item.episode_total)||null,status:String(item.category||(item.eps?'방영중':'')),genres:String(item.tags_string||'').split(',').map(name=>name.trim()).filter(Boolean).map(name=>({name})),
     anilistId:Number(item.anilist_id)||null,malId:Number(item.mal_id)||null,url:`${OHLI24_SCHEDULE_WEB}/c/${encodeURIComponent(slug)}`};
 }
-async function ohliFetch(url){
+async function ohliFetch(url,{signal}={}){
+  throwIfProviderSearchAborted(signal);
   const target=new URL(url);
   if(![new URL(OHLI24_WEB).hostname,new URL(OHLI24_LEGACY_WEB).hostname].includes(target.hostname))throw new Error('허용되지 않은 애니24 주소입니다.');
-  const response=await net.fetch(target.href,{signal:AbortSignal.timeout(30000),headers:{'User-Agent':LINKKF_UA,Accept:'text/html,application/xhtml+xml','Accept-Language':'ko-KR,ko;q=0.9',Referer:`${target.origin}/`}});
+  let response;
+  try { response=await net.fetch(target.href,{signal:providerSearchTimeoutSignal(signal,30000),headers:{'User-Agent':LINKKF_UA,Accept:'text/html,application/xhtml+xml','Accept-Language':'ko-KR,ko;q=0.9',Referer:`${target.origin}/`}}); }
+  catch(error){if(signal?.aborted)throw providerSearchAbortError();throw error}
+  throwIfProviderSearchAborted(signal);
   if(!response.ok)throw new Error(`애니24 HTTP ${response.status}`);
   return response.text();
 }
@@ -710,8 +732,8 @@ const ohliPath=(...parts)=>`${OHLI24_WEB}/${parts.map(part=>encodeURIComponent(p
 const ohliText=html=>String(html||'').replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]+>/g,'').replace(/&nbsp;/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&').split('\n').map(line=>line.trim()).filter(Boolean).join('\n');
 const ohliInfo=item=>Object.fromEntries(Array.isArray(item?.metadata?.info_rows)?item.metadata.info_rows:[]);
 const ohliDay=value=>{const time=Date.parse(value||'');return Number.isFinite(time)?new Date(time+9*3600000).toISOString().slice(0,10):''};
-async function ohliPage(url){
-  const json=(await ohliFetch(url)).match(/<script data-page="app" type="application\/json">([\s\S]*?)<\/script>/)?.[1];
+async function ohliPage(url,{signal}={}){
+  const json=(await ohliFetch(url,{signal})).match(/<script data-page="app" type="application\/json">([\s\S]*?)<\/script>/)?.[1];
   if(!json)throw new Error('애니24 페이지를 읽지 못했습니다.');
   return JSON.parse(json).props||{};
 }
@@ -722,33 +744,37 @@ function ohliAnime(item={}){
     type:item.category==='극장판'?'Movie':'TV',episodes:Number(item.episode_total)||count,availableEpisodes:count,totalEpisodes:Number(item.episode_total)||null,status:String(item.category||(item.eps?'방영중':'')),
     synopsis:ohliText(item.description),genres:String(item.tags_string||'').split(',').map(name=>name.trim()).filter(Boolean).map(name=>({name})),studios:[],url:ohliPath('c',slug)};
 }
-async function ohliBoard(board,page=1,keyword=''){
+async function ohliBoard(board,page=1,keyword='',options={}){
   const url=new URL(ohliPath(board));if(page>1)url.searchParams.set('page',String(page));if(keyword)url.searchParams.set('keyword',keyword);
-  const comics=(await ohliPage(url.href)).comics||{};
+  const comics=(await ohliPage(url.href,options)).comics||{};
   return {data:(comics.data||[]).map(ohliAnime),done:!comics.next_page_url};
 }
-async function ohliAiring(){return ((await ohliPage(ohliPath('방영중'))).items||[]).map(ohliAnime)}
-async function ohliBrowse(page=1,format=''){
-  if(format==='Movie')return ohliBoard('극장판',page);
-  return page<=1?{data:await ohliAiring(),done:false}:ohliBoard('완결',page-1);
+async function ohliAiring(options={}){return ((await ohliPage(ohliPath('방영중'),options)).items||[]).map(ohliAnime)}
+async function ohliBrowse(page=1,format='',options={}){
+  if(format==='Movie')return ohliBoard('극장판',page,'',options);
+  return page<=1?{data:await ohliAiring(options),done:false}:ohliBoard('완결',page-1,'',options);
 }
-async function ohliSearch(query){
+async function ohliSearch(query,signal){
+  throwIfProviderSearchAborted(signal);
   const wanted=spaceKey(query);
   if(!wanted)return [];
   const boards=async keyword=>{
     const responses=await Promise.all(['완결','극장판'].map(async board=>{
-      try{return {ok:true,data:(await ohliBoard(board,1,keyword)).data||[]}}
+      try{return {ok:true,data:(await ohliBoard(board,1,keyword,{signal})).data||[]}}
       catch(error){return {ok:false,data:[],error}}
     }));
+    throwIfProviderSearchAborted(signal);
     return {data:responses.flatMap(result=>result.data),complete:responses.every(result=>result.ok),error:responses.find(result=>!result.ok)?.error};
   };
   const [airingResult,listed]=await Promise.all([
-    ohliAiring().then(data=>({data,ok:true}),error=>({data:[],ok:false,error})),
+    ohliAiring({signal}).then(data=>({data,ok:true}),error=>({data:[],ok:false,error})),
     boards(query)
   ]);
+  throwIfProviderSearchAborted(signal);
   const searched=listed.data.length?listed.data:listed.complete
-    ?await searchIgnoringSpaces(query,async keyword=>(await boards(keyword)).data,item=>[item.title])
+    ?await searchIgnoringSpaces(query,async keyword=>(await boards(keyword)).data,item=>[item.title],{signal})
     :[];
+  throwIfProviderSearchAborted(signal);
   const found=new Map();
   for(const item of [...airingResult.data.filter(item=>spaceKey(item.title).includes(wanted)),...searched])if(!found.has(item.mal_id))found.set(item.mal_id,item);
   if(!found.size&&!listed.complete)throw listed.error||airingResult.error||new Error('애니24 검색 응답을 확인하지 못했습니다.');
@@ -929,8 +955,12 @@ async function resolveOhliEpisode(episode){
 
 // LinkAni uses the same source-site pages the official v0.5.36 app uses. This adapter is deliberately separate from
 // Linkkf's APIs and IPC so LinkAni can participate in provider search without changing the original Linkkf flow.
-async function linkaniFetch(url){
-  const response=await net.fetch(url,{signal:AbortSignal.timeout(30000),headers:{'User-Agent':LINKKF_UA,Accept:'text/html,application/xhtml+xml','Accept-Language':'ko-KR,ko;q=0.9',Referer:`${LINKANI_WEB}/`}});
+async function linkaniFetch(url,{signal}={}){
+  throwIfProviderSearchAborted(signal);
+  let response;
+  try { response=await net.fetch(url,{signal:providerSearchTimeoutSignal(signal,30000),headers:{'User-Agent':LINKKF_UA,Accept:'text/html,application/xhtml+xml','Accept-Language':'ko-KR,ko;q=0.9',Referer:`${LINKANI_WEB}/`}}); }
+  catch(error){if(signal?.aborted)throw providerSearchAbortError();throw error}
+  throwIfProviderSearchAborted(signal);
   if(!response.ok)throw new Error(`링크애니 HTTP ${response.status}`);
   return response.text();
 }
@@ -1375,11 +1405,16 @@ function titleCompareKey(value=''){return String(value).normalize('NFKC').toLowe
 async function anilistMedia(title,anime){
   // Without an ID, prefer an exact title match, then a TV series: the top hit can be a spin-off
   // ("Frieren" returns the mini anime first).
+  const list=await anilistMediaCandidates(title,anime),key=titleCompareKey(title);
+  const titleValues=item=>[item?.title?.native,item?.title?.english,item?.title?.romaji,...(item?.synonyms||[])];
+  return list.find(item=>titleValues(item).some(value=>titleCompareKey(value||'')===key))
+    ||list.find(item=>item.format==='TV')||list[0]||null;
+}
+async function anilistMediaCandidates(title,anime={}){
   const id=Number(anime.anilistId)||null;
-  const query=`query($id:Int,$search:String){Page(perPage:5){media(id:$id,search:$search,type:ANIME,sort:SEARCH_MATCH){id idMal format synonyms title{romaji english}}}}`;
-  const response=await requestAniListGraphQL(query,id?{id}:{search:title.replace(/…/g,'...')},{timeoutMs:25000});
-  const list=response.ok?(await response.json())?.data?.Page?.media||[]:[],same=value=>titleCompareKey(value||'')===titleCompareKey(title);
-  return list.find(item=>same(item.title?.english)||same(item.title?.romaji))||list.find(item=>item.format==='TV')||list[0]||null;
+  const query=`query($id:Int,$search:String){Page(perPage:5){media(id:$id,search:$search,type:ANIME,sort:SEARCH_MATCH){id idMal format seasonYear startDate{year} synonyms title{native romaji english}}}}`;
+  const response=await requestAniListGraphQL(query,id?{id}:{search:String(title||'').replace(/…/g,'...')},{timeoutMs:25000});
+  return response.ok?(await response.json())?.data?.Page?.media||[]:[];
 }
 async function wikidataKoreanTitles(malId,anilistId){
   const where=[malId&&`{?item wdt:P4086 "${malId}"}`,anilistId&&`{?item wdt:P8729 "${anilistId}"}`].filter(Boolean).join(' UNION ');if(!where)return [];
@@ -1424,6 +1459,7 @@ function pruneDisplayTitleDisk(){
   const fresh=pruneTimestampedRecords(displayTitleDisk,displayTitleCacheTtl);
   if(JSON.stringify(fresh)!==JSON.stringify(displayTitleDisk)){
     displayTitleDisk=fresh;
+    invalidateTitleVariantCache();
     try{fs.writeFileSync(displayTitleFile(),JSON.stringify(displayTitleDisk),'utf8')}catch{}
   }
 }
@@ -1443,12 +1479,18 @@ let displayTitleSaveTimer=null;
 function saveDisplayTitles(){clearTimeout(displayTitleSaveTimer);displayTitleSaveTimer=setTimeout(()=>{try{fs.writeFileSync(displayTitleFile(),JSON.stringify(displayTitleStore()),'utf8')}catch{}},1000)}
 const hasHangul=value=>/[가-힣]/.test(String(value||''));
 const spaceKey=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,'');
-async function searchIgnoringSpaces(query,search,titles){
+async function searchIgnoringSpaces(query,search,titles,{signal}={}){
+  throwIfProviderSearchAborted(signal);
   const wanted=spaceKey(query),letters=[...wanted];if(!hasHangul(query)||letters.length<3)return [];
   const size=letters.length>=5?3:2,piece=at=>letters.slice(at,at+size).join('');
   const pieces=[...new Set([0,Math.floor((letters.length-size)/2),letters.length-size].map(piece))].filter(text=>text!==String(query).trim());
   const found=new Map();
-  for(const list of await Promise.all(pieces.map(text=>search(text).catch(()=>[]))))
+  const lists=await Promise.all(pieces.map(async text=>{
+    throwIfProviderSearchAborted(signal);
+    try{return await search(text)}catch(error){if(signal?.aborted||error?.name==='AbortError')throw providerSearchAbortError();return []}
+  }));
+  throwIfProviderSearchAborted(signal);
+  for(const list of lists)
     for(const item of list)if(!found.has(item.mal_id)&&titles(item).some(title=>title&&spaceKey(title).includes(wanted)))found.set(item.mal_id,item);
   return [...found.values()];
 }
@@ -1492,7 +1534,8 @@ async function resolveDisplayTitleUnshared(anime={}){
   const ko=hasHangul(title)?title:await displayKoreanTitle(title,anime).catch(()=>'');
   const en=await englishTitleFor(anime).catch(()=>'');
   const merged={ko:ko||cached?.ko||'',en:en||cached?.en||''};
-  store[key]={...merged,src:'lookup',time:Date.now()};saveDisplayTitles();
+  const changed=store[key]?.ko!==merged.ko||store[key]?.en!==merged.en;
+  store[key]={...merged,src:'lookup',time:Date.now()};if(changed)invalidateTitleVariantCache();saveDisplayTitles();
   merged.ko=withSeason(merged.ko,title,anime.type);
   return {key,...merged};
 }
@@ -1580,7 +1623,8 @@ function reportCatalogIndex(provider,status){
 // The bare name is kept (cleaned and given its season when shown); src says where it came from.
 function storeIndexKorean(provider,item,ko,src){
   if(!withSeason(ko,item.title,item.type))return;
-  const key=`${provider}:${item.id}`,store=displayTitleStore();store[key]={ko,en:store[key]?.en||item.title,src,time:Date.now()};
+  const key=`${provider}:${item.id}`,store=displayTitleStore(),previous=store[key],next={ko,en:previous?.en||item.title,src,time:Date.now()};
+  store[key]=next;if(previous?.ko!==next.ko||previous?.en!==next.en)invalidateTitleVariantCache();
 }
 async function fetchReanimeCatalog(){
   const page=offset=>providerFetch(`${REANIME_WEB}/api/v1/search?limit=100&offset=${offset}`,{json:true,referer:`${REANIME_WEB}/search`});
@@ -1708,27 +1752,68 @@ async function searchCatalogIndex(provider,query){
 // Other-language spellings of a search query, so Korean and English searches both reach every source. The
 // renderer and the catalog search ask for the same query at once, so lookups are shared for a few minutes.
 const titleVariantCache=new Map();
+let displayTitleRevision=0;
+function invalidateTitleVariantCache(){displayTitleRevision++;titleVariantCache.clear()}
 function titleSearchVariants(query){
-  const text=String(query||'').trim();if(!text)return Promise.resolve([]);
-  const cached=titleVariantCache.get(text);if(cached&&Date.now()-cached.time<5*60*1000)return cached.promise;
-  if(titleVariantCache.size>100)titleVariantCache.clear();
-  const promise=lookupTitleVariants(text);titleVariantCache.set(text,{time:Date.now(),promise});promise.catch(()=>titleVariantCache.delete(text));
-  return promise;
+  return titleSearchVariantData(query).then(result=>result.terms);
 }
-async function lookupTitleVariants(text){
-  const korean=hasHangul(text),variants=new Set(),key=titleCompareKey(text);
+function titleSearchVariantEvidence(query){
+  return titleSearchVariantData(query);
+}
+function titleSearchVariantData(query){
+  const text=String(query||'').trim();if(!text)return Promise.resolve({terms:[],evidence:[]});
+  const revision=displayTitleRevision,cached=titleVariantCache.get(text);
+  if(cached&&cached.revision===revision&&Date.now()-cached.time<5*60*1000)return cached.promise;
+  if(titleVariantCache.size>100)titleVariantCache.clear();
+  const entry={time:Date.now(),revision,promise:null};
+  entry.promise=lookupTitleVariantData(text).then(result=>revision===displayTitleRevision?result:titleSearchVariantData(text))
+    .catch(error=>{if(titleVariantCache.get(text)===entry)titleVariantCache.delete(text);throw error});
+  titleVariantCache.set(text,entry);
+  return entry.promise;
+}
+async function lookupTitleVariantData(text){
+  const korean=hasHangul(text),variants=new Set(),evidence=[],key=titleCompareKey(text);
   // Every title already shown in the other language whose shown name contains the query (all of them, so a
   // series with several seasons or movies is found whole), then TMDB / AniList for titles not seen yet.
-  for(const entry of Object.values(displayTitleStore())){
+  for(const [sourceKey,entry] of Object.entries(displayTitleStore())){
     const ko=withSeason(entry.ko||'',entry.en||''),from=korean?ko:entry.en,to=korean?entry.en:ko;
-    if(from&&to&&titleCompareKey(from).includes(key))variants.add(to);
+    if(from&&to&&titleCompareKey(from).includes(key)){
+      variants.add(to);
+      if(korean){
+        const separator=sourceKey.indexOf(':'),provider=separator>0?sourceKey.slice(0,separator):'',sourceId=separator>0?sourceKey.slice(separator+1):'';
+        if(provider&&sourceId)evidence.push({term:to,kind:'source-item',provider,sourceId});
+      }
+    }
   }
-  const [tv,movie,media]=await Promise.all([
+  const [tv,movie,mediaCandidates]=await Promise.all([
     ...['tv','movie'].map(kind=>tmdbKey()?tmdbFetch(`/search/${kind}`,{query:text,language:korean?'en-US':'ko-KR',include_adult:'false'}).catch(()=>null):null),
-    korean?anilistMedia(text,{}).catch(()=>null):null]);
+    korean?anilistMediaCandidates(text,{}).catch(()=>[]):Promise.resolve([])]);
   for(const root of [tv,movie])for(const item of (root?.results||[]).filter(result=>(result.genre_ids||[]).includes(16)).slice(0,2)){const name=item.name||item.title;if(name&&hasHangul(name)!==korean)variants.add(name)}
+  const media=mediaCandidates.find(item=>[item?.title?.native,item?.title?.english,item?.title?.romaji,...(item?.synonyms||[])].some(value=>titleCompareKey(value||'')===key))
+    ||mediaCandidates.find(item=>item.format==='TV')||mediaCandidates[0]||null;
   if(media?.title?.english)variants.add(media.title.english);
-  return [...variants].filter(value=>titleCompareKey(value)!==key).slice(0,30);
+  if(korean&&key.length>=2){
+    for(const candidate of mediaCandidates){
+      const title=candidate?.title||{},synonyms=Array.isArray(candidate?.synonyms)?candidate.synonyms:[];
+      const identityTitles=[title.native,title.english,title.romaji,...synonyms].map(value=>String(value||'').trim()).filter(Boolean);
+      if(!identityTitles.some(value=>titleCompareKey(value).includes(key)))continue;
+      const candidateTerms=identityTitles.filter(value=>hasHangul(value)!==korean&&titleCompareKey(value)!==key);
+      if(!candidateTerms.length)continue;
+      const identity={
+        anilistId:candidate.id,malId:candidate.idMal||null,
+        year:Number(candidate.seasonYear||candidate.startDate?.year)||null,type:candidate.format||'',
+        title_native:title.native||'',title_romaji:title.romaji||'',title_english:title.english||'',synonyms
+      };
+      const titleKorean=identityTitles.find(value=>/[가-힣]/u.test(value))||'';
+      for(const term of candidateTerms){variants.add(term);evidence.push({term,kind:'anilist',identity,...(titleKorean?{titleKorean}:{})})}
+    }
+  }
+  const evidenceTerms=new Set(evidence.map(entry=>titleCompareKey(entry.term)));
+  const terms=[...[...variants].filter(value=>evidenceTerms.has(titleCompareKey(value))),
+    ...[...variants].filter(value=>!evidenceTerms.has(titleCompareKey(value)))]
+    .filter(value=>titleCompareKey(value)!==key).slice(0,30);
+  const allowed=new Set(terms.map(titleCompareKey));
+  return {terms,evidence:evidence.filter(entry=>allowed.has(titleCompareKey(entry.term))).slice(0,120)};
 }
 function subtitleNotFoundError(message){const error=new Error(message);error.code='SUBTITLE_NOT_FOUND';return error}
 function isSubtitleNotFoundError(error){return error?.code==='SUBTITLE_NOT_FOUND'}
@@ -2694,17 +2779,18 @@ app.whenReady().then(async () => {
       return payload?.data;
     });
   });
-  ipcMain.handle('provider:catalog', async (_, provider, query = '', offset = 0, sort = '') => {
+  ipcMain.handle('provider:catalog', async (event, provider, query = '', offset = 0, sort = '', signal = null) => {
+    throwIfProviderSearchAborted(signal);
     if (sort && !query) return sortedCatalog(provider, String(sort), offset);
     if (provider === 'reanime') {
-      const pageOffset=Math.max(0,Number(offset)||0),url=new URL('/api/v1/search',REANIME_WEB);if(query)url.searchParams.set('q',query);url.searchParams.set('limit','36');url.searchParams.set('offset',String(pageOffset));const root=await providerFetch(url.href,{json:true,referer:`${REANIME_WEB}/search?limit=36&offset=${pageOffset}`});return {data:reanimeItems(root),total:Number(root?.total)||null,offset:pageOffset,limit:36};
+      const pageOffset=Math.max(0,Number(offset)||0),url=new URL('/api/v1/search',REANIME_WEB);if(query)url.searchParams.set('q',query);url.searchParams.set('limit','36');url.searchParams.set('offset',String(pageOffset));const root=await providerFetch(url.href,{json:true,referer:`${REANIME_WEB}/search?limit=36&offset=${pageOffset}`,signal});throwIfProviderSearchAborted(signal);return {data:reanimeItems(root),total:Number(root?.total)||null,offset:pageOffset,limit:36};
     }
     if (provider === 'animenosub') {
-      const page=Math.max(1,Number(offset)||1),base=query?`${ANIMENOSUB_WEB}/?s=${encodeURIComponent(query)}`:(page===1?`${ANIMENOSUB_WEB}/`:`${ANIMENOSUB_WEB}/page/${page}/`),url=query&&page>1?`${ANIMENOSUB_WEB}/page/${page}/?s=${encodeURIComponent(query)}`:base;const data=animenosubList(await providerFetch(url,{referer:`${ANIMENOSUB_WEB}/`}),undefined,{onlyResults:Boolean(query)});return {data,offset:page,nextOffset:page+1,done:data.length===0};
+      const page=Math.max(1,Number(offset)||1),base=query?`${ANIMENOSUB_WEB}/?s=${encodeURIComponent(query)}`:(page===1?`${ANIMENOSUB_WEB}/`:`${ANIMENOSUB_WEB}/page/${page}/`),url=query&&page>1?`${ANIMENOSUB_WEB}/page/${page}/?s=${encodeURIComponent(query)}`:base;const html=await providerFetch(url,{referer:`${ANIMENOSUB_WEB}/`,signal});throwIfProviderSearchAborted(signal);const data=animenosubList(html,undefined,{onlyResults:Boolean(query)});return {data,offset:page,nextOffset:page+1,done:data.length===0};
     }
     if (provider === 'ohli24') {
-      if(query)return {data:await ohliSearch(query),offset:1,nextOffset:null,done:true};
-      const page=Math.max(1,Number(offset)||1),result=await ohliBrowse(page);
+      if(query)return {data:await ohliSearch(query,signal),offset:1,nextOffset:null,done:true};
+      const page=Math.max(1,Number(offset)||1),result=await ohliBrowse(page,'',{signal});
       return {...result,offset:page,nextOffset:page+1,done:Boolean(result.done)};
     }
     if (provider === 'linkani') {
@@ -2713,16 +2799,16 @@ app.whenReady().then(async () => {
       const url=query
         ?searchUrl(query,page)
         :`${LINKANI_WEB}/list/2/${page>1?`page/${page}/`:''}`;
-      const data=linkaniItems(await linkaniFetch(url));
+      const data=linkaniItems(await linkaniFetch(url,{signal}));
       if(query&&page===1&&!data.length){
-        const spaced=await searchIgnoringSpaces(query,async text=>linkaniItems(await linkaniFetch(searchUrl(text))),item=>[item.title]);
+        const spaced=await searchIgnoringSpaces(query,async text=>linkaniItems(await linkaniFetch(searchUrl(text),{signal})),item=>[item.title],{signal});
         return {data:spaced,offset:1,nextOffset:null,done:true};
       }
       return {data,offset:page,nextOffset:page+1,done:!data.length||(Boolean(query)&&data.length<30)};
     }
     if (provider === 'miruro') {
       // offset is the cursor of the next page (none for the first).
-      const root=await miruroApi('anime',query?{q:query,limit:15,sort:'-popularity',cursor:offset||undefined}:{sort:'-popularity',limit:15,cursor:offset||undefined});
+      const root=await miruroApi('anime',query?{q:query,limit:15,sort:'-popularity',cursor:offset||undefined}:{sort:'-popularity',limit:15,cursor:offset||undefined},signal);
       return {data:(root.data||[]).map(miruroItem),offset,nextOffset:root.next_cursor||null,done:!root.has_more||!root.next_cursor};
     }
     throw new Error('지원하지 않는 콘텐츠 소스입니다.');
@@ -3120,6 +3206,7 @@ ipcMain.handle('anime:artwork',(_,anime={})=>animeArtwork(anime||{}).catch(()=>(
     return results;
   });
   ipcMain.handle('titles:variants',(_,query)=>titleSearchVariants(query).catch(()=>[]));
+  ipcMain.handle('titles:variant-evidence',(_,query)=>titleSearchVariantEvidence(query).catch(()=>({terms:[],evidence:[]})));
   ipcMain.handle('catalog:search-korean',(_,provider,query)=>searchCatalogIndex(String(provider||''),String(query||'')).catch(()=>[]));
   ipcMain.handle('catalog:activate',(_,provider)=>{
     activeCatalogSource=String(provider||'');
@@ -3130,7 +3217,7 @@ ipcMain.handle('anime:artwork',(_,anime={})=>animeArtwork(anime||{}).catch(()=>(
   ipcMain.handle('tmdb:set',async(_,value='')=>{
     const key=String(value||'').trim();
     if(key)await tmdbFetch('/configuration',{},{key});
-    fs.writeFileSync(tmdbSettingsFile(),JSON.stringify({key}),'utf8');koreanTitleCache.clear();for(const [name,entry] of Object.entries(displayTitleStore()))if(!entry.ko||!entry.en)delete displayTitleStore()[name];saveDisplayTitles();
+    fs.writeFileSync(tmdbSettingsFile(),JSON.stringify({key}),'utf8');koreanTitleCache.clear();for(const [name,entry] of Object.entries(displayTitleStore()))if(!entry.ko||!entry.en)delete displayTitleStore()[name];invalidateTitleVariantCache();saveDisplayTitles();
     if(key)buildCatalogIndexes().catch(()=>{});
     return {key};
   });

@@ -274,7 +274,7 @@
     const terms = [anime.title_japanese, anime.title_english, anime.romaji].filter(value => value && value !== anime.title).slice(0, 2);
     return integrated.searchProviders({
       providers: schedule.PROVIDERS, query: anime.title || anime.title_english || anime.title_japanese || '', terms, concurrency: 3,
-      search: (provider, text) => provider === 'linkkf' ? api.linkkfSearch(text) : api.providerCatalog(provider, text),
+      search: (provider, text, offset, options) => provider === 'linkkf' ? api.linkkfSearch(text) : api.providerCatalog(provider, text, offset ?? 0, '', options),
       localSearch: (provider, text) => /[가-힣]/.test(text) && ['reanime', 'animenosub'].includes(provider)
         ? api.catalogKoreanSearch(provider, text) : null
     });

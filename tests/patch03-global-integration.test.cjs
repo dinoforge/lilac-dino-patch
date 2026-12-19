@@ -131,6 +131,7 @@ function harness({ integrated=true, firstReturnsUnrelated=false, persistedStorag
   if(catalogState) window.lilac.catalogIndexState=async()=>catalogState;
   const replay={resolve:null},playerContext={};
   const sandbox=vm.createContext({window,document,localStorage,
+    AbortController,
     currentPlaybackContext:playerContext,
     resolveIntoPlayer:(...args)=>replay.resolve?.(...args),
     setTimeout:(fn,delay)=>{fn.__testDelay=delay;scheduled.push(fn);return scheduled.length;},console});

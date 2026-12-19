@@ -252,10 +252,10 @@ fn patch_list_max_height(viewport_height: f32) -> f32 {
     }
 }
 
-fn patch_support_summary(
+fn patch_support_counts(
     availability: impl IntoIterator<Item = patch_set::FeatureAvailability>,
-) -> String {
-    let (install_supported, install_paused, preview_only) = availability.into_iter().fold(
+) -> (usize, usize, usize) {
+    availability.into_iter().fold(
         (0usize, 0usize, 0usize),
         |(install_supported, install_paused, preview_only), item| match item {
             patch_set::FeatureAvailability::ManagerSelectable => {
@@ -268,7 +268,13 @@ fn patch_support_summary(
                 (install_supported, install_paused, preview_only + 1)
             }
         },
-    );
+    )
+}
+
+fn patch_support_summary(
+    availability: impl IntoIterator<Item = patch_set::FeatureAvailability>,
+) -> String {
+    let (install_supported, install_paused, preview_only) = patch_support_counts(availability);
 
     let mut labels = Vec::new();
     if install_supported > 0 {
@@ -282,6 +288,27 @@ fn patch_support_summary(
     }
     if labels.is_empty() {
         "등록된 패치가 없습니다".to_owned()
+    } else {
+        labels.join(" · ")
+    }
+}
+
+fn patch_support_summary_inline(
+    availability: impl IntoIterator<Item = patch_set::FeatureAvailability>,
+) -> String {
+    let (install_supported, install_paused, preview_only) = patch_support_counts(availability);
+    let mut labels = Vec::new();
+    if install_supported > 0 {
+        labels.push(format!("설치 {install_supported}"));
+    }
+    if install_paused > 0 {
+        labels.push(format!("보류 {install_paused}"));
+    }
+    if preview_only > 0 {
+        labels.push(format!("미리보기 {preview_only}"));
+    }
+    if labels.is_empty() {
+        "등록된 패치 없음".to_owned()
     } else {
         labels.join(" · ")
     }
@@ -2025,17 +2052,34 @@ impl DinoUi {
                 .iter()
                 .map(|feature| feature.availability),
         );
+        let support_inline = patch_support_summary_inline(
+            patch_set::PATCH_CATALOG
+                .iter()
+                .map(|feature| feature.availability),
+        );
+        let module_status = crate::patch03_registry::production_registry().status_label();
         ui.add_sized(
             Vec2::new(ui.available_width(), 16.0),
             egui::Label::new(
-                RichText::new(format!("상태 자동 갱신 · {support_summary}"))
+                RichText::new(support_inline)
                     .size(HELP_TEXT_SIZE)
                     .strong()
                     .color(rgb(support_ink)),
             )
             .truncate(),
         )
-        .on_hover_text("실제 설치 상태는 자동으로 읽기 전용 확인합니다. 새로고침은 수동 재검사이며, 체크한 선택 구성은 별도로 확정해야 합니다.");
+        .on_hover_text(format!(
+            "실제 설치 상태는 자동으로 읽기 전용 확인합니다. {support_summary}. 새로고침은 수동 재검사이며, 체크한 선택 구성은 별도로 확정해야 합니다."
+        ));
+        ui.add(
+            egui::Label::new(
+                RichText::new(module_status)
+                    .size(HELP_TEXT_SIZE)
+                    .color(rgb(MUTED)),
+            )
+            .wrap(),
+        )
+        .on_hover_text("Patch 03 요청 모듈이 등록되지 않았습니다. 현재 신규 모듈 설치는 제공하지 않으며 기존 Flix 기록은 별도로 보존합니다.");
         let compact = ui.ctx().content_rect().height() <= 400.0;
         egui::ScrollArea::vertical()
             .id_salt("native-patch-catalog-list")
@@ -4599,8 +4643,23 @@ mod backup_list_tests {
             "관리자 설치 지원 2개 · 신규 적용 보류 1개 · 미리보기 전용 3개"
         );
         assert_eq!(
+            super::patch_support_summary_inline([
+                FeatureAvailability::ManagerSelectable,
+                FeatureAvailability::NewInstallPaused,
+                FeatureAvailability::PreviewOnly,
+                FeatureAvailability::PreviewOnly,
+                FeatureAvailability::ManagerSelectable,
+                FeatureAvailability::PreviewOnly,
+            ]),
+            "설치 2 · 보류 1 · 미리보기 3"
+        );
+        assert_eq!(
             super::patch_support_summary(std::iter::empty::<FeatureAvailability>()),
             "등록된 패치가 없습니다"
+        );
+        assert_eq!(
+            super::patch_support_summary_inline(std::iter::empty::<FeatureAvailability>()),
+            "등록된 패치 없음"
         );
         assert_eq!(
             super::patch_selection_summary(

@@ -40,6 +40,156 @@ const item = (overrides = {}) => ({
 // A GraphQL root alias (search0: Page(...)) resolves directly to this Page value.
 const searchPage = (media, hasNextPage = false) => ({ pageInfo: { hasNextPage }, media });
 
+test('empty catalog and retry filters avoid title normalization while active filters still match titles', () => {
+  let normalizeCalls = 0;
+  const normalize = value => { normalizeCalls++; return String(value || '').toLocaleLowerCase(); };
+  const filterItems = extractFunction('filterAdultCatalogItems', 'renderAdultCatalog', {
+    titleOf: item => item.title_korean || item.title,
+    normalizeSearchText: normalize
+  });
+  const filterRetryEntries = extractFunction('filterAdultCatalogRetryEntries', 'updateAdultCatalogRetrySelectionControls', {
+    adultCatalogRetryItemTitle: item => item.title,
+    normalizeSearchText: normalize
+  });
+  const items = [
+    { title: 'The First Work', title_korean: '장송의 프리렌' },
+    { title: 'Another Work', title_korean: '다른 작품' }
+  ];
+  const retries = [['a', { title: '장송의 프리렌' }], ['b', { title: '다른 작품' }]];
+
+  assert.equal(filterItems(items, '', normalize), items);
+  assert.equal(filterRetryEntries(retries, '', normalize), retries);
+  assert.equal(normalizeCalls, 0, 'blank filters do not normalize every cached title');
+  assert.deepEqual(filterItems(items, '프리렌', normalize).map(item => item.title_korean), ['장송의 프리렌']);
+  assert.deepEqual(filterRetryEntries(retries, '프리렌', normalize).map(([key]) => key), ['a']);
+  assert.ok(normalizeCalls > 0, 'non-empty filters retain title matching');
+});
+
+function retryStateHelpers() {
+  const identity = identityFunction();
+  const codes = new Set(['HTTP_REQUEST_FAILED','HTTP_429','NETWORK_TIMEOUT','NETWORK_ERROR','GRAPHQL_ERROR',
+    'RESPONSE_FORMAT_ERROR','REQUEST_INPUT_INVALID','IDENTITY_UNRESOLVED','IDENTITY_AMBIGUOUS',
+    'IDENTITY_CONFLICT','IDENTITY_LOOKUP_DEFERRED','METADATA_NOT_REGISTERED','NO_EXPLICIT_HENTAI_EVIDENCE','METADATA_INCOMPLETE']);
+  const snapshot = extractFunction('adultCatalogMetadataRetrySnapshot', 'sanitizeAdultCatalogMetadataDiagnostics', {
+    adultCatalogIdentity: identity
+  });
+  const sanitize = extractFunction('sanitizeAdultCatalogMetadataDiagnostics', 'persistAdultCatalogMetadataRetryState', {
+    ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES: codes
+  });
+  const persist = extractFunction('persistAdultCatalogMetadataRetryState', 'hydrateAdultCatalogMetadataRetryQueue', {
+    adultCatalogMetadataRetrySnapshot: snapshot,
+    sanitizeAdultCatalogMetadataDiagnostics: sanitize,
+    adultCatalogMetadataRetryQueueKey: 'dinoAdultCatalogMetadataRetryQueue',
+    ADULT_CATALOG_METADATA_RETRY_MAX: 1500
+  });
+  const hydrate = extractFunction('hydrateAdultCatalogMetadataRetryQueue', 'toggleLibrary', {
+    adultCatalogMetadataRetrySnapshot: snapshot,
+    adultCatalogIdentity: identity,
+    sanitizeAdultCatalogMetadataDiagnostics: sanitize,
+    persistAdultCatalogMetadataRetryState: persist,
+    adultCatalogMetadataRetryQueueKey: 'dinoAdultCatalogMetadataRetryQueue',
+    ADULT_CATALOG_METADATA_RETRY_MAX: 1500,
+    ADULT_CATALOG_METADATA_RETRY_TTL: 90 * 24 * 60 * 60 * 1000
+  });
+  return { snapshot, sanitize, persist, hydrate };
+}
+
+function retryStateCatalog() {
+  return { metadataRetryItems: new Map(), metadataRetrySavedAt: new Map(), metadataRetryDiagnostics: [],
+    metadataRetryQueueLoaded: false, metadataRetryPersistenceFailed: false, metadataRetryOmittedCount: 0,
+    metadataRetryExpiredCount: 0, metadataUnavailable: false };
+}
+
+test('adult metadata retry work and sanitized request-limit status survive app restart', () => {
+  const { snapshot, persist, hydrate } = retryStateHelpers();
+  const now = 2_000_000_000_000;
+  const first = retryStateCatalog();
+  const sensitive = item({
+    title: '작품 제목',
+    title_english: 'English title',
+    url: 'https://reanime.to/anime/series-77?token=do-not-save',
+    images: { webp: { large_image_url: 'https://private.invalid/secret' } },
+    privateResponseBody: 'do-not-save'
+  });
+  first.metadataRetryItems.set(sensitive.mal_id, snapshot(sensitive));
+  first.metadataRetrySavedAt.set(sensitive.mal_id, now - 1000);
+  first.metadataRetryDiagnostics = [{ code: 'HTTP_429', phase: 'request', count: 3, httpStatus: 429,
+    message: 'private response must not be persisted', url: 'https://private.invalid/?token=secret' }];
+
+  const values = new Map();
+  const storage = { get: (key, fallback) => values.has(key) ? values.get(key) : fallback, set: (key, value) => values.set(key, value) };
+  assert.equal(persist({ storage, catalog: first, now }), true);
+  const encoded = JSON.stringify(values.get('dinoAdultCatalogMetadataRetryQueue'));
+  assert.doesNotMatch(encoded, /privateResponseBody|private\.invalid|do-not-save|token=secret|private response/);
+
+  const restored = retryStateCatalog();
+  hydrate({ storage, catalog: restored, now });
+  assert.equal(restored.metadataRetryItems.size, 1);
+  assert.equal(restored.metadataRetryItems.get('reanime:series-77').title, '작품 제목');
+  assert.equal(restored.metadataRetryItems.get('reanime:series-77').season, 'FALL 2021');
+  assert.equal(restored.metadataRetrySavedAt.get('reanime:series-77'), now - 1000);
+  assert.equal(restored.metadataUnavailable, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.metadataRetryDiagnostics)), [{ code: 'HTTP_429', phase: 'request', count: 3, httpStatus: 429 }]);
+});
+
+test('adult metadata retry state rejects stale and mismatched work while surfacing lost queue entries', () => {
+  const { hydrate } = retryStateHelpers();
+  const now = 2_000_000_000_000;
+  const values = new Map([['dinoAdultCatalogMetadataRetryQueue', {
+    version: 1, savedAt: now, omittedCount: 4, entries: [
+      { workKey: 'reanime:expired', savedAt: now - 91 * 24 * 60 * 60 * 1000, item: item({ id: 'expired', mal_id: 'reanime:expired' }) },
+      { workKey: 'reanime:other', savedAt: now, item: item({ id: 'actual', mal_id: 'reanime:actual' }) }
+    ], diagnostics: [{ code: 'HTTP_429', phase: 'request', httpStatus: 429 }, { code: 'UNSAFE_PRIVATE', message: 'ignored' }]
+  }]]);
+  const storage = { get: (key, fallback) => values.get(key) ?? fallback, set: (key, value) => values.set(key, value) };
+  const catalog = retryStateCatalog();
+  hydrate({ storage, catalog, now });
+  assert.equal(catalog.metadataRetryItems.size, 0);
+  assert.equal(catalog.metadataRetryExpiredCount, 1);
+  assert.equal(catalog.metadataRetryOmittedCount, 4);
+  assert.deepEqual(JSON.parse(JSON.stringify(catalog.metadataRetryDiagnostics)), [{ code: 'HTTP_429', phase: 'request', httpStatus: 429 }]);
+  assert.equal(values.get('dinoAdultCatalogMetadataRetryQueue').entries.length, 0,
+    'expired entries are removed from persistent state without clearing the visible omission count');
+});
+
+test('adult metadata retry persistence failure is visible and keeps in-memory work', () => {
+  const { snapshot, persist } = retryStateHelpers();
+  const catalog = retryStateCatalog();
+  catalog.metadataRetryItems.set('reanime:series-77', snapshot(item()));
+  const ok = persist({ storage: { set() { throw new Error('quota') } }, catalog, now: 2_000_000_000_000 });
+  assert.equal(ok, false);
+  assert.equal(catalog.metadataRetryPersistenceFailed, true);
+  assert.equal(catalog.metadataRetryItems.size, 1);
+});
+
+test('retry queue storage is bounded without dropping live work and reports entries omitted after restart', () => {
+  const { snapshot, persist, hydrate } = retryStateHelpers();
+  const now = 2_000_000_000_000;
+  const catalog = retryStateCatalog();
+  for (let index = 0; index < 1501; index++) {
+    const work = item({ id: `series-${index}`, mal_id: `reanime:series-${index}` });
+    catalog.metadataRetryItems.set(work.mal_id, snapshot(work));
+    catalog.metadataRetrySavedAt.set(work.mal_id, now);
+  }
+  const values = new Map();
+  const storage = { get: (key, fallback) => values.has(key) ? values.get(key) : fallback, set: (key, value) => values.set(key, value) };
+  assert.equal(persist({ storage, catalog, now }), true);
+  assert.equal(catalog.metadataRetryItems.size, 1501, 'the current session retains all retryable work');
+  assert.equal(values.get('dinoAdultCatalogMetadataRetryQueue').entries.length, 1500);
+  assert.equal(values.get('dinoAdultCatalogMetadataRetryQueue').omittedCount, 1);
+
+  const restored = retryStateCatalog();
+  hydrate({ storage, catalog: restored, now });
+  assert.equal(restored.metadataRetryItems.size, 1500);
+  assert.equal(restored.metadataRetryOmittedCount, 1);
+  assert.equal(restored.metadataRetryOmittedUnrestored, true);
+  restored.metadataRetryItems.clear();
+  restored.metadataRetrySavedAt.clear();
+  persist({ storage, catalog: restored, now });
+  assert.equal(values.get('dinoAdultCatalogMetadataRetryQueue').omittedCount, 1,
+    'a later retry cannot falsely claim that omitted entries were recovered');
+});
+
 test('AniList adapter queries page-scoped numeric work IDs and emits explicit Hentai evidence', async () => {
   let received;
   const result = await lookupAdultCatalogMetadata([
@@ -75,6 +225,27 @@ test('AniList adapter queries page-scoped numeric work IDs and emits explicit He
   const classified = classify(item(), { verifiedMetadata: result.records });
   assert.equal(classified.status, 'CONFIRMED_HENTAI');
   assert.equal(classified.evidence[0].source, 'AniList GraphQL');
+});
+
+test('ID based AniList results must echo the requested and linked identifiers before revalidation or classification', async () => {
+  const source = item();
+  const response = overrides => ({
+    media0: { id: 100, idMal: 200, seasonYear: 2021, format: 'TV', season: 'FALL',
+      title: { romaji: 'Example Japanese Title', english: 'Example English Title' },
+      synonyms: [], genres: ['Hentai'], ...overrides }
+  });
+  for (const mismatch of [response({ id: 101 }), response({ idMal: 201 })]) {
+    const result = await lookupAdultCatalogMetadata([source], async () => mismatch);
+    assert.equal(result.available, true);
+    assert.deepEqual(result.records, [], 'a mismatched external identifier cannot confirm a work');
+    assert.deepEqual(result.diagnostics, [{ code: 'IDENTITY_CONFLICT', count: 1 }]);
+    assert.deepEqual(result.revalidated, { anilistIds: [], malIds: [], sourceWorkKeys: [] },
+      'conflicting identity data must not invalidate previously verified cache entries');
+  }
+
+  const valid = await lookupAdultCatalogMetadata([source], async () => response({}));
+  assert.equal(valid.records.length, 1);
+  assert.deepEqual(valid.revalidated, { anilistIds: [100], malIds: [200], sourceWorkKeys: [] });
 });
 
 test('items without external IDs use bounded exact title, year, and format lookup', async () => {

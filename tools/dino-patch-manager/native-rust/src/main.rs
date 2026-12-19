@@ -10,6 +10,7 @@ mod asar;
 mod bundle_preview;
 mod diagnostics;
 mod patch_set;
+mod patch03_registry;
 mod release_update;
 mod transaction;
 mod updater_engine;
@@ -74,6 +75,7 @@ fn status_json(value: transaction::Status) -> Value {
         "patchVersion":"1.0.0",
         "recoveryAvailable":value.recovery_available,
         "manualUninstall":value.manually_uninstalled,
+        "requestModules":patch03_registry::production_registry().status_json(),
         "patchCompatibility":value.compatibility.iter().map(|item| json!({
             "compositionId":item.composition_id,
             "state":item.state,
@@ -161,6 +163,7 @@ fn execute(args: &[String]) -> Result<Value> {
             "compatibility":"structural-anchors-and-generated-output-sha256",
             "registeredVersionsRequired":false,
             "patch03NewInstall":"paused",
+            "patch03RequestModules":patch03_registry::production_registry().status_json(),
             "regressionReferenceVersions":["0.5.65","0.5.67"],
             "historicalFingerprints":[
                 {"version":"0.5.65","appAsarSha256":patch_set::OFFICIAL_V065_SHA256,
@@ -302,6 +305,7 @@ fn main() {
 mod tests {
     use super::{
         flatten_manager_probe_result, has_unexpected_gui_arguments, is_gui_invocation,
+        status_json,
         run_bounded_worker,
     };
     use crate::transaction;
@@ -339,6 +343,15 @@ mod tests {
             flatten_manager_probe_result(Ok(None)),
             Err("관리자 업데이트 프로브를 처리하지 못했습니다.".into())
         );
+    }
+
+    #[test]
+    fn manager_status_reports_empty_patch03_request_registry_separately_from_legacy_flix() {
+        let status = status_json(transaction::Status::new("UNPATCHED", "0.5.67", "read-only"));
+        assert_eq!(status["requestModules"]["status"], "NOT_REQUIRED");
+        assert_eq!(status["requestModules"]["registeredModuleCount"], 0);
+        assert_eq!(status["requestModules"]["newInstallEnabled"], false);
+        assert_eq!(status["requestModules"]["legacyFlixRecords"], "PRESERVED_SEPARATELY");
     }
 
     #[test]

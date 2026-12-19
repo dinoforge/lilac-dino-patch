@@ -1,5 +1,60 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+function providerSearchAbortError() {
+  const error = new Error('검색 요청이 취소되었습니다.');
+  error.name = 'AbortError';
+  return error;
+}
+
+const providerSearchRequestPrefix = 'dino-search-v1-';
+let providerSearchRequestSequence = 0;
+
+function createProviderSearchRequestId() {
+  const cryptoApi = globalThis.crypto;
+  if (typeof cryptoApi?.randomUUID === 'function') {
+    return `${providerSearchRequestPrefix}${cryptoApi.randomUUID.call(cryptoApi)}`;
+  }
+  if (typeof cryptoApi?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    cryptoApi.getRandomValues(bytes);
+    return `${providerSearchRequestPrefix}${Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')}`;
+  }
+  // The ID only correlates cancellation from the same renderer; it is not an
+  // authorization token. Keep unique active requests usable in sandboxed preload.
+  return `${providerSearchRequestPrefix}${Date.now().toString(36)}-${(++providerSearchRequestSequence).toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+function cancelableSearchInvoke(channel, args, signal) {
+  if (!signal) return ipcRenderer.invoke(channel, ...args);
+  if (signal.aborted) return Promise.reject(providerSearchAbortError());
+  const requestId = createProviderSearchRequestId();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => signal.removeEventListener?.('abort', onAbort);
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callback(value);
+    };
+    const onAbort = () => {
+      try { ipcRenderer.send('dino:search:cancel', channel, requestId); } catch {}
+      finish(reject, providerSearchAbortError());
+    };
+    signal.addEventListener?.('abort', onAbort, { once: true });
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    ipcRenderer.invoke(channel, ...args, requestId)
+      .then(value => finish(resolve, value), error => finish(reject, error));
+  });
+}
+
+function providerCatalog(provider, query = '', offset = 0, sort = '', options = {}) {
+  return cancelableSearchInvoke('provider:catalog', [provider, query, offset, sort], options?.signal);
+}
+
 // macOS lays the header out around its window buttons at the top left (mac.css).
 if (process.platform === 'darwin') window.addEventListener('DOMContentLoaded', () => document.documentElement.classList.add('mac'));
 
@@ -25,7 +80,7 @@ contextBridge.exposeInMainWorld('lilac', {
   linkkfExtras: anime => ipcRenderer.invoke('linkkf:extras', anime),
   linkkfRecordView: postId => ipcRenderer.invoke('linkkf:record-view', postId),
   adultCatalogMetadata: items => ipcRenderer.invoke('adult-catalog:metadata', items),
-  providerCatalog: (provider, query = '', offset = 0, sort = '') => ipcRenderer.invoke('provider:catalog', provider, query, offset, sort),
+  providerCatalog,
   providerSeason: provider => ipcRenderer.invoke('provider:season', provider),
   providerQuarter: (provider, year, quarter) => ipcRenderer.invoke('provider:quarter', provider, year, quarter),
   providerAiring: provider => ipcRenderer.invoke('provider:airing', provider),
@@ -101,7 +156,8 @@ contextBridge.exposeInMainWorld('lilac', {
   resolveTitles: list => ipcRenderer.invoke('titles:resolve', list),
   animeOverview: anime => ipcRenderer.invoke('anime:overview', anime),
   animeArtwork: anime => ipcRenderer.invoke('anime:artwork', anime),
-  titleVariants: query => ipcRenderer.invoke('titles:variants', query),
+  titleVariants: (query, options = {}) => cancelableSearchInvoke('titles:variants', [query], options?.signal),
+  titleVariantEvidence: (query, options = {}) => cancelableSearchInvoke('titles:variant-evidence', [query], options?.signal),
   catalogKoreanSearch: (provider, query) => ipcRenderer.invoke('catalog:search-korean', provider, query),
   catalogIndexState: () => ipcRenderer.invoke('catalog-index:state'),
   activateCatalog: provider => ipcRenderer.invoke('catalog:activate', provider),

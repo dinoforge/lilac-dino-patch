@@ -22,6 +22,13 @@ function loadFunction(name, next, context = {}) {
   return vm.runInNewContext(`(${app.slice(start, end).trim()})`, context);
 }
 
+function loadAdultCatalogRuntime(vmContext, source = app) {
+  const start = source.indexOf('const adultCatalog=');
+  const end = source.indexOf('function toggleLibrary(', start);
+  assert.ok(start >= 0 && end > start);
+  vm.runInContext(source.slice(start, end), vmContext);
+}
+
 function adultCatalogFunctions() {
   const labels={reanime:'RE:Anime',miruro:'Miruro',animenosub:'Animenosub',ohli24:'Ohli24',linkkf:'Linkkf'};
   const origins={reanime:'https://reanime.to',miruro:'https://www.miruro.to',animenosub:'https://animenosub.to',ohli24:'https://www.ohli24.net',linkkf:'https://linkkf.app'};
@@ -59,8 +66,9 @@ function adultCatalogMetadataCacheFunctions() {
 }
 
 test('Adult Catalog shows bounded and sanitized AniList failure reasons', () => {
-  const diagnosticText = loadFunction('adultCatalogDiagnosticText', 'renderAdultCatalog');
+  const diagnosticText = loadFunction('adultCatalogDiagnosticText', 'adultCatalogRetryItemTitle');
   const labels = diagnosticText([
+    { code: 'IDENTITY_CONFLICT' },
     { code: 'HTTP_REQUEST_FAILED', httpStatus: 503 },
     { code: 'HTTP_429' },
     { code: 'NETWORK_TIMEOUT' },
@@ -69,7 +77,7 @@ test('Adult Catalog shows bounded and sanitized AniList failure reasons', () => 
     { code: 'IDENTITY_UNRESOLVED' },
     { code: 'METADATA_NOT_REGISTERED' }
   ]);
-  for (const label of ['HTTP 요청 실패 (503)', '요청 제한(429)', '자동 재시도하지 않습니다',
+  for (const label of ['식별자 응답 불일치', '자동 분류 보류', 'HTTP 요청 실패 (503)', '요청 제한(429)', '자동 재시도하지 않습니다',
     '응답 시간 초과', 'GraphQL 오류', '응답 형식 오류', '작품 식별 정보 부족', '작품 정보 미등록']) {
     assert.match(labels, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
@@ -79,11 +87,15 @@ test('Adult Catalog shows bounded and sanitized AniList failure reasons', () => 
 test('catalog route reuses app navigation and cards without changing the All view', () => {
   const html = readRenderer('src/index.html');
   assert.match(html, /data-view="all"[\s\S]+data-view="adultCatalog"[\s\S]+data-view="history"/);
-  assert.match(app, /renderCards\('#adultCatalogGrid',items\)/);
+  assert.match(app, /const pageItems=items\.slice\(pageStart,pageStart\+pageSize\)/);
+  assert.match(app, /renderCards\('#adultCatalogGrid',pageItems\)/);
+  assert.match(readRenderer('src/index.html'), /id="adultCatalogPaging"[^>]+aria-label="분류 작품 목록 페이지 이동"/);
+  assert.match(readRenderer('src/adult-catalog.css'), /adult-catalog-retry-paging\{display:flex;flex-direction:row/);
+  assert.match(readRenderer('src/adult-catalog.css'), /adult-catalog-list-paging\{display:flex;flex-direction:row/);
   assert.match(app, /providerCatalog\('reanime','',adultCatalog.offset\)/);
-  assert.match(app, /adultCatalog\.scrollTop\s*=\s*(?:document\.querySelector\('main'\)|main)\.scrollTop/);
   if (previewPath) {
     new vm.Script(app);
+    assert.match(app, /adultCatalog\.scrollTop=main\.__dinoMainScrollTop\|\|0/);
     assert.equal((html.match(/data-view="adultCatalog"/g) || []).length, 1);
     const hasIntegratedSearch = /integrated-search\.js/.test(html);
     const hasPatch03HlsHook = /function updateFastHlsBuffer\(/.test(app);
@@ -97,6 +109,8 @@ test('catalog route reuses app navigation and cards without changing the All vie
       assert.doesNotMatch(app, /fastBufferPlayer\.on\(Hls\.Events\.LEVEL_LOADED/);
       assert.doesNotMatch(app, /addEventListener\('ratechange',event=>updateFastHlsBuffer/);
     }
+  } else {
+    assert.match(app, /adultCatalog\.scrollTop\s*=\s*(?:document\.querySelector\('main'\)|main)\.scrollTop/);
   }
 });
 
@@ -239,17 +253,29 @@ test('detail classification actions persist provider-scoped choices and hydrate 
   assert.equal(catalog.items.has(sources[0].mal_id),true);
   assert.equal(readOverrides(storage).get('animenosub:same-title').item.url,'https://animenosub.to/anime/same-title/');
 
-  const restored={items:new Map(),classifications:new Map(),metadataRetryItems:new Map(),metadataRetrying:false,loading:false,done:false,metadataUnavailable:false};
+  const restored={items:new Map(),classifications:new Map(),displayPage:0,displayPageCount:1,displayPageSize:80,displayFilter:'',metadataRetryItems:new Map(),metadataRetrySavedAt:new Map(),
+    metadataDiagnostics:[],metadataRetryDiagnostics:[],metadataRetryOmittedCount:0,metadataRetryExpiredCount:0,
+    metadataRetryPersistenceFailed:false,metadataRetryTotal:0,metadataRetryCompleted:0,metadataRetrying:false,loading:false,done:false,metadataUnavailable:false};
   hydrate({storage,catalog:restored,verifiedMetadata:[]});
   assert.equal(restored.items.size,4);
   assert.equal(restored.items.get('linkkf:82').adultCatalogManual,true);
   assert.equal(restored.items.has('miruro:same-title'),false);
   const elements=new Map(),rendered=[];
-  const $=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',disabled:false,classList:{toggle(){}}});return elements.get(selector)};
+  const $=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',disabled:false,attributes:new Map(),setAttribute(name,value){this.attributes.set(name,String(value))},getAttribute(name){return this.attributes.get(name)||null},classList:{toggle(){}}});return elements.get(selector)};
+  const normalize=value=>String(value||'').toLowerCase();
+  const filterItems=loadFunction('filterAdultCatalogItems','renderAdultCatalog',{
+    titleOf:item=>item.title,normalizeSearchText:normalize,normalizeAdultCatalogText:normalize
+  });
   const render=loadFunction('renderAdultCatalog','loadAdultCatalogPage',{
-    adultCatalog:restored,$,normalizeSearchText:value=>String(value||'').toLowerCase(),
-    normalizeAdultCatalogText:value=>String(value||'').toLowerCase(),titleOf:item=>item.title,
-    adultCatalogDiagnosticText:loadFunction('adultCatalogDiagnosticText','renderAdultCatalog'),
+    adultCatalog:restored,ADULT_CATALOG_PAGE_SIZE:80,$,normalizeSearchText:value=>String(value||'').toLowerCase(),
+    normalizeAdultCatalogText:normalize,filterAdultCatalogItems:filterItems,titleOf:item=>item.title,
+    sanitizeAdultCatalogMetadataDiagnostics:loadFunction('sanitizeAdultCatalogMetadataDiagnostics','persistAdultCatalogMetadataRetryState',{
+      ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES:new Set(['HTTP_REQUEST_FAILED','HTTP_429','NETWORK_TIMEOUT','NETWORK_ERROR',
+        'GRAPHQL_ERROR','RESPONSE_FORMAT_ERROR','REQUEST_INPUT_INVALID','IDENTITY_UNRESOLVED','IDENTITY_AMBIGUOUS',
+        'IDENTITY_LOOKUP_DEFERRED','METADATA_NOT_REGISTERED','NO_EXPLICIT_HENTAI_EVIDENCE','METADATA_INCOMPLETE'])
+    }),
+    adultCatalogDiagnosticText:loadFunction('adultCatalogDiagnosticText','adultCatalogRetryItemTitle'),
+    renderAdultCatalogRetryQueue:()=>{},
     renderCards:(_,items)=>rendered.splice(0,rendered.length,...items.map(item=>item.mal_id))
   });
   render();
@@ -261,6 +287,12 @@ test('detail classification actions persist provider-scoped choices and hydrate 
   render();
   assert.equal(rendered.length,0);
   assert.match($('#adultCatalogStatus').textContent,/검색 결과가 없습니다/);
+  restored.metadataRetrying=true;
+  restored.metadataRetryTotal=100;
+  restored.metadataRetryCompleted=36;
+  render();
+  assert.match($('#adultCatalogStatus').textContent,/재확인 요청 36\/100개/);
+  assert.equal($('#adultCatalogStatus').getAttribute('aria-busy'),'true');
 
   const automatic=update(sources[0],'auto',{storage,catalog,verifiedMetadata:[]});
   assert.equal(automatic.classification.status,'CONFIRMED_HENTAI');
@@ -332,8 +364,9 @@ test('detail panel exposes three persisted actions and keeps source identity in 
   const detailPanelAppendedAfterTags=/if\(adultPanel\)\$\('#detailContent \.tags'\)\?\.insertAdjacentHTML\('afterend',adultPanel\)/.test(app);
   assert.ok(detailPanelInTemplate||detailPanelAppendedAfterTags,'detail classification controls must be connected to the rendered detail view');
   assert.match(app,/data-adult-classification-action="include"[\s\S]*data-adult-classification-action="exclude"[\s\S]*data-adult-classification-action="auto"/);
-  assert.match(app,/adultCatalog\.items\.values\(\)\]\.filter/);
-  assert.match(app,/renderCards\('#adultCatalogGrid',items\)/);
+  assert.match(app,/const sourceItems=\[\.\.\.adultCatalog\.items\.values\(\)\];/);
+  assert.match(app,/const items=filterAdultCatalogItems\(sourceItems,query\);/);
+  assert.match(app,/renderCards\('#adultCatalogGrid',pageItems\)/);
   const main=read('electron/main.cjs');
   for(const provider of ['reanime','miruro','animenosub','ohli24','linkkf'])assert.match(main,new RegExp(`provider:\\s*['"]${provider}['"]`));
 });
@@ -367,11 +400,8 @@ test('catalog paging retries failures, prevents duplicate requests and filters r
         {...title('beta-conflict'),genres:[],malId:789,anilistId:456,year:2020}], total: 5 };
     } } },
   };
-  const start = app.indexOf('const adultCatalog=');
-  const end = app.indexOf('function toggleLibrary(', start);
-  assert.ok(start >= 0 && end > start);
   const vmContext=vm.createContext(context);
-  vm.runInContext(app.slice(start, end), vmContext);
+  loadAdultCatalogRuntime(vmContext);
   if(!previewPath){
     $('#adultCatalogMetadata').textContent=JSON.stringify({version:1,records:[
       {source:'synthetic-fixture',status:'CONFIRMED_HENTAI',malId:789,anilistId:123,year:2020,titles:['beta-matched','beta-conflict']}
@@ -431,10 +461,8 @@ test('adult tab connects paged RE:Anime IDs to transient trusted metadata before
         year:2022,format:'TV',season:'SUMMER',titles:['Verified Alias','原題'],evidence:{field:'genres',value:'Hentai'}}]};
     }}}
   };
-  const start=app.indexOf('const adultCatalog='),end=app.indexOf('function toggleLibrary(',start);
-  assert.ok(start>=0&&end>start);
   const vmContext=vm.createContext(context);
-  vm.runInContext(app.slice(start,end),vmContext);
+  loadAdultCatalogRuntime(vmContext);
   await $('#adultCatalogMore').onclick();
   assert.equal(requested[0].mal_id,'reanime:mapped-series');
   assert.deepEqual(rendered,['reanime:mapped-series']);
@@ -449,7 +477,7 @@ test('adult catalog keeps failed metadata retryable after pagination ends and pr
   const elements=new Map(),rendered=[];
   const $=selector=>{
     if(!elements.has(selector)){
-      const element={value:'',textContent:'',disabled:false,hidden:false,classList:{toggle(_name,hidden){element.hidden=hidden;}}};
+      const element={value:'',textContent:'',disabled:false,hidden:false,attributes:new Map(),setAttribute(name,value){this.attributes.set(name,String(value));},getAttribute(name){return this.attributes.get(name)||null;},classList:{toggle(_name,hidden){element.hidden=hidden;}}};
       elements.set(selector,element);
     }
     return elements.get(selector);
@@ -478,10 +506,8 @@ test('adult catalog keeps failed metadata retryable after pagination ends and pr
       },
     }},
   };
-  const start=app.indexOf('const adultCatalog='),end=app.indexOf('function toggleLibrary(',start);
-  assert.ok(start>=0&&end>start);
   const vmContext=vm.createContext(context);
-  vm.runInContext(app.slice(start,end),vmContext);
+  loadAdultCatalogRuntime(vmContext);
   await $('#adultCatalogMore').onclick();
   assert.equal(providerCalls,1);
   assert.equal($('#adultCatalogMore').hidden,true);
@@ -551,10 +577,8 @@ test('adult catalog displays verified metadata from completed batches and retrie
       },
     }},
   };
-  const start=app.indexOf('const adultCatalog='),end=app.indexOf('function toggleLibrary(',start);
-  assert.ok(start>=0&&end>start);
   const vmContext=vm.createContext(context);
-  vm.runInContext(app.slice(start,end),vmContext);
+  loadAdultCatalogRuntime(vmContext);
   await $('#adultCatalogMore').onclick();
   assert.equal(providerCalls,1,'metadata retry must not reload the catalog page');
   assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),1);
@@ -601,10 +625,8 @@ test('adult catalog metadata retry batches stay within the adapter limit and ret
       },
     }},
   };
-  const start=app.indexOf('const adultCatalog='),end=app.indexOf('function toggleLibrary(',start);
-  assert.ok(start>=0&&end>start);
   const vmContext=vm.createContext(context);
-  vm.runInContext(app.slice(start,end),vmContext);
+  loadAdultCatalogRuntime(vmContext);
   await $('#adultCatalogMore').onclick();
   await $('#adultCatalogMetadataRetry').onclick();
   assert.deepEqual(requestedSizes,[40,36,4]);
@@ -617,6 +639,73 @@ test('adult catalog metadata retry batches stay within the adapter limit and ret
   assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),0);
   assert.equal(vm.runInContext('adultCatalog.metadataUnavailable',vmContext),false);
   assert.equal($('#adultCatalogMetadataRetry').hidden,true);
+});
+
+test('adult catalog retry queue renders bounded selectable entries and retries only selected work', async () => {
+  const elements=new Map(),sent=[];
+  const makeElement=()=>({
+    value:'',textContent:'',title:'',className:'',type:'',checked:false,disabled:false,hidden:false,
+    dataset:{},children:[],listeners:{},attributes:new Map(),
+    setAttribute(name,value){this.attributes.set(name,String(value));},
+    addEventListener(name,handler){this.listeners[name]=handler;},
+    append(...children){this.children.push(...children);},
+    replaceChildren(...children){this.children=children;},
+    classList:{toggle(_name,hidden){this.owner.hidden=hidden;}},
+  });
+  const $=selector=>{
+    if(!elements.has(selector)){
+      const element=makeElement();element.classList.owner=element;elements.set(selector,element);
+    }
+    return elements.get(selector);
+  };
+  const settings=new Map();
+  const context={
+    $,document:{createElement:makeElement},store:{get:(key,fallback)=>settings.get(key)??fallback,set:(key,value)=>settings.set(key,value)},
+    normalizeSearchText:value=>String(value||'').normalize('NFKC').toLowerCase().trim(),
+    normalizeAdultCatalogText:value=>String(value||'').normalize('NFKC').toLowerCase().trim(),
+    titleOf:item=>item.title,renderCards:()=>{},
+    adultCatalogIdentity:item=>({provider:item.provider||'reanime',id:String(item.id),workKey:item.mal_id||`reanime:${item.id}`}),
+    ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES:new Set(['HTTP_REQUEST_FAILED']),
+    ADULT_CATALOG_METADATA_RETRY_MAX:1500,adultCatalogMetadataRetryQueueKey:'dinoAdultCatalogMetadataRetryQueue',
+    window:{lilac:{adultCatalogMetadata:async items=>{
+      sent.push(items.map(item=>item.mal_id));
+      return {available:false,records:[],diagnostics:[{code:'HTTP_REQUEST_FAILED',count:items.length}],retryWorkKeys:items.map(item=>item.mal_id)};
+    }}}
+  };
+  const vmContext=vm.createContext(context);
+  loadAdultCatalogRuntime(vmContext);
+  vm.runInContext(`for(let index=0;index<90;index++){const id=index<3?['a','b','c'][index]:'queued-'+index,title=index<3?['장송의 프리렌','프리렌 2기','다른 작품'][index]:'기타 작품 '+index,item={provider:'reanime',id,mal_id:'reanime:'+id,title};adultCatalog.metadataRetryItems.set(item.mal_id,item);adultCatalog.metadataRetrySavedAt.set(item.mal_id,1);}`,vmContext);
+  vm.runInContext("renderAdultCatalogRetryQueue('')",vmContext);
+  const list=$('#adultCatalogRetryQueueList');
+  assert.equal(list.children.length,80,'the retry panel bounds DOM rows for long queues');
+  assert.equal(list.children[0].children[1].textContent,'장송의 프리렌');
+  assert.match($('#adultCatalogRetryQueueSummary').textContent,/전체 대기 90개 · 검색 결과 90개 · 1\/2페이지 · 1–80 표시 · 0개 선택/);
+  assert.equal($('#adultCatalogRetryPaging').hidden,false);
+  assert.equal($('#adultCatalogRetryPrevious').disabled,true);
+  assert.equal($('#adultCatalogRetryNext').disabled,false);
+  $('#adultCatalogRetrySelectVisible').onclick();
+  assert.equal($('#adultCatalogRetrySelectionCount').textContent,'80개 선택');
+  $('#adultCatalogRetryNext').onclick();
+  assert.equal(list.children.length,10,'later queue entries are directly reachable without knowing a title');
+  assert.match($('#adultCatalogRetryQueueSummary').textContent,/2\/2페이지 · 81–90 표시 · 80개 선택/);
+  assert.equal($('#adultCatalogRetryPrevious').disabled,false);
+  assert.equal($('#adultCatalogRetryNext').disabled,true);
+  $('#adultCatalogRetrySelectVisible').onclick();
+  assert.equal($('#adultCatalogRetrySelectionCount').textContent,'90개 선택','selection remains explicit across pages');
+  $('#adultCatalogRetryClearSelection').onclick();
+  assert.equal($('#adultCatalogRetrySelectionCount').textContent,'0개 선택');
+  vm.runInContext("renderAdultCatalogRetryQueue('기타 작품 89')",vmContext);
+  assert.equal(list.children.length,1,'title filtering can still narrow the full queue');
+  assert.equal($('#adultCatalogRetryPaging').hidden,true,'paging controls are hidden when all matches fit on one page');
+  vm.runInContext("renderAdultCatalogRetryQueue('')",vmContext);
+  const firstCheckbox=list.children[0].children[0];
+  firstCheckbox.checked=true;firstCheckbox.listeners.change();
+  assert.equal($('#adultCatalogRetrySelectionCount').textContent,'1개 선택');
+  assert.match($('#adultCatalogRetryQueueSummary').textContent,/1개 선택$/,'the summary stays in sync with direct checkbox changes');
+  await $('#adultCatalogMetadataRetrySelected').onclick();
+  assert.equal(JSON.stringify(sent),JSON.stringify([['reanime:a']]));
+  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),90,'a failed selected item and every unselected item stay queued');
+  assert.match($('#adultCatalogStatus').textContent,/재확인/);
 });
 
 test('adult catalog retry stops after an intermediate 429 and keeps failed and unattempted works queued', async () => {
@@ -636,6 +725,7 @@ test('adult catalog retry stops after an intermediate 429 and keeps failed and u
   const requestedSizes=[],settings=new Map([['dinoAdultCatalogOverrides',{version:1,
     entries:[{workKey:'reanime:work-1',action:'exclude'}]}]]);
   let providerCalls=0,metadataCalls=0;
+  const retryProgress=[];
   const verifiedRecord={source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:1000,malId:2000,
     year:2020,format:'TV',season:'SUMMER',titles:['Work 0'],evidence:{field:'genres',value:'Hentai'}};
   const context={
@@ -650,6 +740,7 @@ test('adult catalog retry stops after an intermediate 429 and keeps failed and u
         return {data:pages[page],total:120,done:page===2};
       },
       adultCatalogMetadata:async items=>{
+        if(vmContext&&vm.runInContext('adultCatalog.metadataRetrying',vmContext))retryProgress.push($('#adultCatalogStatus').textContent);
         requestedSizes.push(items.length);
         metadataCalls++;
         if(metadataCalls<=3)return {available:false,records:[],diagnostics:[
@@ -664,10 +755,8 @@ test('adult catalog retry stops after an intermediate 429 and keeps failed and u
       },
     }},
   };
-  const start=app.indexOf('const adultCatalog='),end=app.indexOf('function toggleLibrary(',start);
-  assert.ok(start>=0&&end>start);
   const vmContext=vm.createContext(context);
-  vm.runInContext(app.slice(start,end),vmContext);
+  loadAdultCatalogRuntime(vmContext);
   await $('#adultCatalogMore').onclick();
   await $('#adultCatalogMore').onclick();
   await $('#adultCatalogMore').onclick();
@@ -679,6 +768,8 @@ test('adult catalog retry stops after an intermediate 429 and keeps failed and u
     'after a mid-run 429, the remaining 36- and 12-item batches must not be sent');
   assert.equal(providerCalls,3,'metadata retry must not refetch provider pages');
   assert.equal(metadataCalls,5,'there must be no automatic retry after the rate limit');
+  assert.match(retryProgress[0],/요청 0\/120개/);
+  assert.match(retryProgress[1],/요청 36\/120개/);
   assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),84,
     'the failed 36-item batch and 48 unattempted works must remain retryable');
   assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:work-0').status",vmContext),'CONFIRMED_HENTAI',

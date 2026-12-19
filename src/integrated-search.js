@@ -613,7 +613,7 @@
     return items.find(item => item.provider === preferredProvider) || items[0] || null;
   }
 
-  async function searchProviders({ providers = PROVIDERS, query = '', terms = [], titleVariantEvidence = [], search, localSearch = async () => null, concurrency = 6, maxPages = 1, timeoutMs = 0 } = {}) {
+  async function searchProviders({ providers = PROVIDERS, query = '', terms = [], titleVariantEvidence = [], search, localSearch = async () => null, concurrency = 6, maxPages = 1, timeoutMs = 0, signal = null } = {}) {
     if (typeof search !== 'function') throw new TypeError('search must be a function');
     const selectedProviders = [...new Set(providers)].filter(provider => PROVIDERS.includes(provider));
     const seenTerms = new Set(), searchTerms = [];
@@ -627,20 +627,41 @@
     const deadline = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
       ? Math.min(30000, Math.max(100, Number(timeoutMs))) : 0;
     async function timedSearch(provider, term, cursor) {
-      if (!deadline) return search(provider, term, cursor);
-      let timer = null;
+      if (signal?.aborted) {
+        const error = new Error('provider search was cancelled');
+        error.name = 'AbortError';
+        throw error;
+      }
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      let timer = null, abortListener = null;
+      const requests = [Promise.resolve().then(() => search(provider, term, cursor,
+        controller ? { signal: controller.signal } : undefined))];
+      if (deadline) requests.push(new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          controller?.abort();
+          const error = new Error('provider search timed out');
+          error.code = 'PROVIDER_SEARCH_TIMEOUT';
+          reject(error);
+        }, deadline);
+      }));
+      if (signal && typeof signal.addEventListener === 'function') requests.push(new Promise((_, reject) => {
+        abortListener = () => {
+          controller?.abort();
+          const error = new Error('provider search was cancelled');
+          error.name = 'AbortError';
+          reject(error);
+        };
+        signal.addEventListener('abort', abortListener, { once: true });
+        if (signal.aborted) abortListener();
+      }));
       try {
-        return await Promise.race([
-          Promise.resolve().then(() => search(provider, term, cursor)),
-          new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error('provider search timed out')), deadline);
-          })
-        ]);
+        return await Promise.race(requests);
       } finally {
         if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer);
+        if (abortListener && typeof signal?.removeEventListener === 'function') signal.removeEventListener('abort', abortListener);
       }
     }
-    const records = new Map(selectedProviders.map(provider => [provider, { items: [], attempts: 0, successes: 0, failures: 0, pages: 0, limited: false, queries: [] }]));
+    const records = new Map(selectedProviders.map(provider => [provider, { items: [], attempts: 0, successes: 0, failures: 0, pages: 0, limited: false, cancelled: false, queries: [] }]));
     const tasks = [];
     for (const provider of selectedProviders) {
       const record = records.get(provider);
@@ -653,8 +674,6 @@
       tasks.push({ provider, localAttempt });
       for (const term of searchTerms) {
         if (/[가-힣]/.test(term) && ['animenosub', 'miruro'].includes(provider)) continue;
-        record.attempts++;
-        if (!record.queries.includes(term) && record.queries.length < 8) record.queries.push(term);
         tasks.push({ provider, term });
       }
     }
@@ -671,11 +690,14 @@
       ...tasks.filter(task => task.localAttempt).map(task => task.localAttempt),
       ...Array.from({ length: Math.max(1, Math.min(12, Number(concurrency) || 6, work.length || 1)) }, async () => {
         while (next < work.length) {
+          if (signal?.aborted) break;
           const task = work[next++], record = records.get(task.provider);
           let cursor = null;
           const seenCursors = new Set();
           for (let page = 0; page < pageLimit; page++) {
-            if (page > 0) record.attempts++;
+            if (signal?.aborted) { record.cancelled = true; break; }
+            record.attempts++;
+            if (!record.queries.includes(task.term) && record.queries.length < 8) record.queries.push(task.term);
             try {
               const result = await timedSearch(task.provider, task.term, cursor);
               const items = Array.isArray(result) ? result : result?.data;
@@ -696,11 +718,17 @@
               seenCursors.add(signature);
               if (page + 1 >= pageLimit) { record.limited = true; break; }
               cursor = nextCursor;
-            } catch { record.failures++; break; }
+            } catch (error) {
+              if (signal?.aborted || error?.name === 'AbortError') record.cancelled = true;
+              else record.failures++;
+              break;
+            }
           }
         }
       })
     ]);
+
+    if (signal?.aborted) for (const record of records.values()) record.cancelled = true;
 
     const statuses = selectedProviders.map(provider => {
       const record = records.get(provider);
@@ -711,7 +739,8 @@
       }
       return {
         provider,
-        state: record.successes === 0 ? record.failures ? 'failed' : 'skipped' : record.failures ? 'partial' : 'ready',
+        state: record.cancelled ? (record.successes || record.failures ? 'partial' : 'cancelled')
+          : record.successes === 0 ? record.failures ? 'failed' : 'skipped' : record.failures ? 'partial' : 'ready',
         attempts: record.attempts,
         successes: record.successes,
         failures: record.failures,

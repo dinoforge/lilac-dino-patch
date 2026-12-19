@@ -15,6 +15,10 @@ const MAX_HEADER: usize = 32 * 1024 * 1024;
 const MAX_FILES: usize = 50_000;
 const MAX_DEPTH: usize = 128;
 const MAX_EDIT_BYTES: usize = 24 * 1024 * 1024;
+const REQUIRED_APP_FILES: &[&str] = &[
+    "package.json", "src/app.js", "src/index.html", "src/player.js",
+    "electron/main.cjs", "electron/preload.cjs",
+];
 
 #[derive(Debug, Clone)]
 pub struct Archive {
@@ -178,8 +182,11 @@ impl Archive {
     pub fn verify_unchanged_entries(&self, candidate: &Archive, modified: &BTreeSet<String>) -> Result<()> {
         let source_files = self.files();
         let candidate_files = candidate.files();
-        if !source_files.is_subset(&candidate_files)
-            || candidate_files.iter().any(|path| !source_files.contains(path) && !modified.contains(*path)) {
+        if source_files.iter().any(|path| {
+            !candidate_files.contains(path) && !modified.contains(*path)
+        }) || candidate_files.iter().any(|path| {
+            !source_files.contains(*path) && !modified.contains(*path)
+        }) {
             return Err(fail("검증 후보의 ASAR 내부 파일 구성이 원본과 다릅니다."));
         }
         let mut source = File::open(&self.path)?;
@@ -225,9 +232,47 @@ impl Archive {
     }
 
     pub fn write_modified(&self, output: &Path, replacements: &BTreeMap<String, Vec<u8>>) -> Result<()> {
+        self.write_modified_with_removals(output, replacements, &BTreeSet::new())
+    }
+
+    /// Build a staged archive with replacements, additions and explicit
+    /// packed-file removals. This never swaps the installed ASAR.
+    pub fn write_modified_with_removals(
+        &self,
+        output: &Path,
+        replacements: &BTreeMap<String, Vec<u8>>,
+        removals: &BTreeSet<String>,
+    ) -> Result<()> {
         if output.exists() { return Err(fail("이전 임시 ASAR가 존재합니다. 덮어쓰지 않습니다.")); }
-        if replacements.is_empty() { return Err(fail("빈 패치를 적용하지 않습니다.")); }
+        if replacements.is_empty() && removals.is_empty() { return Err(fail("빈 패치를 적용하지 않습니다.")); }
+        if removals.iter().any(|path| {
+            REQUIRED_APP_FILES.contains(&path.as_str()) || !self.positions.contains_key(path)
+                || replacements.contains_key(path)
+                || path.split('/').any(|part| !valid_name(part))
+        }) {
+            return Err(fail("삭제 대상은 존재하는 일반 파일이어야 하며 필수 파일을 삭제할 수 없습니다."));
+        }
         let mut header = self.header.clone();
+        for path in removals {
+            let parts = path.split('/').collect::<Vec<_>>();
+            let mut directory = header.as_object_mut().ok_or_else(|| fail("ASAR 루트 형식 오류"))?;
+            for segment in &parts[..parts.len() - 1] {
+                directory = directory.get_mut("files")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|files| files.get_mut(*segment))
+                    .and_then(Value::as_object_mut)
+                    .ok_or_else(|| fail("삭제할 ASAR 상위 폴더를 찾을 수 없습니다."))?;
+            }
+            let files = directory.get_mut("files").and_then(Value::as_object_mut)
+                .ok_or_else(|| fail("ASAR 삭제 대상 목록이 올바르지 않습니다."))?;
+            let entry = files.get(parts[parts.len() - 1]).and_then(Value::as_object)
+                .ok_or_else(|| fail("ASAR 삭제 대상이 일반 파일이 아닙니다."))?;
+            if entry.contains_key("files") || entry.contains_key("link")
+                || entry.get("unpacked").and_then(Value::as_bool) == Some(true) {
+                return Err(fail("ASAR 폴더·링크·언팩 파일은 삭제하지 않습니다."));
+            }
+            files.remove(parts[parts.len() - 1]);
+        }
         for (path, bytes) in replacements {
             if bytes.len() > MAX_EDIT_BYTES || path.split('/').any(|part| !valid_name(part)) {
                 return Err(fail("패치 파일 크기 또는 경로가 허용 범위를 벗어납니다."));
@@ -268,7 +313,9 @@ impl Archive {
         let mut offset = 0u64;
         assign_offsets(header.get_mut("files").and_then(Value::as_object_mut)
             .ok_or_else(|| fail("ASAR 루트 파일 구조 오류"))?, "", replacements, &self.positions, &mut offset, &mut ordered, 0)?;
-        if ordered.len() != self.positions.len() + replacements.keys().filter(|p| !self.contains(p)).count() {
+        let expected_count = self.positions.len() - removals.len()
+            + replacements.keys().filter(|p| !self.contains(p)).count();
+        if ordered.len() != expected_count {
             return Err(fail("패치 중 파일 목록 개수가 달라졌습니다."));
         }
         let serial = serde_json::to_vec(&header)?;
@@ -300,7 +347,9 @@ impl Archive {
             }
             out.sync_all()?;
             let verification = Self::open(output)?;
-            let expected: BTreeSet<&str> = self.positions.keys().chain(replacements.keys())
+            let expected: BTreeSet<&str> = self.positions.keys()
+                .filter(|path| !removals.contains(*path))
+                .chain(replacements.keys())
                 .map(String::as_str).collect();
             if verification.files() != expected {
                 return Err(fail("ASAR 파일 목록 검증에 실패했습니다."));
@@ -405,6 +454,40 @@ mod tests {
             assert_eq!(after.read("src/app.js")?, b"patched");
             assert_eq!(after.read("src/module.js")?, b"new-module");
             assert_eq!(before.read("package.json")?, after.read("package.json")?);
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&base);
+        result
+    }
+
+    #[test]
+    fn staged_writer_supports_declared_file_removal_and_rejects_required_file_removal() -> Result<()> {
+        let base = std::env::temp_dir().join(format!("dino-native-asar-remove-{}", std::process::id()));
+        fs::create_dir_all(&base)?;
+        let source = base.join("source.asar");
+        let with_module = base.join("with-module.asar");
+        let removed = base.join("removed.asar");
+        let protected = base.join("protected.asar");
+        let result = (|| -> Result<()> {
+            synthetic(&source)?;
+            let source_archive = Archive::open(&source)?;
+            source_archive.write_modified(
+                &with_module,
+                &BTreeMap::from([("src/module.js".to_owned(), b"temporary module".to_vec())]),
+            )?;
+            let original = Archive::open(&with_module)?;
+            let removals = BTreeSet::from(["src/module.js".to_owned()]);
+            original.write_modified_with_removals(&removed, &BTreeMap::new(), &removals)?;
+            let candidate = Archive::open(&removed)?;
+            assert!(!candidate.contains("src/module.js"));
+            assert_eq!(candidate.read("package.json")?, original.read("package.json")?);
+            original.verify_unchanged_entries(&candidate, &removals)?;
+            assert!(original.write_modified_with_removals(
+                &protected,
+                &BTreeMap::new(),
+                &BTreeSet::from(["package.json".to_owned()]),
+            ).is_err());
+            assert!(!protected.exists());
             Ok(())
         })();
         let _ = fs::remove_dir_all(&base);

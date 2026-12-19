@@ -1,0 +1,2060 @@
+//! Request-scoped Patch 03 module foundation.
+//!
+//! This namespace is deliberately independent of `PatchId::DoubleSpeedBuffering`
+//! and its historical Flix install records. The production registry remains
+//! empty until a user has requested a specific fix and its acceptance criteria
+//! are known.
+
+#![allow(dead_code)]
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+pub const STORAGE_NAMESPACE: &str = "dino-patch03-request-modules-v1";
+const MODULE_ID_PREFIX: &str = "dino.patch03.module.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleManifest {
+    pub id: String,
+    pub title: String,
+    /// Module implementation revision, unrelated to LilacAnime versions.
+    pub revision: u32,
+    pub order: u16,
+    pub dependencies: Vec<String>,
+    pub conflicts: Vec<String>,
+    /// Stable structural anchors required to make a safe patch.
+    pub required_anchors: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleEvidence {
+    pub issue_reproduced: bool,
+    pub official_solution_structure_matches: bool,
+    pub official_solution_acceptance_passed: bool,
+    pub applied_revision: Option<u32>,
+    /// Each required anchor must occur exactly once.
+    pub anchor_occurrences: BTreeMap<String, usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleStatus {
+    NotRequired,
+    OfficiallySolved,
+    Incompatible,
+    Needed,
+    Applied,
+    UpdateAvailable,
+}
+
+impl ModuleStatus {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::NotRequired => "NOT_REQUIRED",
+            Self::OfficiallySolved => "OFFICIAL_SOLVED",
+            Self::Incompatible => "INCOMPATIBLE",
+            Self::Needed => "NEEDED",
+            Self::Applied => "APPLIED",
+            Self::UpdateAvailable => "UPDATE_AVAILABLE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleInspection {
+    pub module_id: String,
+    pub status: ModuleStatus,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModulePlan {
+    /// Stable dependency-first order. This contains only the requested modules.
+    pub ordered_ids: Vec<String>,
+    /// Modules omitted because the official source passed their explicit
+    /// structural and acceptance checks.
+    pub excluded_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleArtifact {
+    pub files: BTreeMap<String, Vec<u8>>,
+}
+
+impl ModuleArtifact {
+    pub fn sha256(&self) -> String {
+        format!("{:X}", Sha256::digest(self.canonical_bytes()))
+    }
+
+    fn canonical_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for (path, contents) in &self.files {
+            bytes.extend_from_slice(path.as_bytes());
+            bytes.push(0);
+            bytes.extend_from_slice(&(contents.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(contents);
+            bytes.push(0xFF);
+        }
+        bytes
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleRecord {
+    pub id: String,
+    pub revision: u32,
+    pub source_sha256: String,
+    pub result_sha256: String,
+    /// Exact paths this module is permitted to modify. The list is persisted
+    /// so later regeneration can remove old module files from the official base.
+    pub file_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedModulePlan {
+    pub artifact: ModuleArtifact,
+    pub ledger: ModuleLedger,
+    pub ordered_ids: Vec<String>,
+    pub excluded_ids: Vec<String>,
+    pub file_paths: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleLedger {
+    pub records: BTreeMap<String, ModuleRecord>,
+}
+
+impl ModuleLedger {
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    /// Empty registries do not create an empty patch record.
+    pub fn to_json(&self) -> Option<Value> {
+        if self.records.is_empty() {
+            return None;
+        }
+        Some(json!({
+            "namespace": STORAGE_NAMESPACE,
+            "schemaVersion": 1,
+            "modules": self.records.values().map(|record| json!({
+                "id": record.id,
+                "revision": record.revision,
+                "sourceSha256": record.source_sha256,
+                "resultSha256": record.result_sha256,
+                "filePaths": record.file_paths,
+            })).collect::<Vec<_>>()
+        }))
+    }
+
+    /// Refuses legacy Patch 03 composition/install records rather than
+    /// interpreting them as request-module state.
+    pub fn from_json(value: &Value) -> Result<Self, ModuleError> {
+        if value["namespace"].as_str() != Some(STORAGE_NAMESPACE)
+            || value["schemaVersion"].as_u64() != Some(1)
+        {
+            return Err(ModuleError::InvalidLedger(
+                "요청 모듈 저장 공간 표식이 없습니다.".into(),
+            ));
+        }
+        let entries = value["modules"].as_array().ok_or_else(|| {
+            ModuleError::InvalidLedger("요청 모듈 기록 목록이 올바르지 않습니다.".into())
+        })?;
+        if entries.len() > 128 {
+            return Err(ModuleError::InvalidLedger(
+                "요청 모듈 기록 수가 제한을 초과했습니다.".into(),
+            ));
+        }
+        let mut records = BTreeMap::new();
+        for entry in entries {
+            let id = entry["id"].as_str().unwrap_or_default();
+            let revision = entry["revision"].as_u64().unwrap_or_default();
+            let source_sha256 = entry["sourceSha256"].as_str().unwrap_or_default();
+            let result_sha256 = entry["resultSha256"].as_str().unwrap_or_default();
+            let file_paths = entry["filePaths"]
+                .as_array()
+                .map(|paths| {
+                    paths
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if !valid_module_id(id)
+                || revision == 0
+                || revision > u64::from(u32::MAX)
+                || !valid_sha256(source_sha256)
+                || !valid_sha256(result_sha256)
+                || file_paths.len() > 128
+                || file_paths.iter().any(|path| !valid_artifact_path(path))
+                || file_paths.iter().collect::<BTreeSet<_>>().len() != file_paths.len()
+            {
+                return Err(ModuleError::InvalidLedger(
+                    "요청 모듈 기록의 ID, 개정 또는 지문이 올바르지 않습니다.".into(),
+                ));
+            }
+            let record = ModuleRecord {
+                id: id.into(),
+                revision: revision as u32,
+                source_sha256: source_sha256.to_ascii_uppercase(),
+                result_sha256: result_sha256.to_ascii_uppercase(),
+                file_paths,
+            };
+            if records.insert(id.into(), record).is_some() {
+                return Err(ModuleError::InvalidLedger(
+                    "요청 모듈 ID가 중복됐습니다.".into(),
+                ));
+            }
+        }
+        Ok(Self { records })
+    }
+}
+
+pub trait PatchModule: Send + Sync {
+    fn manifest(&self) -> &ModuleManifest;
+    /// Exact regular-file paths the module may add, replace, or remove.
+    fn file_scope(&self) -> Vec<String>;
+    fn preview(&self, source: &ModuleArtifact) -> Result<ModuleArtifact, String>;
+    fn verify(&self, candidate: &ModuleArtifact) -> Result<(), String>;
+}
+
+/// Test-only persistence harness. Production installation and rollback go
+/// through transaction.rs so the ASAR and module ledger share one journal.
+#[cfg(test)]
+pub trait ModulePersistence {
+    fn commit(
+        &mut self,
+        artifact: &ModuleArtifact,
+        ledger: Option<&ModuleLedger>,
+    ) -> Result<(), String>;
+
+    fn rollback(
+        &mut self,
+        original: &ModuleArtifact,
+        previous_ledger: Option<&ModuleLedger>,
+    ) -> Result<(), String>;
+}
+
+pub struct ModuleRegistry<'a> {
+    modules: BTreeMap<String, &'a dyn PatchModule>,
+}
+
+impl<'a> ModuleRegistry<'a> {
+    pub fn empty() -> Self {
+        Self {
+            modules: BTreeMap::new(),
+        }
+    }
+
+    pub fn new(modules: Vec<&'a dyn PatchModule>) -> Result<Self, ModuleError> {
+        let mut registry = Self::empty();
+        for module in modules {
+            let manifest = module.manifest();
+            validate_manifest(manifest)?;
+            if registry
+                .modules
+                .insert(manifest.id.clone(), module)
+                .is_some()
+            {
+                return Err(ModuleError::DuplicateModule(manifest.id.clone()));
+            }
+        }
+        for (id, module) in &registry.modules {
+            for related in module
+                .manifest()
+                .dependencies
+                .iter()
+                .chain(&module.manifest().conflicts)
+            {
+                if !registry.modules.contains_key(related) {
+                    return Err(ModuleError::UnknownModule(related.clone()));
+                }
+            }
+            if module
+                .manifest()
+                .dependencies
+                .iter()
+                .any(|dependency| dependency == id)
+            {
+                return Err(ModuleError::InvalidManifest(format!(
+                    "{id}: 자기 자신을 필요로 합니다."
+                )));
+            }
+        }
+        Ok(registry)
+    }
+
+    pub fn module_count(&self) -> usize {
+        self.modules.len()
+    }
+
+    /// Returns the exact ASAR paths that must be loaded from the official
+    /// source for this selection plus paths owned by the previous ledger.
+    /// Previous-only paths are included so an omitted module is removed by
+    /// rebuilding from the official source in the shared transaction.
+    pub fn file_scope_for(
+        &self,
+        selection: &BTreeSet<String>,
+        previous_ledger: Option<&ModuleLedger>,
+    ) -> Result<BTreeSet<String>, ModuleError> {
+        let mut paths = BTreeSet::new();
+        for id in selection {
+            let module = self
+                .modules
+                .get(id)
+                .ok_or_else(|| ModuleError::UnknownModule(id.clone()))?;
+            let scope = module.file_scope();
+            if scope.is_empty() || scope.iter().any(|path| !valid_artifact_path(path)) {
+                return Err(ModuleError::InvalidManifest(format!(
+                    "{id}: 파일 적용 범위가 비어 있거나 안전하지 않습니다."
+                )));
+            }
+            paths.extend(scope);
+        }
+        if let Some(previous) = previous_ledger {
+            for record in previous.records.values() {
+                if record
+                    .file_paths
+                    .iter()
+                    .any(|path| !valid_artifact_path(path))
+                {
+                    return Err(ModuleError::InvalidLedger(format!(
+                        "{}: 과거 ledger 파일 경로가 올바르지 않습니다.",
+                        record.id
+                    )));
+                }
+                paths.extend(record.file_paths.iter().cloned());
+            }
+        }
+        Ok(paths)
+    }
+
+    pub fn status_label(&self) -> &'static str {
+        if self.modules.is_empty() {
+            "03 신규 요청 없음 · 기존 Flix 기록 보존"
+        } else {
+            "요청 기반 03 모듈 등록됨 · 선택한 모듈만 검사"
+        }
+    }
+
+    pub fn status_json(&self) -> Value {
+        json!({
+            "status": if self.modules.is_empty() { "NOT_REQUIRED" } else { "REQUEST_MODULES_REGISTERED" },
+            "registeredModuleCount": self.modules.len(),
+            "newInstallEnabled": false,
+            "storageNamespace": STORAGE_NAMESPACE,
+            "legacyFlixRecords": "PRESERVED_SEPARATELY"
+        })
+    }
+
+    pub fn inspect(&self, evidence: &BTreeMap<String, ModuleEvidence>) -> Vec<ModuleInspection> {
+        self.modules
+            .iter()
+            .map(|(id, module)| {
+                let evidence = evidence.get(id).cloned().unwrap_or_default();
+                ModuleInspection {
+                    module_id: id.clone(),
+                    status: inspect_module(module.manifest(), &evidence),
+                    reason: inspection_reason(module.manifest(), &evidence),
+                }
+            })
+            .collect()
+    }
+
+    pub fn plan(
+        &self,
+        selection: &BTreeSet<String>,
+        evidence: &BTreeMap<String, ModuleEvidence>,
+    ) -> Result<ModulePlan, ModuleError> {
+        for id in selection {
+            let module = self
+                .modules
+                .get(id)
+                .ok_or_else(|| ModuleError::UnknownModule(id.clone()))?;
+            let status = inspect_module(
+                module.manifest(),
+                &evidence.get(id).cloned().unwrap_or_default(),
+            );
+            if !matches!(
+                status,
+                ModuleStatus::Needed | ModuleStatus::Applied | ModuleStatus::UpdateAvailable
+            ) {
+                return Err(ModuleError::NotApplicable {
+                    module: id.clone(),
+                    status,
+                });
+            }
+        }
+        for id in selection {
+            let module = self
+                .modules
+                .get(id)
+                .ok_or_else(|| ModuleError::UnknownModule(id.clone()))?;
+            for conflict in &module.manifest().conflicts {
+                if selection.contains(conflict) {
+                    return Err(ModuleError::Conflict {
+                        first: id.clone(),
+                        second: conflict.clone(),
+                    });
+                }
+            }
+        }
+        for id in selection {
+            let module = self
+                .modules
+                .get(id)
+                .ok_or_else(|| ModuleError::UnknownModule(id.clone()))?;
+            for dependency in &module.manifest().dependencies {
+                if selection.contains(dependency) {
+                    continue;
+                }
+                let dependency_evidence = evidence.get(dependency).cloned().unwrap_or_default();
+                let dependency_status =
+                    inspect_module(self.modules[dependency].manifest(), &dependency_evidence);
+                if dependency_status == ModuleStatus::OfficiallySolved {
+                    continue;
+                }
+                if dependency_evidence.applied_revision.is_none() {
+                    return Err(ModuleError::MissingDependency {
+                        module: id.clone(),
+                        dependency: dependency.clone(),
+                    });
+                }
+                if matches!(
+                    dependency_status,
+                    ModuleStatus::Incompatible | ModuleStatus::NotRequired
+                ) {
+                    return Err(ModuleError::MissingDependency {
+                        module: id.clone(),
+                        dependency: dependency.clone(),
+                    });
+                }
+            }
+        }
+
+        let mut ordered_roots = selection.iter().cloned().collect::<Vec<_>>();
+        ordered_roots.sort_by_key(|id| (self.modules[id].manifest().order, id.clone()));
+        let mut state = BTreeMap::<String, u8>::new();
+        let mut ordered_ids = Vec::new();
+        for id in ordered_roots {
+            self.visit(&id, selection, &mut state, &mut ordered_ids)?;
+        }
+        Ok(ModulePlan {
+            ordered_ids,
+            excluded_ids: Vec::new(),
+        })
+    }
+
+    fn visit(
+        &self,
+        id: &str,
+        selection: &BTreeSet<String>,
+        state: &mut BTreeMap<String, u8>,
+        ordered: &mut Vec<String>,
+    ) -> Result<(), ModuleError> {
+        match state.get(id).copied().unwrap_or_default() {
+            2 => return Ok(()),
+            1 => return Err(ModuleError::DependencyCycle(id.into())),
+            _ => {}
+        }
+        state.insert(id.into(), 1);
+        let manifest = self
+            .modules
+            .get(id)
+            .ok_or_else(|| ModuleError::UnknownModule(id.into()))?
+            .manifest();
+        let mut dependencies = manifest
+            .dependencies
+            .iter()
+            .filter(|dependency| selection.contains(*dependency))
+            .cloned()
+            .collect::<Vec<_>>();
+        dependencies.sort_by_key(|dependency| {
+            (
+                self.modules[dependency].manifest().order,
+                dependency.clone(),
+            )
+        });
+        for dependency in dependencies {
+            self.visit(&dependency, selection, state, ordered)?;
+        }
+        state.insert(id.into(), 2);
+        ordered.push(id.into());
+        Ok(())
+    }
+
+    /// Rebuilds from the official source for installs, updates, composition
+    /// changes, and removal. No module bytes are persisted until every preview
+    /// and verification succeeds.
+    pub fn prepare(
+        &self,
+        official_source: &ModuleArtifact,
+        selection: &BTreeSet<String>,
+        evidence: &BTreeMap<String, ModuleEvidence>,
+        previous_ledger: Option<&ModuleLedger>,
+    ) -> Result<PreparedModulePlan, ModuleError> {
+        let mut current_evidence = evidence.clone();
+        if let Some(previous) = previous_ledger {
+            for (id, record) in &previous.records {
+                let Some(module) = self.modules.get(id) else {
+                    continue;
+                };
+                let mut paths = module.file_scope();
+                paths.sort();
+                paths.dedup();
+                if !record.file_paths.is_empty() && record.file_paths != paths {
+                    return Err(ModuleError::InvalidLedger(format!(
+                        "{id}: 적용 기록의 파일 범위가 모듈 manifest와 다릅니다."
+                    )));
+                }
+                current_evidence
+                    .entry(id.clone())
+                    .or_default()
+                    .applied_revision = Some(record.revision);
+            }
+        }
+
+        let mut active = selection.clone();
+        let mut excluded = BTreeSet::new();
+        for id in selection {
+            let module = self
+                .modules
+                .get(id)
+                .ok_or_else(|| ModuleError::UnknownModule(id.clone()))?;
+            if inspect_module(
+                module.manifest(),
+                &current_evidence.get(id).cloned().unwrap_or_default(),
+            ) == ModuleStatus::OfficiallySolved
+            {
+                active.remove(id);
+                excluded.insert(id.clone());
+            }
+        }
+
+        // Rebuild from the official source, so an already-applied dependency
+        // must be replayed in this same generation unless the official source
+        // itself passed the dependency's explicit solved check.
+        loop {
+            let mut add_dependencies = Vec::new();
+            for id in &active {
+                let module = self
+                    .modules
+                    .get(id)
+                    .ok_or_else(|| ModuleError::UnknownModule(id.clone()))?;
+                for dependency in &module.manifest().dependencies {
+                    let dependency_module = self
+                        .modules
+                        .get(dependency)
+                        .ok_or_else(|| ModuleError::UnknownModule(dependency.clone()))?;
+                    let dependency_evidence = current_evidence
+                        .get(dependency)
+                        .cloned()
+                        .unwrap_or_default();
+                    match inspect_module(dependency_module.manifest(), &dependency_evidence) {
+                        ModuleStatus::OfficiallySolved => {
+                            excluded.insert(dependency.clone());
+                        }
+                        ModuleStatus::Needed
+                        | ModuleStatus::Applied
+                        | ModuleStatus::UpdateAvailable => {
+                            if !active.contains(dependency) {
+                                add_dependencies.push(dependency.clone());
+                            }
+                        }
+                        status => {
+                            return Err(ModuleError::MissingDependency {
+                                module: id.clone(),
+                                dependency: format!("{} ({})", dependency, status.code()),
+                            })
+                        }
+                    }
+                }
+            }
+            let before = active.len();
+            active.extend(add_dependencies);
+            if active.len() == before {
+                break;
+            }
+        }
+
+        let mut plan = self.plan(&active, &current_evidence)?;
+        plan.excluded_ids = excluded.into_iter().collect();
+        let mut staged = official_source.clone();
+        let mut ledger = ModuleLedger::default();
+        let mut allowed_paths: BTreeSet<String> = previous_ledger
+            .map(|ledger| {
+                ledger
+                    .records
+                    .values()
+                    .flat_map(|record| record.file_paths.iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut selected_paths = BTreeSet::new();
+        let mut module_paths = BTreeMap::<String, BTreeSet<String>>::new();
+        for id in &plan.ordered_ids {
+            let module = self
+                .modules
+                .get(id)
+                .ok_or_else(|| ModuleError::UnknownModule(id.clone()))?;
+            let paths = module.file_scope().into_iter().collect::<BTreeSet<_>>();
+            if paths.is_empty() || paths.iter().any(|path| !valid_artifact_path(path)) {
+                return Err(ModuleError::InvalidManifest(format!(
+                    "{id}: 파일 적용 범위가 비어 있거나 안전하지 않습니다."
+                )));
+            }
+            if let Some(collision) = paths.intersection(&selected_paths).next() {
+                return Err(ModuleError::InvalidManifest(format!(
+                    "{}: 모듈 간 파일 적용 범위가 겹칩니다. 의존 모듈로 같은 파일을 수정하려면 상위 모듈에서만 변경해야 합니다.", collision
+                )));
+            }
+            selected_paths.extend(paths.iter().cloned());
+            allowed_paths.extend(paths.iter().cloned());
+            module_paths.insert(id.clone(), paths);
+        }
+        let read_only_context = official_source
+            .files
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+
+        for id in &plan.ordered_ids {
+            let module = self
+                .modules
+                .get(id)
+                .ok_or_else(|| ModuleError::UnknownModule(id.clone()))?;
+            let before = staged.clone();
+            let candidate =
+                module
+                    .preview(&staged)
+                    .map_err(|reason| ModuleError::ModuleFailed {
+                        module: id.clone(),
+                        phase: "preview",
+                        reason,
+                    })?;
+            let permitted = module_paths
+                .get(id)
+                .expect("scope collected for planned module");
+            if candidate
+                .files
+                .keys()
+                .any(|path| !allowed_paths.contains(path) && !read_only_context.contains(path))
+            {
+                return Err(ModuleError::ModuleFailed {
+                    module: id.clone(),
+                    phase: "scope",
+                    reason: "생성 결과가 등록된 모듈 파일 범위를 벗어났습니다.".into(),
+                });
+            }
+            let all_paths = before
+                .files
+                .keys()
+                .chain(candidate.files.keys())
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            if all_paths.iter().any(|path| {
+                before.files.get(path) != candidate.files.get(path) && !permitted.contains(path)
+            }) {
+                return Err(ModuleError::ModuleFailed {
+                    module: id.clone(),
+                    phase: "scope",
+                    reason: "모듈이 다른 모듈 소유 파일을 변경했습니다.".into(),
+                });
+            }
+            module
+                .verify(&candidate)
+                .map_err(|reason| ModuleError::ModuleFailed {
+                    module: id.clone(),
+                    phase: "verify",
+                    reason,
+                })?;
+            let source_slice = ModuleArtifact {
+                files: official_source
+                    .files
+                    .iter()
+                    .filter(|(path, _)| permitted.contains(*path))
+                    .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                    .collect(),
+            };
+            let result_slice = ModuleArtifact {
+                files: candidate
+                    .files
+                    .iter()
+                    .filter(|(path, _)| permitted.contains(*path))
+                    .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                    .collect(),
+            };
+            ledger.records.insert(
+                id.clone(),
+                ModuleRecord {
+                    id: id.clone(),
+                    revision: module.manifest().revision,
+                    source_sha256: source_slice.sha256(),
+                    result_sha256: result_slice.sha256(),
+                    file_paths: permitted.iter().cloned().collect(),
+                },
+            );
+            staged = candidate;
+        }
+        Ok(PreparedModulePlan {
+            artifact: staged,
+            ledger,
+            ordered_ids: plan.ordered_ids,
+            excluded_ids: plan.excluded_ids,
+            file_paths: allowed_paths,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn reconcile(
+        &self,
+        official_source: &ModuleArtifact,
+        selection: &BTreeSet<String>,
+        evidence: &BTreeMap<String, ModuleEvidence>,
+        previous_ledger: Option<&ModuleLedger>,
+        persistence: &mut dyn ModulePersistence,
+    ) -> Result<ModuleLedger, ModuleError> {
+        let prepared = self.prepare(official_source, selection, evidence, previous_ledger)?;
+        let staged = prepared.artifact;
+        let ledger = prepared.ledger;
+        if let Err(reason) = persistence.commit(&staged, (!ledger.is_empty()).then_some(&ledger)) {
+            return match persistence.rollback(official_source, previous_ledger) {
+                Ok(()) => Err(ModuleError::PersistenceRolledBack(reason)),
+                Err(rollback_reason) => Err(ModuleError::RecoveryRequired {
+                    reason,
+                    rollback_reason,
+                }),
+            };
+        }
+        Ok(ledger)
+    }
+}
+
+impl Default for ModuleRegistry<'_> {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+/// The requested-module registry starts empty; this must not create a Patch 03
+/// ASAR, install record, or alter historical Flix PatchId records.
+pub fn production_registry() -> ModuleRegistry<'static> {
+    ModuleRegistry::empty()
+}
+
+fn inspect_module(manifest: &ModuleManifest, evidence: &ModuleEvidence) -> ModuleStatus {
+    if evidence.official_solution_structure_matches
+        && evidence.official_solution_acceptance_passed
+        && !evidence.issue_reproduced
+    {
+        return ModuleStatus::OfficiallySolved;
+    }
+    if let Some(applied) = evidence.applied_revision {
+        return if applied == manifest.revision {
+            ModuleStatus::Applied
+        } else if applied < manifest.revision {
+            ModuleStatus::UpdateAvailable
+        } else {
+            ModuleStatus::Incompatible
+        };
+    }
+    if !evidence.issue_reproduced {
+        return ModuleStatus::NotRequired;
+    }
+    let anchors_compatible = !manifest.required_anchors.is_empty()
+        && manifest
+            .required_anchors
+            .iter()
+            .all(|anchor| evidence.anchor_occurrences.get(anchor).copied() == Some(1));
+    if anchors_compatible {
+        ModuleStatus::Needed
+    } else {
+        ModuleStatus::Incompatible
+    }
+}
+
+fn inspection_reason(manifest: &ModuleManifest, evidence: &ModuleEvidence) -> String {
+    match inspect_module(manifest, evidence) {
+        ModuleStatus::NotRequired => "요청된 문제가 재현되지 않았습니다.".into(),
+        ModuleStatus::OfficiallySolved => "공식 구조와 수용 기준에서 해결을 확인했습니다.".into(),
+        ModuleStatus::Incompatible => "필수 구조 연결점이 없거나 유일하지 않습니다.".into(),
+        ModuleStatus::Needed => "문제가 재현됐고 필수 구조 연결점이 유일합니다.".into(),
+        ModuleStatus::Applied => "현재 모듈 개정판이 적용 기록과 일치합니다.".into(),
+        ModuleStatus::UpdateAvailable => "모듈 개정판을 갱신할 수 있습니다.".into(),
+    }
+}
+
+fn validate_manifest(manifest: &ModuleManifest) -> Result<(), ModuleError> {
+    if !valid_module_id(&manifest.id)
+        || manifest.title.trim().is_empty()
+        || manifest.title.len() > 160
+        || manifest.revision == 0
+        || manifest.required_anchors.is_empty()
+        || manifest
+            .required_anchors
+            .iter()
+            .any(|anchor| anchor.trim().is_empty() || anchor.len() > 256)
+    {
+        return Err(ModuleError::InvalidManifest(
+            "모듈 식별자, 이름, 개정 또는 구조 연결점이 올바르지 않습니다.".into(),
+        ));
+    }
+    for list in [&manifest.dependencies, &manifest.conflicts] {
+        let mut unique = BTreeSet::new();
+        if list
+            .iter()
+            .any(|id| !valid_module_id(id) || id == &manifest.id || !unique.insert(id))
+        {
+            return Err(ModuleError::InvalidManifest(format!(
+                "{}: 의존성 또는 충돌 목록이 올바르지 않습니다.",
+                manifest.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn valid_module_id(id: &str) -> bool {
+    let Some(suffix) = id.strip_prefix(MODULE_ID_PREFIX) else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix.len() <= 64
+        && suffix.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.')
+        })
+}
+
+fn valid_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn valid_artifact_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 512
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-@".contains(&byte))
+        })
+        && path != "package.json"
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModuleError {
+    InvalidManifest(String),
+    InvalidLedger(String),
+    DuplicateModule(String),
+    UnknownModule(String),
+    NotApplicable {
+        module: String,
+        status: ModuleStatus,
+    },
+    MissingDependency {
+        module: String,
+        dependency: String,
+    },
+    Conflict {
+        first: String,
+        second: String,
+    },
+    DependencyCycle(String),
+    ModuleFailed {
+        module: String,
+        phase: &'static str,
+        reason: String,
+    },
+    #[cfg(test)]
+    PersistenceRolledBack(String),
+    #[cfg(test)]
+    RecoveryRequired {
+        reason: String,
+        rollback_reason: String,
+    },
+}
+
+impl fmt::Display for ModuleError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+impl std::error::Error for ModuleError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct VirtualModule {
+        manifest: ModuleManifest,
+        marker: &'static str,
+        fail_preview: bool,
+        fail_verify: bool,
+    }
+
+    impl VirtualModule {
+        fn new(
+            id: &str,
+            order: u16,
+            dependencies: &[&str],
+            conflicts: &[&str],
+            marker: &'static str,
+        ) -> Self {
+            Self {
+                manifest: ModuleManifest {
+                    id: id.into(),
+                    title: id.into(),
+                    revision: 1,
+                    order,
+                    dependencies: dependencies.iter().map(|item| (*item).into()).collect(),
+                    conflicts: conflicts.iter().map(|item| (*item).into()).collect(),
+                    required_anchors: vec!["src/app.js:requested-anchor".into()],
+                },
+                marker,
+                fail_preview: false,
+                fail_verify: false,
+            }
+        }
+    }
+
+    impl PatchModule for VirtualModule {
+        fn manifest(&self) -> &ModuleManifest {
+            &self.manifest
+        }
+        fn file_scope(&self) -> Vec<String> {
+            vec![format!("virtual/{}", self.manifest.id)]
+        }
+        fn preview(&self, source: &ModuleArtifact) -> Result<ModuleArtifact, String> {
+            if self.fail_preview {
+                return Err("preview failure".into());
+            }
+            let mut candidate = source.clone();
+            candidate.files.insert(
+                format!("virtual/{}", self.manifest.id),
+                self.marker.as_bytes().to_vec(),
+            );
+            Ok(candidate)
+        }
+        fn verify(&self, candidate: &ModuleArtifact) -> Result<(), String> {
+            if self.fail_verify
+                || candidate
+                    .files
+                    .get(&format!("virtual/{}", self.manifest.id))
+                    != Some(&self.marker.as_bytes().to_vec())
+            {
+                return Err("verification failure".into());
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct MemoryPersistence {
+        artifact: Option<ModuleArtifact>,
+        ledger: Option<ModuleLedger>,
+        fail_commit: bool,
+        fail_rollback: bool,
+        commits: usize,
+        rollbacks: usize,
+    }
+
+    impl ModulePersistence for MemoryPersistence {
+        fn commit(
+            &mut self,
+            artifact: &ModuleArtifact,
+            ledger: Option<&ModuleLedger>,
+        ) -> Result<(), String> {
+            self.commits += 1;
+            self.artifact = Some(artifact.clone());
+            self.ledger = ledger.cloned();
+            if self.fail_commit {
+                Err("commit failed after staging".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn rollback(
+            &mut self,
+            original: &ModuleArtifact,
+            previous_ledger: Option<&ModuleLedger>,
+        ) -> Result<(), String> {
+            self.rollbacks += 1;
+            if self.fail_rollback {
+                return Err("rollback failed".into());
+            }
+            self.artifact = Some(original.clone());
+            self.ledger = previous_ledger.cloned();
+            Ok(())
+        }
+    }
+
+    fn source() -> ModuleArtifact {
+        ModuleArtifact {
+            files: BTreeMap::from([("src/app.js".into(), b"official".to_vec())]),
+        }
+    }
+
+    fn needed_evidence(module: &VirtualModule) -> ModuleEvidence {
+        ModuleEvidence {
+            issue_reproduced: true,
+            anchor_occurrences: BTreeMap::from([(module.manifest.required_anchors[0].clone(), 1)]),
+            ..Default::default()
+        }
+    }
+
+    fn make_registry<'a>(modules: &[&'a dyn PatchModule]) -> ModuleRegistry<'a> {
+        ModuleRegistry::new(modules.to_vec()).expect("valid virtual registry")
+    }
+
+    #[test]
+    fn production_registry_is_not_required_and_has_separate_legacy_storage() {
+        let registry = production_registry();
+        assert_eq!(registry.module_count(), 0);
+        assert_eq!(
+            registry.status_label(),
+            "03 신규 요청 없음 · 기존 Flix 기록 보존"
+        );
+        assert_eq!(registry.status_json()["status"], "NOT_REQUIRED");
+        assert_eq!(registry.status_json()["newInstallEnabled"], false);
+        assert_eq!(ModuleLedger::default().to_json(), None);
+        assert!(
+            ModuleLedger::from_json(&json!({"compositionId":"03","status":"APPLIED"})).is_err()
+        );
+    }
+
+    #[test]
+    fn inspection_uses_issue_structure_and_official_acceptance_not_app_version() {
+        let module = VirtualModule::new("dino.patch03.module.seek-fix", 1, &[], &[], "fix");
+        let registry = make_registry(&[&module]);
+        let mut evidence = BTreeMap::new();
+        evidence.insert(module.manifest.id.clone(), needed_evidence(&module));
+        assert_eq!(registry.inspect(&evidence)[0].status, ModuleStatus::Needed);
+        let mut no_issue = evidence.clone();
+        no_issue
+            .get_mut(&module.manifest.id)
+            .unwrap()
+            .issue_reproduced = false;
+        assert_eq!(
+            registry.inspect(&no_issue)[0].status,
+            ModuleStatus::NotRequired
+        );
+        let mut officially_solved = no_issue;
+        let solved = officially_solved.get_mut(&module.manifest.id).unwrap();
+        solved.official_solution_structure_matches = true;
+        solved.official_solution_acceptance_passed = true;
+        assert_eq!(
+            registry.inspect(&officially_solved)[0].status,
+            ModuleStatus::OfficiallySolved
+        );
+        let mut missing = evidence;
+        missing
+            .get_mut(&module.manifest.id)
+            .unwrap()
+            .anchor_occurrences
+            .clear();
+        assert_eq!(
+            registry.inspect(&missing)[0].status,
+            ModuleStatus::Incompatible
+        );
+    }
+
+    #[test]
+    fn planning_checks_dependencies_conflicts_cycles_and_stable_order() {
+        let first = VirtualModule::new("dino.patch03.module.base", 20, &[], &[], "base");
+        let second = VirtualModule::new(
+            "dino.patch03.module.child",
+            1,
+            &["dino.patch03.module.base"],
+            &[],
+            "child",
+        );
+        let conflict = VirtualModule::new(
+            "dino.patch03.module.conflict",
+            2,
+            &[],
+            &["dino.patch03.module.child"],
+            "conflict",
+        );
+        let registry = make_registry(&[&first, &second, &conflict]);
+        let evidence = BTreeMap::from([
+            (first.manifest.id.clone(), needed_evidence(&first)),
+            (second.manifest.id.clone(), needed_evidence(&second)),
+            (conflict.manifest.id.clone(), needed_evidence(&conflict)),
+        ]);
+        let missing = BTreeSet::from([second.manifest.id.clone()]);
+        assert!(matches!(
+            registry.plan(&missing, &evidence),
+            Err(ModuleError::MissingDependency { .. })
+        ));
+        let selected = BTreeSet::from([first.manifest.id.clone(), second.manifest.id.clone()]);
+        assert_eq!(
+            registry.plan(&selected, &evidence).unwrap().ordered_ids,
+            vec![first.manifest.id.clone(), second.manifest.id.clone()]
+        );
+        let conflict_selection =
+            BTreeSet::from([second.manifest.id.clone(), conflict.manifest.id.clone()]);
+        assert!(matches!(
+            registry.plan(&conflict_selection, &evidence),
+            Err(ModuleError::Conflict { .. })
+        ));
+    }
+
+    #[test]
+    fn reconcile_applies_verifies_and_persists_namespaced_ledger() {
+        let module = VirtualModule::new("dino.patch03.module.seek-fix", 1, &[], &[], "fixed");
+        let registry = make_registry(&[&module]);
+        let evidence = BTreeMap::from([(module.manifest.id.clone(), needed_evidence(&module))]);
+        let mut persistence = MemoryPersistence::default();
+        let ledger = registry
+            .reconcile(
+                &source(),
+                &BTreeSet::from([module.manifest.id.clone()]),
+                &evidence,
+                None,
+                &mut persistence,
+            )
+            .unwrap();
+        assert_eq!(persistence.commits, 1);
+        assert_eq!(persistence.rollbacks, 0);
+        assert_eq!(ledger.records[&module.manifest.id].revision, 1);
+        assert_eq!(persistence.ledger.as_ref().unwrap().records, ledger.records);
+        assert_eq!(ledger.to_json().unwrap()["namespace"], STORAGE_NAMESPACE);
+        assert_eq!(
+            ModuleLedger::from_json(&ledger.to_json().unwrap()).unwrap(),
+            ledger
+        );
+    }
+
+    #[test]
+    fn reconcile_update_uses_latest_module_revision_and_empty_selection_removes_it() {
+        let mut module = VirtualModule::new("dino.patch03.module.seek-fix", 1, &[], &[], "updated");
+        module.manifest.revision = 2;
+        let registry = make_registry(&[&module]);
+        let mut applied = needed_evidence(&module);
+        applied.applied_revision = Some(1);
+        let evidence = BTreeMap::from([(module.manifest.id.clone(), applied)]);
+        assert_eq!(
+            registry.inspect(&evidence)[0].status,
+            ModuleStatus::UpdateAvailable
+        );
+        let original = source();
+        let mut persistence = MemoryPersistence::default();
+        let ledger = registry
+            .reconcile(
+                &original,
+                &BTreeSet::from([module.manifest.id.clone()]),
+                &evidence,
+                None,
+                &mut persistence,
+            )
+            .unwrap();
+        assert_eq!(ledger.records[&module.manifest.id].revision, 2);
+        let empty_evidence = BTreeMap::new();
+        let removed = registry
+            .reconcile(
+                &original,
+                &BTreeSet::new(),
+                &empty_evidence,
+                Some(&ledger),
+                &mut persistence,
+            )
+            .unwrap();
+        assert!(removed.is_empty());
+        assert_eq!(persistence.artifact, Some(original));
+        assert!(persistence.ledger.is_none());
+    }
+
+    #[test]
+    fn preview_verification_and_persist_failures_leave_original_recoverable() {
+        let original = source();
+        let mut evidence = BTreeMap::new();
+        let mut preview_failure =
+            VirtualModule::new("dino.patch03.module.preview-fail", 1, &[], &[], "x");
+        preview_failure.fail_preview = true;
+        let registry = make_registry(&[&preview_failure]);
+        evidence.insert(
+            preview_failure.manifest.id.clone(),
+            needed_evidence(&preview_failure),
+        );
+        let mut persistence = MemoryPersistence::default();
+        assert!(matches!(
+            registry.reconcile(
+                &original,
+                &BTreeSet::from([preview_failure.manifest.id.clone()]),
+                &evidence,
+                None,
+                &mut persistence
+            ),
+            Err(ModuleError::ModuleFailed {
+                phase: "preview",
+                ..
+            })
+        ));
+        assert_eq!(persistence.commits, 0);
+
+        let verify_failure = VirtualModule {
+            fail_verify: true,
+            fail_preview: false,
+            ..VirtualModule::new("dino.patch03.module.verify-fail", 1, &[], &[], "x")
+        };
+        let registry = make_registry(&[&verify_failure]);
+        evidence = BTreeMap::from([(
+            verify_failure.manifest.id.clone(),
+            needed_evidence(&verify_failure),
+        )]);
+        assert!(matches!(
+            registry.reconcile(
+                &original,
+                &BTreeSet::from([verify_failure.manifest.id.clone()]),
+                &evidence,
+                None,
+                &mut persistence
+            ),
+            Err(ModuleError::ModuleFailed {
+                phase: "verify",
+                ..
+            })
+        ));
+        assert_eq!(persistence.commits, 0);
+
+        let module = VirtualModule::new("dino.patch03.module.persist-fail", 1, &[], &[], "x");
+        let registry = make_registry(&[&module]);
+        evidence = BTreeMap::from([(module.manifest.id.clone(), needed_evidence(&module))]);
+        persistence.fail_commit = true;
+        assert!(matches!(
+            registry.reconcile(
+                &original,
+                &BTreeSet::from([module.manifest.id.clone()]),
+                &evidence,
+                None,
+                &mut persistence
+            ),
+            Err(ModuleError::PersistenceRolledBack(_))
+        ));
+        assert_eq!(persistence.artifact, Some(original.clone()));
+        assert_eq!(persistence.rollbacks, 1);
+    }
+
+    #[test]
+    fn failed_rollback_is_reported_as_recovery_required() {
+        let module = VirtualModule::new("dino.patch03.module.rollback-fail", 1, &[], &[], "x");
+        let registry = make_registry(&[&module]);
+        let evidence = BTreeMap::from([(module.manifest.id.clone(), needed_evidence(&module))]);
+        let original = source();
+        let mut persistence = MemoryPersistence {
+            fail_commit: true,
+            fail_rollback: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            registry.reconcile(
+                &original,
+                &BTreeSet::from([module.manifest.id.clone()]),
+                &evidence,
+                None,
+                &mut persistence
+            ),
+            Err(ModuleError::RecoveryRequired { .. })
+        ));
+    }
+}
+
+/// Test-only filesystem backend that drives the real ASAR reader/writer and
+/// transactional module reconciler. This is intentionally absent from the
+/// production module registry and never touches an installed application.
+#[cfg(test)]
+mod asar_backend_tests {
+    use super::*;
+    use crate::asar::Archive;
+    use serde_json::json;
+    use std::{
+        fs::{self, File, OpenOptions},
+        io::Write,
+        path::{Path, PathBuf},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    const RESOURCE_ROOT: &str = "resources/dino-patch03-test/";
+
+    struct Sandbox(PathBuf);
+
+    impl Sandbox {
+        fn new() -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "dino-patch03-asar-test-{}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir(&root).expect("create isolated ASAR sandbox");
+            Self(root)
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Operation {
+        Replace {
+            path: &'static str,
+            expected: &'static str,
+            replacement: &'static str,
+        },
+        AddResource {
+            path: &'static str,
+            contents: &'static [u8],
+        },
+        RemoveResource {
+            path: &'static str,
+        },
+    }
+
+    struct TestModule {
+        manifest: ModuleManifest,
+        operation: Operation,
+    }
+
+    impl TestModule {
+        fn new(id: &str, dependency: Option<&str>, anchor: &str, operation: Operation) -> Self {
+            Self {
+                manifest: ModuleManifest {
+                    id: id.into(),
+                    title: format!("격리 검사 {id}"),
+                    revision: 1,
+                    order: if dependency.is_some() { 2 } else { 1 },
+                    dependencies: dependency.into_iter().map(str::to_owned).collect(),
+                    conflicts: Vec::new(),
+                    required_anchors: vec![anchor.into()],
+                },
+                operation,
+            }
+        }
+    }
+
+    fn validate_test_path(path: &str, allow_source: bool) -> Result<(), String> {
+        if path.is_empty()
+            || path.starts_with('/')
+            || path.contains('\\')
+            || path
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return Err("검사 모듈 경로가 안전하지 않습니다.".into());
+        }
+        let allowed = if allow_source {
+            matches!(path, "src/app.js" | "src/theme.css")
+        } else {
+            path.starts_with(RESOURCE_ROOT)
+        };
+        if !allowed {
+            return Err("검사 모듈 경로가 허용된 ASAR 범위를 벗어났습니다.".into());
+        }
+        Ok(())
+    }
+
+    impl PatchModule for TestModule {
+        fn manifest(&self) -> &ModuleManifest {
+            &self.manifest
+        }
+
+        fn file_scope(&self) -> Vec<String> {
+            match self.operation {
+                Operation::Replace { path, .. }
+                | Operation::AddResource { path, .. }
+                | Operation::RemoveResource { path } => vec![path.into()],
+            }
+        }
+
+        fn preview(&self, source: &ModuleArtifact) -> Result<ModuleArtifact, String> {
+            let mut result = source.clone();
+            match self.operation {
+                Operation::Replace {
+                    path,
+                    expected,
+                    replacement,
+                } => {
+                    validate_test_path(path, true)?;
+                    let bytes = result.files.get(path).ok_or("수정 대상이 없습니다.")?;
+                    let text = std::str::from_utf8(bytes).map_err(|_| "텍스트 파일이 아닙니다.")?;
+                    if text.matches(expected).count() != 1 {
+                        return Err("수정 anchor가 없거나 유일하지 않습니다.".into());
+                    }
+                    result.files.insert(
+                        path.into(),
+                        text.replacen(expected, replacement, 1).into_bytes(),
+                    );
+                }
+                Operation::AddResource { path, contents } => {
+                    validate_test_path(path, false)?;
+                    if result
+                        .files
+                        .insert(path.into(), contents.to_vec())
+                        .is_some()
+                    {
+                        return Err("추가 리소스가 이미 있습니다.".into());
+                    }
+                }
+                Operation::RemoveResource { path } => {
+                    validate_test_path(path, false)?;
+                    if result.files.remove(path).is_none() {
+                        return Err("제거할 모듈 리소스가 없습니다.".into());
+                    }
+                }
+            }
+            Ok(result)
+        }
+
+        fn verify(&self, candidate: &ModuleArtifact) -> Result<(), String> {
+            match self.operation {
+                Operation::Replace {
+                    path, replacement, ..
+                } => {
+                    if candidate
+                        .files
+                        .get(path)
+                        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                        .is_some_and(|text| text.contains(replacement))
+                    {
+                        Ok(())
+                    } else {
+                        Err("생성된 텍스트 변경이 일치하지 않습니다.".into())
+                    }
+                }
+                Operation::AddResource { path, contents } => {
+                    if candidate.files.get(path).map(Vec::as_slice) == Some(contents) {
+                        Ok(())
+                    } else {
+                        Err("추가 리소스가 생성 결과에 없습니다.".into())
+                    }
+                }
+                Operation::RemoveResource { path } => {
+                    if !candidate.files.contains_key(path) {
+                        Ok(())
+                    } else {
+                        Err("제거한 리소스가 결과에 남았습니다.".into())
+                    }
+                }
+            }
+        }
+    }
+
+    /// Test-only persistence adapter. It derives replacements against a
+    /// verified official source, writes a staged ASAR through `Archive`,
+    /// verifies every undeclared entry, then swaps the ASAR and ledger as one
+    /// journaled operation. A failure injected after the ASAR swap exercises
+    /// the same reconciler rollback contract without involving product files.
+    struct AsarTestPersistence {
+        root: PathBuf,
+        source_path: PathBuf,
+        target_path: PathBuf,
+        ledger_path: PathBuf,
+        base: ModuleArtifact,
+        before_path: Option<PathBuf>,
+        before_ledger: Option<Vec<u8>>,
+        fail_after_asar_swap: bool,
+    }
+
+    impl AsarTestPersistence {
+        fn new(root: &Path, source_path: PathBuf, base: ModuleArtifact) -> Result<Self, String> {
+            let target_path = root.join("resources-app.asar");
+            fs::copy(&source_path, &target_path).map_err(|error| error.to_string())?;
+            Ok(Self {
+                root: root.to_owned(),
+                source_path,
+                target_path,
+                ledger_path: root.join("request-modules.json"),
+                base,
+                before_path: None,
+                before_ledger: None,
+                fail_after_asar_swap: false,
+            })
+        }
+
+        fn archive_sha(&self) -> String {
+            let bytes = fs::read(&self.target_path).expect("read isolated target ASAR");
+            format!("{:X}", Sha256::digest(bytes))
+        }
+
+        fn read_candidate(&self) -> Result<ModuleArtifact, String> {
+            let archive = Archive::open(&self.target_path).map_err(|error| error.to_string())?;
+            let mut files = BTreeMap::new();
+            for path in self.base.files.keys() {
+                files.insert(
+                    path.clone(),
+                    archive.read(path).map_err(|error| error.to_string())?,
+                );
+            }
+            if archive.contains("resources/dino-patch03-test/marker.svg") {
+                files.insert(
+                    "resources/dino-patch03-test/marker.svg".into(),
+                    archive
+                        .read("resources/dino-patch03-test/marker.svg")
+                        .map_err(|error| error.to_string())?,
+                );
+            }
+            Ok(ModuleArtifact { files })
+        }
+
+        fn swap_staged(&self, staged: &Path, backup: &Path) -> Result<(), String> {
+            if backup.exists() {
+                return Err("기존 격리 트랜잭션 백업이 남아 있습니다.".into());
+            }
+            fs::rename(&self.target_path, backup).map_err(|error| error.to_string())?;
+            if let Err(error) = fs::rename(staged, &self.target_path) {
+                let _ = fs::rename(backup, &self.target_path);
+                return Err(error.to_string());
+            }
+            Ok(())
+        }
+
+        fn restore_previous(&mut self) -> Result<(), String> {
+            let backup = self
+                .before_path
+                .take()
+                .ok_or("격리 복구 백업이 없습니다.")?;
+            let restore_stage = self.root.join("rollback-stage.asar");
+            fs::copy(&backup, &restore_stage).map_err(|error| error.to_string())?;
+            let displaced = self.root.join("failed-candidate.asar");
+            self.swap_staged(&restore_stage, &displaced)?;
+            if let Some(previous) = self.before_ledger.take() {
+                write_atomic(&self.ledger_path, &previous)?;
+            } else if self.ledger_path.exists() {
+                fs::remove_file(&self.ledger_path).map_err(|error| error.to_string())?;
+            }
+            if displaced.exists() {
+                fs::remove_file(displaced).map_err(|error| error.to_string())?;
+            }
+            if backup.exists() {
+                fs::remove_file(backup).map_err(|error| error.to_string())?;
+            }
+            let journal = self.root.join("transaction.json");
+            if journal.exists() {
+                fs::remove_file(journal).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }
+    }
+
+    fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+        let stage = path.with_extension("stage");
+        let backup = path.with_extension("previous");
+        if stage.exists() {
+            return Err("기존 격리 ledger 임시 파일이 남아 있습니다.".into());
+        }
+        if backup.exists() {
+            return Err("기존 격리 ledger 복구 파일이 남아 있습니다.".into());
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stage)
+            .map_err(|error| error.to_string())?;
+        file.write_all(bytes).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        let had_previous = path.exists();
+        if had_previous {
+            fs::rename(path, &backup).map_err(|error| error.to_string())?;
+        }
+        if let Err(error) = fs::rename(&stage, path) {
+            if had_previous {
+                let _ = fs::rename(&backup, path);
+            }
+            return Err(error.to_string());
+        }
+        if had_previous {
+            fs::remove_file(backup).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    impl ModulePersistence for AsarTestPersistence {
+        fn commit(
+            &mut self,
+            artifact: &ModuleArtifact,
+            ledger: Option<&ModuleLedger>,
+        ) -> Result<(), String> {
+            if self.before_path.is_some() {
+                return Err("이전 격리 트랜잭션이 완료되지 않았습니다.".into());
+            }
+            for (path, contents) in &self.base.files {
+                if artifact.files.get(path) != Some(contents)
+                    && !matches!(path.as_str(), "src/app.js" | "src/theme.css")
+                {
+                    return Err("공식 ASAR의 모듈 비대상 파일 변경을 차단했습니다.".into());
+                }
+                if !artifact.files.contains_key(path) {
+                    return Err("공식 ASAR 파일 제거 요청을 차단했습니다.".into());
+                }
+            }
+            for path in artifact
+                .files
+                .keys()
+                .filter(|path| !self.base.files.contains_key(*path))
+            {
+                validate_test_path(path, false)?;
+            }
+            let mut replacements = artifact
+                .files
+                .iter()
+                .filter_map(|(path, contents)| {
+                    (self.base.files.get(path) != Some(contents))
+                        .then(|| (path.clone(), contents.clone()))
+                })
+                .collect::<BTreeMap<_, _>>();
+            replacements.retain(|path, _| path != "package.json");
+            let stage = self.root.join("candidate.asar");
+            let official = Archive::open(&self.source_path).map_err(|error| error.to_string())?;
+            if replacements.is_empty() {
+                fs::copy(&self.source_path, &stage).map_err(|error| error.to_string())?;
+            } else {
+                official
+                    .write_modified(&stage, &replacements)
+                    .map_err(|error| error.to_string())?;
+            }
+            let candidate_archive = Archive::open(&stage).map_err(|error| error.to_string())?;
+            let modified = replacements.keys().cloned().collect::<BTreeSet<_>>();
+            official
+                .verify_unchanged_entries(&candidate_archive, &modified)
+                .map_err(|error| error.to_string())?;
+            for (path, contents) in &artifact.files {
+                if candidate_archive
+                    .read(path)
+                    .map_err(|error| error.to_string())?
+                    != *contents
+                {
+                    let _ = fs::remove_file(&stage);
+                    return Err(format!("생성된 ASAR 내용 확인 실패: {path}"));
+                }
+            }
+
+            let before_ledger = self
+                .ledger_path
+                .exists()
+                .then(|| fs::read(&self.ledger_path))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            let old_hash = self.archive_sha();
+            let new_hash = format!(
+                "{:X}",
+                Sha256::digest(fs::read(&stage).map_err(|error| error.to_string())?)
+            );
+            let ledger_bytes = ledger
+                .and_then(ModuleLedger::to_json)
+                .map(|value| serde_json::to_vec(&value).unwrap_or_default());
+            let journal = json!({
+                "namespace": STORAGE_NAMESPACE,
+                "oldAsarSha256": old_hash,
+                "newAsarSha256": new_hash,
+                "oldLedgerSha256": before_ledger.as_ref().map(|bytes| format!("{:X}", Sha256::digest(bytes))),
+                "newLedgerSha256": ledger_bytes.as_ref().map(|bytes| format!("{:X}", Sha256::digest(bytes))),
+                "phase": "STAGED"
+            });
+            write_atomic(
+                &self.root.join("transaction.json"),
+                &serde_json::to_vec(&journal).map_err(|error| error.to_string())?,
+            )?;
+            self.before_ledger = before_ledger;
+            let displaced = self.root.join("swapped-old.asar");
+            self.swap_staged(&stage, &displaced)?;
+            self.before_path = Some(displaced.clone());
+            if self.fail_after_asar_swap {
+                self.fail_after_asar_swap = false;
+                return Err("검사 전용 ASAR 교체 이후 실패 주입".into());
+            }
+            if let Some(bytes) = ledger_bytes.as_deref() {
+                write_atomic(&self.ledger_path, bytes)?;
+            } else if self.ledger_path.exists() {
+                fs::remove_file(&self.ledger_path).map_err(|error| error.to_string())?;
+            }
+            if displaced.exists() {
+                fs::remove_file(displaced).map_err(|error| error.to_string())?;
+            }
+            self.before_path = None;
+            self.before_ledger = None;
+            let journal_path = self.root.join("transaction.json");
+            if journal_path.exists() {
+                fs::remove_file(journal_path).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }
+
+        fn rollback(
+            &mut self,
+            original: &ModuleArtifact,
+            previous_ledger: Option<&ModuleLedger>,
+        ) -> Result<(), String> {
+            if original.sha256() != self.base.sha256() {
+                return Err("복구 원본 ASAR 식별이 일치하지 않습니다.".into());
+            }
+            if self.before_path.is_some() {
+                self.restore_previous()?;
+            } else {
+                let stage = self.root.join("rollback-stage.asar");
+                fs::copy(&self.source_path, &stage).map_err(|error| error.to_string())?;
+                let displaced = self.root.join("failed-candidate.asar");
+                self.swap_staged(&stage, &displaced)?;
+                if displaced.exists() {
+                    fs::remove_file(displaced).map_err(|error| error.to_string())?;
+                }
+                if let Some(ledger) = previous_ledger.and_then(ModuleLedger::to_json) {
+                    write_atomic(
+                        &self.ledger_path,
+                        &serde_json::to_vec(&ledger).map_err(|error| error.to_string())?,
+                    )?;
+                } else if self.ledger_path.exists() {
+                    fs::remove_file(&self.ledger_path).map_err(|error| error.to_string())?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn write_test_asar(path: &Path) -> Result<(), String> {
+        let package = br#"{"name":"lilacanime-desktop","version":"0.5.test"}"#;
+        let app = b"function player(){return 'official'}\n";
+        let css = b".player{color:white}\n";
+        let files = json!({
+            "package.json": {"offset":"0", "size":package.len()},
+            "src": {"files": {
+                "app.js": {"offset":package.len().to_string(), "size":app.len()},
+                "theme.css": {"offset":(package.len()+app.len()).to_string(), "size":css.len()}
+            }}
+        });
+        let serialized =
+            serde_json::to_vec(&json!({"files":files})).map_err(|error| error.to_string())?;
+        let padding = (4 - serialized.len() % 4) % 4;
+        let pickle_size = 8 + serialized.len() + padding;
+        let mut file = File::create(path).map_err(|error| error.to_string())?;
+        file.write_all(&4u32.to_le_bytes())
+            .map_err(|error| error.to_string())?;
+        file.write_all(&(pickle_size as u32).to_le_bytes())
+            .map_err(|error| error.to_string())?;
+        file.write_all(&((pickle_size - 4) as u32).to_le_bytes())
+            .map_err(|error| error.to_string())?;
+        file.write_all(&(serialized.len() as u32).to_le_bytes())
+            .map_err(|error| error.to_string())?;
+        file.write_all(&serialized)
+            .map_err(|error| error.to_string())?;
+        file.write_all(&vec![0u8; padding])
+            .map_err(|error| error.to_string())?;
+        file.write_all(package).map_err(|error| error.to_string())?;
+        file.write_all(app).map_err(|error| error.to_string())?;
+        file.write_all(css).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())
+    }
+
+    fn source_artifact(archive: &Archive) -> Result<ModuleArtifact, String> {
+        let files = archive
+            .files()
+            .into_iter()
+            .map(|path| {
+                Ok((
+                    path.to_owned(),
+                    archive.read(path).map_err(|error| error.to_string())?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        Ok(ModuleArtifact { files })
+    }
+
+    fn evidence(module: &TestModule) -> ModuleEvidence {
+        ModuleEvidence {
+            issue_reproduced: true,
+            anchor_occurrences: BTreeMap::from([(module.manifest.required_anchors[0].clone(), 1)]),
+            ..Default::default()
+        }
+    }
+
+    fn make_fixture(root: &Path) -> Result<(PathBuf, ModuleArtifact), String> {
+        let source_path = root.join("official.asar");
+        write_test_asar(&source_path)?;
+        let archive = Archive::open(&source_path).map_err(|error| error.to_string())?;
+        if archive.version().map_err(|error| error.to_string())? != "0.5.test" {
+            return Err("격리 공식 ASAR 앱 식별 검증 실패".into());
+        }
+        let source = source_artifact(&archive)?;
+        Ok((source_path, source))
+    }
+
+    #[test]
+    #[ignore = "set DINO_PATCH03_TEST_SOURCE_ASAR to an existing generated 01+02 preview ASAR"]
+    fn test_only_module_composes_with_patch01_patch02_preview_and_restores_it() -> Result<(), String>
+    {
+        let source_path = std::env::var_os("DINO_PATCH03_TEST_SOURCE_ASAR")
+            .map(PathBuf::from)
+            .ok_or_else(|| "DINO_PATCH03_TEST_SOURCE_ASAR is required".to_string())?;
+        let archive = Archive::open(&source_path).map_err(|error| error.to_string())?;
+        if archive.version().map_err(|error| error.to_string())? != "0.5.67"
+            || !archive.contains("electron/adult-catalog-metadata.cjs")
+            || !archive.contains("src/integrated-search.js")
+        {
+            return Err("검사 원본에 01+02 패치 기능이 모두 포함되어 있지 않습니다.".into());
+        }
+        let source = source_artifact(&archive)?;
+        if !source.files.contains_key("src/app.js") {
+            return Err("검사 원본에 테스트 수정 대상이 없습니다.".into());
+        }
+
+        let sandbox = Sandbox::new();
+        let mut persistence =
+            AsarTestPersistence::new(&sandbox.0, source_path.clone(), source.clone())?;
+        let module = TestModule::new(
+            "dino.patch03.module.test-composition",
+            None,
+            "src/app.js:function titleOf(a)",
+            Operation::Replace {
+                path: "src/app.js",
+                expected: "function titleOf(a)",
+                replacement: "/* isolated Patch 03 test */ function titleOf(a)",
+            },
+        );
+        let registry = ModuleRegistry::new(vec![&module]).map_err(|error| error.to_string())?;
+        let selected = BTreeSet::from([module.manifest.id.clone()]);
+        let evidence = BTreeMap::from([(module.manifest.id.clone(), evidence(&module))]);
+        let ledger = registry
+            .reconcile(&source, &selected, &evidence, None, &mut persistence)
+            .map_err(|error| error.to_string())?;
+
+        let applied = Archive::open(&persistence.target_path).map_err(|error| error.to_string())?;
+        assert!(String::from_utf8(
+            applied
+                .read("src/app.js")
+                .map_err(|error| error.to_string())?
+        )
+        .map_err(|error| error.to_string())?
+        .contains("/* isolated Patch 03 test */ function titleOf(a)"));
+        for path in [
+            "src/integrated-search.js",
+            "electron/adult-catalog-metadata.cjs",
+        ] {
+            assert_eq!(
+                applied.read(path).map_err(|error| error.to_string())?,
+                source.files[path],
+                "the test-only module must preserve the existing Patch 01/02 payload: {path}"
+            );
+        }
+
+        let removed = registry
+            .reconcile(
+                &source,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                Some(&ledger),
+                &mut persistence,
+            )
+            .map_err(|error| error.to_string())?;
+        assert!(removed.is_empty());
+        assert_eq!(
+            persistence.archive_sha(),
+            format!(
+                "{:X}",
+                Sha256::digest(fs::read(&source_path).map_err(|error| error.to_string())?)
+            )
+        );
+        assert!(!persistence.ledger_path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn test_modules_write_real_asar_and_removal_rebuilds_from_official_source() -> Result<(), String>
+    {
+        let sandbox = Sandbox::new();
+        let (source_path, source) = make_fixture(&sandbox.0)?;
+        let mut persistence =
+            AsarTestPersistence::new(&sandbox.0, source_path.clone(), source.clone())?;
+        let module_js = TestModule::new(
+            "dino.patch03.module.test-js",
+            None,
+            "src/app.js:function player()",
+            Operation::Replace {
+                path: "src/app.js",
+                expected: "return 'official'",
+                replacement: "return 'patched'",
+            },
+        );
+        let module_css = TestModule::new(
+            "dino.patch03.module.test-css",
+            Some(&module_js.manifest.id),
+            "src/theme.css:.player",
+            Operation::Replace {
+                path: "src/theme.css",
+                expected: "color:white",
+                replacement: "color:lime",
+            },
+        );
+        let module_resource = TestModule::new(
+            "dino.patch03.module.test-resource",
+            Some(&module_js.manifest.id),
+            "src/app.js:function player()",
+            Operation::AddResource {
+                path: "resources/dino-patch03-test/marker.svg",
+                contents: b"<svg>isolated</svg>",
+            },
+        );
+        let modules: Vec<&dyn PatchModule> =
+            vec![&module_js, &module_css, &module_resource];
+        let registry = ModuleRegistry::new(modules).map_err(|error| error.to_string())?;
+        let mut evidence_map = BTreeMap::new();
+        for module in [&module_js, &module_css, &module_resource] {
+            evidence_map.insert(module.manifest.id.clone(), evidence(module));
+        }
+        let only_resource = BTreeSet::from([
+            module_js.manifest.id.clone(),
+            module_resource.manifest.id.clone(),
+        ]);
+        let resource_ledger = registry
+            .reconcile(
+                &source,
+                &only_resource,
+                &evidence_map,
+                None,
+                &mut persistence,
+            )
+            .map_err(|error| error.to_string())?;
+        let with_resource =
+            Archive::open(&persistence.target_path).map_err(|error| error.to_string())?;
+        assert_eq!(
+            with_resource
+                .read("resources/dino-patch03-test/marker.svg")
+                .map_err(|error| error.to_string())?,
+            b"<svg>isolated</svg>"
+        );
+        assert!(persistence.ledger_path.exists());
+        assert_eq!(
+            ModuleLedger::from_json(
+                &serde_json::from_slice(
+                    &fs::read(&persistence.ledger_path).map_err(|error| error.to_string())?
+                )
+                .map_err(|error| error.to_string())?
+            )
+            .map_err(|error| error.to_string())?,
+            resource_ledger
+        );
+
+        let combined = BTreeSet::from([
+            module_js.manifest.id.clone(),
+            module_css.manifest.id.clone(),
+            module_resource.manifest.id.clone(),
+        ]);
+        let combined_ledger = registry
+            .reconcile(
+                &source,
+                &combined,
+                &evidence_map,
+                Some(&resource_ledger),
+                &mut persistence,
+            )
+            .map_err(|error| error.to_string())?;
+        let combined_archive =
+            Archive::open(&persistence.target_path).map_err(|error| error.to_string())?;
+        assert_eq!(
+            combined_archive
+                .read("src/app.js")
+                .map_err(|error| error.to_string())?,
+            b"function player(){return 'patched'}\n"
+        );
+        assert_eq!(
+            combined_archive
+                .read("src/theme.css")
+                .map_err(|error| error.to_string())?,
+            b".player{color:lime}\n"
+        );
+        assert!(combined_archive.contains("resources/dino-patch03-test/marker.svg"));
+        assert!(
+            !combined_archive.contains("resources/dino-patch03-test/obsolete.svg"),
+            "resource removal must be reflected in the rebuilt ASAR"
+        );
+        assert_eq!(persistence.ledger_path.exists(), true);
+        assert_eq!(
+            ModuleLedger::from_json(
+                &serde_json::from_slice(
+                    &fs::read(&persistence.ledger_path).map_err(|error| error.to_string())?
+                )
+                .map_err(|error| error.to_string())?
+            )
+            .map_err(|error| error.to_string())?,
+            combined_ledger
+        );
+
+        let removed = registry
+            .reconcile(
+                &source,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                Some(&combined_ledger),
+                &mut persistence,
+            )
+            .map_err(|error| error.to_string())?;
+        assert!(removed.is_empty());
+        assert_eq!(
+            persistence.archive_sha(),
+            format!(
+                "{:X}",
+                Sha256::digest(fs::read(&source_path).map_err(|error| error.to_string())?)
+            )
+        );
+        let restored_archive = Archive::open(&persistence.target_path).map_err(|error| error.to_string())?;
+        assert!(!restored_archive.contains("resources/dino-patch03-test/marker.svg"));
+        assert!(!persistence.ledger_path.exists());
+        assert_eq!(
+            Archive::open(&persistence.target_path)
+                .map_err(|error| error.to_string())?
+                .read("src/app.js")
+                .map_err(|error| error.to_string())?,
+            source.files["src/app.js"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_test_asar_swap_rolls_back_archive_and_module_ledger() -> Result<(), String> {
+        let sandbox = Sandbox::new();
+        let (source_path, source) = make_fixture(&sandbox.0)?;
+        let original_sha = format!(
+            "{:X}",
+            Sha256::digest(fs::read(&source_path).map_err(|error| error.to_string())?)
+        );
+        let mut persistence = AsarTestPersistence::new(&sandbox.0, source_path, source.clone())?;
+        persistence.fail_after_asar_swap = true;
+        let module = TestModule::new(
+            "dino.patch03.module.test-fail-swap",
+            None,
+            "src/app.js:function player()",
+            Operation::Replace {
+                path: "src/app.js",
+                expected: "return 'official'",
+                replacement: "return 'patched'",
+            },
+        );
+        let registry = ModuleRegistry::new(vec![&module]).map_err(|error| error.to_string())?;
+        let error = registry
+            .reconcile(
+                &source,
+                &BTreeSet::from([module.manifest.id.clone()]),
+                &BTreeMap::from([(module.manifest.id.clone(), evidence(&module))]),
+                None,
+                &mut persistence,
+            )
+            .unwrap_err();
+        assert!(matches!(error, ModuleError::PersistenceRolledBack(_)));
+        assert_eq!(persistence.archive_sha(), original_sha);
+        assert!(!persistence.ledger_path.exists());
+        assert!(!persistence.root.join("transaction.json").exists());
+        assert!(!persistence.root.join("previous.asar").exists());
+        assert!(!persistence.root.join("swapped-old.asar").exists());
+        Ok(())
+    }
+}
