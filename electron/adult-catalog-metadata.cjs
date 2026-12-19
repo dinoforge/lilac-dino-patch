@@ -307,15 +307,30 @@ async function lookupAdultCatalogMetadata(items, requestGraphql, { onDiagnostic 
       for (const request of requests) {
         if (request.kind !== 'search') {
           const media = data[`media${mediaIndex++}`];
-          for (const id of request.linkedIds.anilistIds) revalidatedAniListIds.add(id);
-          for (const id of request.linkedIds.malIds) revalidatedMalIds.add(id);
-          const returnedAniListId = positiveId(media?.id), returnedMalId = positiveId(media?.idMal);
-          if (returnedAniListId) revalidatedAniListIds.add(returnedAniListId);
-          if (returnedMalId) revalidatedMalIds.add(returnedMalId);
           if (!media) {
+            // A successful null lookup is authoritative for this exact queried ID.
+            for (const id of request.linkedIds.anilistIds) revalidatedAniListIds.add(id);
+            for (const id of request.linkedIds.malIds) revalidatedMalIds.add(id);
             countOutcome('METADATA_NOT_REGISTERED');
             continue;
           }
+          const returnedAniListId = positiveId(media.id), returnedMalId = positiveId(media.idMal);
+          const requestedId = positiveId(request.id);
+          const requestedFieldId = request.kind === 'id' ? returnedAniListId : returnedMalId;
+          const linkedAniListIds = [...request.linkedIds.anilistIds];
+          const linkedMalIds = [...request.linkedIds.malIds];
+          const linkedIdsMatch = (linked, returned) => linked.length === 0
+            || (linked.length === 1 && linked[0] === returned);
+          if (!requestedId || requestedFieldId !== requestedId
+            || !linkedIdsMatch(linkedAniListIds, returnedAniListId)
+            || !linkedIdsMatch(linkedMalIds, returnedMalId)) {
+            countOutcome('IDENTITY_CONFLICT');
+            continue;
+          }
+          for (const id of linkedAniListIds) revalidatedAniListIds.add(id);
+          for (const id of linkedMalIds) revalidatedMalIds.add(id);
+          if (returnedAniListId) revalidatedAniListIds.add(returnedAniListId);
+          if (returnedMalId) revalidatedMalIds.add(returnedMalId);
           const record = toHentaiRecord(media);
           if (record) records.push(record);
           else countOutcome(hasExplicitHentaiGenre(media.genres) ? 'METADATA_INCOMPLETE' : 'NO_EXPLICIT_HENTAI_EVIDENCE');

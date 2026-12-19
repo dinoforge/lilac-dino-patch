@@ -1,16 +1,57 @@
 //! Offline composition previews from a structurally checked ASAR; receipts never authorize installation.
-use crate::{asar::{self, Archive}, fail, patch_set::{PatchId, PatchSet}, transaction, Result};
+use crate::{
+    asar::{self, Archive},
+    fail,
+    patch_set::{PatchId, PatchSet},
+    transaction, Result,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
-const OFFICIAL_FLIX_PROXY_SHA: &str = "CCD07D3801656113904F47EA863454D32FAB53B20F8B1A93817FFCB3A3BCA4B9";
+const OFFICIAL_FLIX_PROXY_SHA: &str =
+    "CCD07D3801656113904F47EA863454D32FAB53B20F8B1A93817FFCB3A3BCA4B9";
 const COMBINED_FEATURES: [&str; 3] = ["01", "02", "03"];
 const APP: &str = include_str!("../../../../src/app.js");
 const HTML: &str = include_str!("../../../../src/index.html");
 const ADULT_CATALOG_CSS: &str = include_str!("../../../../src/adult-catalog.css");
 const ADULT_METADATA_MODULE: &str = include_str!("../../../../electron/adult-catalog-metadata.cjs");
+const PROVIDER_CATALOG_JOBS_MODULE: &str =
+    include_str!("../../../../electron/provider-catalog-jobs.cjs");
 const FLIX_PROXY_CANDIDATE: &str = include_str!("../../../../patches/patch03/flix-proxy-v065.cjs");
+const SEARCH_CANCEL_PRELOAD: &str = r#"const dinoSearchRequestPrefix = 'dino-search-v1-';
+let dinoSearchRequestSequence = 0;
+function createDinoSearchRequestId() {
+  const cryptoApi = globalThis.crypto;
+  if (typeof cryptoApi?.randomUUID === 'function') return `${dinoSearchRequestPrefix}${cryptoApi.randomUUID.call(cryptoApi)}`;
+  if (typeof cryptoApi?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16); cryptoApi.getRandomValues(bytes);
+    return `${dinoSearchRequestPrefix}${Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')}`;
+  }
+  return `${dinoSearchRequestPrefix}${Date.now().toString(36)}-${(++dinoSearchRequestSequence).toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+function dinoSearchInvoke(channel, args, signal) {
+  if (!signal) return ipcRenderer.invoke(channel, ...args);
+  const cancelled = () => { const error = new Error('검색 요청이 취소되었습니다.'); error.name = 'AbortError'; return error; };
+  if (signal.aborted) return Promise.reject(cancelled());
+  const requestId = createDinoSearchRequestId();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => signal.removeEventListener?.('abort', onAbort);
+    const finish = (callback, value) => { if (settled) return; settled = true; cleanup(); callback(value); };
+    const onAbort = () => {
+      try { ipcRenderer.send('dino:search:cancel', channel, requestId); } catch {}
+      finish(reject, cancelled());
+    };
+    signal.addEventListener?.('abort', onAbort, { once: true });
+    if (signal.aborted) { onAbort(); return; }
+    ipcRenderer.invoke(channel, ...args, requestId).then(value => finish(resolve, value), error => finish(reject, error));
+  });
+}"#;
 const ADULT_METADATA_MAIN: &str = r#"const { lookupAdultCatalogMetadata } = require('./adult-catalog-metadata.cjs');
 ipcMain.handle('adult-catalog:metadata', async (event, items) => {
   if (event.sender !== mainWindow?.webContents) return { available: false, requested: 0, records: [] };
@@ -31,14 +72,17 @@ fn unique(text: &str, anchor: &str) -> Result<usize> {
     let mut matches = text.match_indices(anchor);
     match (matches.next(), matches.next()) {
         (Some((index, _)), None) => Ok(index),
-        _ => Err(fail(format!("공식 연결 지점이 없거나 중복됩니다: {anchor}"))),
+        _ => Err(fail(format!(
+            "공식 연결 지점이 없거나 중복됩니다: {anchor}"
+        ))),
     }
 }
 
 fn section<'a>(text: &'a str, start: &str, end: &str) -> Result<&'a str> {
     let start = unique(text, start)?;
     let end = unique(text, end)?;
-    text.get(start..end).ok_or_else(|| fail("패치 소스 범위가 올바르지 않습니다."))
+    text.get(start..end)
+        .ok_or_else(|| fail("패치 소스 범위가 올바르지 않습니다."))
 }
 
 // Keep template insertion bytes stable when Git checks these files out with CRLF.
@@ -59,7 +103,10 @@ fn replace_unique(text: &mut String, anchor: &str, replacement: &str) -> Result<
 }
 
 fn sha256_bytes(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02X}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect()
 }
 
 fn revision_id(
@@ -70,20 +117,32 @@ fn revision_id(
 ) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"dino-patch-preview-revision-v1\n");
-    hasher.update(format!("source-version={app_version}\nsource-sha256={original_sha256}\ncomposition={}\n", set.id()));
+    hasher.update(format!(
+        "source-version={app_version}\nsource-sha256={original_sha256}\ncomposition={}\n",
+        set.id()
+    ));
     for (path, bytes) in changed_files {
         let file_sha = sha256_bytes(bytes);
         hasher.update(format!("{}:{path}:{file_sha}\n", path.len()));
     }
-    let digest: String = hasher.finalize().iter().map(|byte| format!("{byte:02X}")).collect();
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
     format!("sha256:{digest}")
 }
 
 fn changed_file_hashes(changed_files: &BTreeMap<String, Vec<u8>>) -> Vec<Value> {
-    changed_files.iter().map(|(path, bytes)| json!({
-        "path": path,
-        "sha256": sha256_bytes(bytes)
-    })).collect()
+    changed_files
+        .iter()
+        .map(|(path, bytes)| {
+            json!({
+                "path": path,
+                "sha256": sha256_bytes(bytes)
+            })
+        })
+        .collect()
 }
 
 fn registered_revision(
@@ -149,13 +208,20 @@ fn add_adult_metadata_bridge(
     anilist_client: &mut String,
     changes: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<()> {
-    if main.contains("adult-catalog:metadata") || preload.contains("adultCatalogMetadata")
+    if main.contains("adult-catalog:metadata")
+        || preload.contains("adultCatalogMetadata")
         || changes.contains_key("electron/adult-catalog-metadata.cjs")
-        || changes.contains_key("electron/anilist-client.cjs") {
+        || changes.contains_key("electron/anilist-client.cjs")
+    {
         return Err(fail("야애니 메타데이터 IPC가 이미 연결되어 있습니다."));
     }
-    if !main.contains("createAnilistClient") || !main.contains("const anilist =") || !main.contains("mainWindow") {
-        return Err(fail("공식 AniList 클라이언트 또는 메인 창 연결을 확인할 수 없습니다."));
+    if !main.contains("createAnilistClient")
+        || !main.contains("const anilist =")
+        || !main.contains("mainWindow")
+    {
+        return Err(fail(
+            "공식 AniList 클라이언트 또는 메인 창 연결을 확인할 수 없습니다.",
+        ));
     }
     for (anchor, replacement) in [
         ("async function send(body, limit) {", "async function send(body, limit, maxAttempts, rejectGraphqlErrors, rejectHttpNotFound) {"),
@@ -168,13 +234,20 @@ fn add_adult_metadata_bridge(
     ] {
         replace_unique(anilist_client, anchor, replacement)?;
     }
-    insert(main, "ipcMain.handle('provider:catalog'", ADULT_METADATA_MAIN)?;
+    insert(
+        main,
+        "ipcMain.handle('provider:catalog'",
+        ADULT_METADATA_MAIN,
+    )?;
     insert(preload, "  providerCatalog:", ADULT_METADATA_PRELOAD)?;
     changes.insert(
         "electron/adult-catalog-metadata.cjs".into(),
         ADULT_METADATA_MODULE.as_bytes().to_vec(),
     );
-    changes.insert("electron/anilist-client.cjs".into(), anilist_client.as_bytes().to_vec());
+    changes.insert(
+        "electron/anilist-client.cjs".into(),
+        anilist_client.as_bytes().to_vec(),
+    );
     Ok(())
 }
 
@@ -203,13 +276,19 @@ fn add_adult_catalog(html: &mut String, app: &mut String) -> Result<()> {
         "const adultCatalog=",
         "function toggleLibrary(",
     )?)
-    .replace("normalizeSearchText(", "normalizeAdultCatalogText(");
+    // Patch 02 is composed into a host app whose own search helper may not be
+    // present (for example, when Patch 01 is not selected). Remap every
+    // reference, including default-parameter identifiers without a call `(`.
+    .replace("normalizeSearchText", "normalizeAdultCatalogText");
     insert(app, "function toggleLibrary(", &format!(
-        "function normalizeAdultCatalogText(value) {{ return String(value || '').normalize('NFKC').toLowerCase().trim(); }}\n{catalog}"
+        "function normalizeAdultCatalogText(value) {{ return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\\s+/g, ' ').trim(); }}\n{catalog}"
     ))?;
     connect_adult_detail_controls(app)?;
-    insert(app, "  if(name==='player'&&current&&current!=='player')",
-        "  if(current==='adultCatalog' && name!==current) adultCatalog.scrollTop=main.scrollTop;\n")?;
+    insert(
+        app,
+        "  if(name==='player'&&current&&current!=='player')",
+        "  if(current==='adultCatalog' && name!==current) adultCatalog.scrollTop=main.scrollTop;\n",
+    )?;
     insert(app, "  if (name === 'history') renderHistory();",
         "  if(name==='adultCatalog'){main.scrollTop=adultCatalog.scrollTop;if(!adultCatalog.started)void loadAdultCatalogPage();return;}\n")?;
 
@@ -222,7 +301,9 @@ fn add_flix_prefetch_cancellation(
 ) -> Result<()> {
     const PATH: &str = "electron/flix-proxy.cjs";
     if sha256_bytes(original) != OFFICIAL_FLIX_PROXY_SHA {
-        return Err(fail("공식 v0.5.65 Flix 프록시 파일 지문이 일치하지 않습니다."));
+        return Err(fail(
+            "공식 v0.5.65 Flix 프록시 파일 지문이 일치하지 않습니다.",
+        ));
     }
     if changes.contains_key(PATH) {
         return Err(fail("Flix 프록시가 다른 변경과 충돌합니다."));
@@ -245,31 +326,178 @@ fn add_selected_features(
     set: PatchSet,
     mut changes: BTreeMap<String, Vec<u8>>,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
-    let mut html = String::from_utf8(changes.remove("src/index.html").ok_or_else(|| fail("선택 조합 HTML 누락"))?)?;
-    let mut app = String::from_utf8(changes.remove("src/app.js").ok_or_else(|| fail("선택 조합 렌더러 누락"))?)?;
+    let mut html = String::from_utf8(
+        changes
+            .remove("src/index.html")
+            .ok_or_else(|| fail("선택 조합 HTML 누락"))?,
+    )?;
+    let mut app = String::from_utf8(
+        changes
+            .remove("src/app.js")
+            .ok_or_else(|| fail("선택 조합 렌더러 누락"))?,
+    )?;
 
     if set.contains(PatchId::AdultOnlyTab) {
         add_adult_catalog(&mut html, &mut app)?;
         add_adult_catalog_stylesheet(&mut html, &mut changes)?;
-        let mut main = String::from_utf8(changes.remove("electron/main.cjs")
-            .ok_or_else(|| fail("선택 조합 main 프로세스 누락"))?)?;
-        let mut preload = String::from_utf8(changes.remove("electron/preload.cjs")
-            .ok_or_else(|| fail("선택 조합 preload 누락"))?)?;
-        let mut anilist_client = String::from_utf8(changes.remove("electron/anilist-client.cjs")
-            .ok_or_else(|| fail("선택 조합 AniList 클라이언트 누락"))?)?;
+        let mut main = String::from_utf8(
+            changes
+                .remove("electron/main.cjs")
+                .ok_or_else(|| fail("선택 조합 main 프로세스 누락"))?,
+        )?;
+        let mut preload = String::from_utf8(
+            changes
+                .remove("electron/preload.cjs")
+                .ok_or_else(|| fail("선택 조합 preload 누락"))?,
+        )?;
+        let mut anilist_client = String::from_utf8(
+            changes
+                .remove("electron/anilist-client.cjs")
+                .ok_or_else(|| fail("선택 조합 AniList 클라이언트 누락"))?,
+        )?;
         add_adult_metadata_bridge(&mut main, &mut preload, &mut anilist_client, &mut changes)?;
         changes.insert("electron/main.cjs".into(), main.into_bytes());
         changes.insert("electron/preload.cjs".into(), preload.into_bytes());
-        changes.insert("electron/anilist-client.cjs".into(), anilist_client.into_bytes());
+        changes.insert(
+            "electron/anilist-client.cjs".into(),
+            anilist_client.into_bytes(),
+        );
     }
     changes.insert("src/index.html".into(), html.into_bytes());
     changes.insert("src/app.js".into(), app.into_bytes());
     Ok(changes)
 }
 
+fn ensure_noop_main_scroll_is_skipped(app: &mut String) -> Result<()> {
+    const CURRENT_MAIN: &str =
+        "const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');";
+    const CURRENT_MAIN_WITH_SCROLL: &str =
+        "const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main'),scrollTopBeforeViewChange=main.scrollTop;";
+    const TRACKED_MAIN: &str = concat!(
+        "const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');",
+        "if(!main.__dinoMainScrollTracking){main.__dinoMainScrollTracking=true;",
+        "main.__dinoMainScrollTop=main.scrollTop;",
+        "main.addEventListener('scroll',()=>{main.__dinoMainScrollTop=main.scrollTop},{passive:true})}",
+        "const scrollTopBeforeViewChange=Number(main.__dinoMainScrollTop)||0;"
+    );
+    const UNGUARDED: &str = "else main.scrollTo({top:0,behavior:'smooth'})";
+    const SCROLL_GUARDED: &str =
+        "else if(Math.abs(scrollTopBeforeViewChange)>0.5)main.scrollTo({top:0,behavior:'smooth'})";
+    const CACHED_SCROLL_GUARDED: &str =
+        "else if(Math.abs(scrollTopBeforeViewChange)>0.5){main.scrollTo({top:0,behavior:'smooth'});main.__dinoMainScrollTop=0}";
+    const PLAYER_RESTORE_UNGUARDED: &str =
+        "if(current==='player'&&name===viewBeforePlayer)main.scrollTop=scrollBeforePlayer;else main.scrollTo({top:0,behavior:'smooth'})";
+    const PLAYER_RESTORE_GUARDED: &str =
+        "if(current==='player'&&name===viewBeforePlayer)main.scrollTop=scrollBeforePlayer;else if(Math.abs(scrollTopBeforeViewChange)>0.5)main.scrollTo({top:0,behavior:'smooth'})";
+    const PLAYER_RESTORE_CACHED: &str = concat!(
+        "if(current==='player'&&name===viewBeforePlayer){main.scrollTop=scrollBeforePlayer;",
+        "main.__dinoMainScrollTop=scrollBeforePlayer}",
+        "else if(Math.abs(scrollTopBeforeViewChange)>0.5){",
+        "main.scrollTo({top:0,behavior:'smooth'});main.__dinoMainScrollTop=0}"
+    );
+    match (
+        app.matches(CURRENT_MAIN).count(),
+        app.matches(CURRENT_MAIN_WITH_SCROLL).count(),
+        app.matches(TRACKED_MAIN).count(),
+    ) {
+        (1, 0, 1) => {}
+        (1, 0, 0) => replace_unique(app, CURRENT_MAIN, TRACKED_MAIN)?,
+        (0, 1, 0) => replace_unique(app, CURRENT_MAIN_WITH_SCROLL, TRACKED_MAIN)?,
+        (0, 0, 1) => {}
+        _ => {
+            return Err(fail(
+                "화면 전환의 현재 위치 연결점이 없거나 중복되어 패치 화면을 안전하게 연결할 수 없습니다.",
+            ));
+        }
+    }
+    for (before, after) in [
+        (
+            "adultCatalog.scrollTop=main.scrollTop",
+            "adultCatalog.scrollTop=main.__dinoMainScrollTop||0",
+        ),
+        (
+            "scrollBeforePlayer=main.scrollTop",
+            "scrollBeforePlayer=main.__dinoMainScrollTop||0",
+        ),
+        (
+            "main.scrollTop=adultCatalog.scrollTop",
+            "main.scrollTop=adultCatalog.scrollTop;main.__dinoMainScrollTop=adultCatalog.scrollTop",
+        ),
+    ] {
+        match app.matches(after).count() {
+            0 => match app.matches(before).count() {
+                0 => {}
+                1 => replace_unique(app, before, after)?,
+                _ => {
+                    return Err(fail(
+                        "화면 전환의 스크롤 상태 연결점이 중복되어 패치 화면을 안전하게 연결할 수 없습니다.",
+                    ));
+                }
+            },
+            1 => {}
+            _ => {
+                return Err(fail(
+                    "화면 전환의 스크롤 상태 연결점이 중복되어 패치 화면을 안전하게 연결할 수 없습니다.",
+                ));
+            }
+        }
+    }
+    match (
+        app.matches(PLAYER_RESTORE_UNGUARDED).count(),
+        app.matches(PLAYER_RESTORE_GUARDED).count(),
+        app.matches(PLAYER_RESTORE_CACHED).count(),
+    ) {
+        (1, 0, 0) => replace_unique(app, PLAYER_RESTORE_UNGUARDED, PLAYER_RESTORE_CACHED)?,
+        (0, 1, 0) => replace_unique(app, PLAYER_RESTORE_GUARDED, PLAYER_RESTORE_CACHED)?,
+        (0, 0, 0) | (0, 0, 1) => {}
+        _ => {
+            return Err(fail(
+                "플레이어 복귀 스크롤 연결점이 중복되어 패치 화면을 안전하게 연결할 수 없습니다.",
+            ));
+        }
+    }
+    match (
+        app.matches(UNGUARDED).count(),
+        app.matches(SCROLL_GUARDED).count(),
+        app.matches(CACHED_SCROLL_GUARDED).count(),
+    ) {
+        (1, 0, 0) => replace_unique(
+            app,
+            UNGUARDED,
+            "else if(Math.abs(scrollTopBeforeViewChange)>0.5){main.scrollTo({top:0,behavior:'smooth'});main.__dinoMainScrollTop=0}",
+        ),
+        (0, 1, 0) => replace_unique(app, SCROLL_GUARDED, CACHED_SCROLL_GUARDED),
+        (0, 0, 1) => Ok(()),
+        _ => Err(fail(
+            "화면 전환 스크롤 연결점이 없거나 중복되어 패치 화면을 안전하게 연결할 수 없습니다.",
+        )),
+    }
+}
+
+fn compose_selected_features(
+    set: PatchSet,
+    changes: BTreeMap<String, Vec<u8>>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut changes = add_selected_features(set, changes)?;
+    if set.contains(PatchId::IntegratedSearchProviderSwitch) || set.contains(PatchId::AdultOnlyTab) {
+        let mut app = String::from_utf8(
+            changes
+                .remove("src/app.js")
+                .ok_or_else(|| fail("선택 패치의 화면 연결 파일이 없습니다."))?,
+        )?;
+        ensure_noop_main_scroll_is_skipped(&mut app)?;
+        changes.insert("src/app.js".into(), app.into_bytes());
+    }
+    Ok(changes)
+}
+
 fn add_korean_catalog_search(changes: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
-    let mut main = String::from_utf8(changes.get("electron/main.cjs")
-        .ok_or_else(|| fail("통합 검색 main 프로세스 누락"))?.clone())?;
+    let mut main = String::from_utf8(
+        changes
+            .get("electron/main.cjs")
+            .ok_or_else(|| fail("통합 검색 main 프로세스 누락"))?
+            .clone(),
+    )?;
     if main.contains("dinoKoreanSearch.searchCatalogKorean") {
         return Err(fail("한국어 카탈로그 검색 보조가 이미 연결되어 있습니다."));
     }
@@ -389,23 +617,94 @@ fn add_korean_catalog_search(changes: &mut BTreeMap<String, Vec<u8>>) -> Result<
         "ipcMain.handle('titles:variants',(_,query)=>titleSearchVariants(query).catch(()=>[]));",
         &format!("ipcMain.handle('titles:variants',(_,query)=>titleSearchVariants(query).catch(()=>[]));{newline}  ipcMain.handle('titles:variant-evidence',(_,query)=>titleSearchVariantData(query).catch(()=>({{terms:[],evidence:[]}})));"),
     )?;
-    let mut preload = String::from_utf8(changes.get("electron/preload.cjs")
-        .ok_or_else(|| fail("통합 검색 preload 누락"))?.clone())?;
-    replace_unique(
-        &mut preload,
-        "  titleVariants: query => ipcRenderer.invoke('titles:variants', query),",
-        &format!("  titleVariants: query => ipcRenderer.invoke('titles:variants', query),{newline}  titleVariantEvidence: query => ipcRenderer.invoke('titles:variant-evidence', query),"),
+    let mut preload = String::from_utf8(
+        changes
+            .get("electron/preload.cjs")
+            .ok_or_else(|| fail("통합 검색 preload 누락"))?
+            .clone(),
     )?;
+    const TITLE_VARIANTS: &str = "  titleVariants: query => ipcRenderer.invoke('titles:variants', query),";
+    const TITLE_VARIANT_EVIDENCE: &str =
+        "  titleVariantEvidence: query => ipcRenderer.invoke('titles:variant-evidence', query),";
+    let evidence_count = preload.matches(TITLE_VARIANT_EVIDENCE).count();
+    match evidence_count {
+        0 if !preload.contains("titleVariantEvidence:") => replace_unique(
+            &mut preload,
+            TITLE_VARIANTS,
+            &format!("{TITLE_VARIANTS}{newline}{TITLE_VARIANT_EVIDENCE}"),
+        )?,
+        1 => replace_unique(&mut preload, TITLE_VARIANTS, TITLE_VARIANTS)?,
+        _ => return Err(fail("제목 근거 preload 연결이 중복되어 통합 검색을 안전하게 연결할 수 없습니다.")),
+    }
+    add_provider_catalog_cancellation(&mut main, &mut preload, changes, newline)?;
     changes.insert("electron/preload.cjs".into(), preload.into_bytes());
     changes.insert("electron/main.cjs".into(), main.into_bytes());
     Ok(())
 }
 
-pub(crate) fn compose_selection(archive: &Archive, set: PatchSet) -> Result<BTreeMap<String, Vec<u8>>> {
+fn add_provider_catalog_cancellation(
+    main: &mut String,
+    preload: &mut String,
+    changes: &mut BTreeMap<String, Vec<u8>>,
+    newline: &str,
+) -> Result<()> {
+    if main.contains("dino:search:cancel") || preload.contains("dinoSearchRequestPrefix") {
+        return Err(fail("통합 검색 취소 브리지가 이미 연결되어 있습니다."));
+    }
+    if PROVIDER_CATALOG_JOBS_MODULE.trim().is_empty() {
+        return Err(fail("통합 검색 취소 모듈이 비어 있습니다."));
+    }
+    if let Some(packaged_module) = changes.get("electron/provider-catalog-jobs.cjs") {
+        if packaged_module != PROVIDER_CATALOG_JOBS_MODULE.as_bytes() {
+            return Err(fail("통합 검색 취소 모듈이 패치 입력과 일치하지 않습니다."));
+        }
+    } else {
+        changes.insert(
+            "electron/provider-catalog-jobs.cjs".into(),
+            PROVIDER_CATALOG_JOBS_MODULE.as_bytes().to_vec(),
+        );
+    }
+    insert(
+        main,
+        "let mainWindow = null;",
+        &format!("{newline}require('./provider-catalog-jobs.cjs').installCancelableIpc({{ipcMain,fetchTargets:[globalThis,require('electron').net],maxConcurrent:6}});"),
+    )?;
+    insert(
+        preload,
+        "contextBridge.exposeInMainWorld('lilac', {",
+        &format!("{SEARCH_CANCEL_PRELOAD}{newline}\n"),
+    )?;
+    replace_unique(
+        preload,
+        "  providerCatalog: (provider, query = '', offset = 0, sort = '') => ipcRenderer.invoke('provider:catalog', provider, query, offset, sort),",
+        "  providerCatalog: (provider, query = '', offset = 0, sort = '', options = {}) => dinoSearchInvoke('provider:catalog', [provider, query, offset, sort], options?.signal),",
+    )?;
+    replace_unique(
+        preload,
+        "  titleVariants: query => ipcRenderer.invoke('titles:variants', query),",
+        "  titleVariants: (query, options = {}) => dinoSearchInvoke('titles:variants', [query], options?.signal),",
+    )?;
+    replace_unique(
+        preload,
+        "  titleVariantEvidence: query => ipcRenderer.invoke('titles:variant-evidence', query),",
+        "  titleVariantEvidence: (query, options = {}) => dinoSearchInvoke('titles:variant-evidence', [query], options?.signal),",
+    )?;
+    Ok(())
+}
+
+pub(crate) fn compose_selection(
+    archive: &Archive,
+    set: PatchSet,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     let version = archive.version()?;
     if set.contains(PatchId::AdultOnlyTab)
-        && archive.files().contains(&"electron/adult-catalog-metadata.cjs") {
-        return Err(fail("공식 원본에 야애니 메타데이터 모듈이 이미 있어 덮어쓸 수 없습니다."));
+        && archive
+            .files()
+            .contains(&"electron/adult-catalog-metadata.cjs")
+    {
+        return Err(fail(
+            "공식 원본에 야애니 메타데이터 모듈이 이미 있어 덮어쓸 수 없습니다.",
+        ));
     }
     let mut changes = if set.contains(PatchId::IntegratedSearchProviderSwitch) {
         transaction::replacements(archive, &version)?
@@ -417,7 +716,11 @@ pub(crate) fn compose_selection(archive: &Archive, set: PatchSet) -> Result<BTre
     }
     let mut required_paths = vec!["src/app.js", "src/index.html"];
     if set.contains(PatchId::AdultOnlyTab) {
-        required_paths.extend(["electron/main.cjs", "electron/preload.cjs", "electron/anilist-client.cjs"]);
+        required_paths.extend([
+            "electron/main.cjs",
+            "electron/preload.cjs",
+            "electron/anilist-client.cjs",
+        ]);
     }
     for path in required_paths {
         if !changes.contains_key(path) {
@@ -428,7 +731,7 @@ pub(crate) fn compose_selection(archive: &Archive, set: PatchSet) -> Result<BTre
         let original_proxy = archive.read("electron/flix-proxy.cjs")?;
         add_flix_prefetch_cancellation(&original_proxy, &mut changes)?;
     }
-    add_selected_features(set, changes)
+    compose_selected_features(set, changes)
 }
 
 pub fn export(input: &Path, output: &Path) -> Result<Value> {
@@ -441,7 +744,9 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
     let version = input_archive.version()?;
     let original_sha = transaction::sha(input)?;
     transaction::verify_identity(&input_archive, &version)?;
-    let parent = output.parent().filter(|p| !p.as_os_str().is_empty())
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| fail("새 검증 폴더의 절대 경로를 지정하세요."))?;
     if !output.is_absolute() {
         return Err(fail("새 검증 폴더의 절대 경로를 지정하세요."));
@@ -468,7 +773,8 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
     drop(patched);
     fs::rename(&staged, output.join("combined.asar"))?;
     let composition_id = set.id();
-    let features: Vec<&str> = PatchId::ALL.into_iter()
+    let features: Vec<&str> = PatchId::ALL
+        .into_iter()
         .filter(|id| set.contains(*id))
         .map(PatchId::code)
         .collect();
@@ -489,7 +795,10 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
         "changedFiles":changes.keys().collect::<Vec<_>>(),
         "revision": revision
     });
-    fs::write(output.join("receipt.json"), serde_json::to_vec_pretty(&receipt)?)?;
+    fs::write(
+        output.join("receipt.json"),
+        serde_json::to_vec_pretty(&receipt)?,
+    )?;
     Ok(receipt)
 }
 
@@ -505,30 +814,46 @@ fn receipt_schema(receipt: &Value) -> Result<u64> {
 
 fn receipt_set(receipt: &Value) -> Result<PatchSet> {
     let schema = receipt_schema(receipt)?;
-    let version = receipt["version"].as_str().ok_or_else(|| fail("프리뷰 원본 버전이 없습니다."))?;
-    let original_sha = receipt["originalSha256"].as_str().ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
+    let version = receipt["version"]
+        .as_str()
+        .ok_or_else(|| fail("프리뷰 원본 버전이 없습니다."))?;
+    let original_sha = receipt["originalSha256"]
+        .as_str()
+        .ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
     if receipt["status"] != "EXPORTED"
         || version.is_empty()
         || version.len() > 48
         || original_sha.len() != 64
         || !original_sha.bytes().all(|byte| byte.is_ascii_hexdigit())
         || !matches!(schema, 1 | RECEIPT_SCHEMA_VERSION)
-        || (schema == RECEIPT_SCHEMA_VERSION && receipt.get("installable") != Some(&Value::Bool(false)))
-        || receipt.get("installable").is_some_and(|value| value != &Value::Bool(false)) {
+        || (schema == RECEIPT_SCHEMA_VERSION
+            && receipt.get("installable") != Some(&Value::Bool(false)))
+        || receipt
+            .get("installable")
+            .is_some_and(|value| value != &Value::Bool(false))
+    {
         return Err(fail("지원되지 않는 통합 ASAR 기록입니다."));
     }
-    let features = receipt["features"].as_array().ok_or_else(|| fail("프리뷰 기능 목록이 없습니다."))?;
-    let codes = features.iter().map(|feature| feature.as_str()
-        .ok_or_else(|| fail("프리뷰 기능 ID가 잘못됐습니다.")))
+    let features = receipt["features"]
+        .as_array()
+        .ok_or_else(|| fail("프리뷰 기능 목록이 없습니다."))?;
+    let codes = features
+        .iter()
+        .map(|feature| {
+            feature
+                .as_str()
+                .ok_or_else(|| fail("프리뷰 기능 ID가 잘못됐습니다."))
+        })
         .collect::<Result<Vec<_>>>()?;
-    let parsed = PatchSet::parse_id(&codes.join("+"))
-        .map_err(|error| fail(error))?;
-    let expected: Vec<&str> = PatchId::ALL.into_iter()
+    let parsed = PatchSet::parse_id(&codes.join("+")).map_err(|error| fail(error))?;
+    let expected: Vec<&str> = PatchId::ALL
+        .into_iter()
         .filter(|id| parsed.contains(*id))
         .map(PatchId::code)
         .collect();
     let parsed_id = parsed.id();
-    let composition_id_matches = receipt.get("compositionId")
+    let composition_id_matches = receipt
+        .get("compositionId")
         .is_none_or(|value| value.as_str() == Some(parsed_id.as_str()));
     if codes != expected || !composition_id_matches {
         return Err(fail("프리뷰 기능과 조합 ID가 일치하지 않습니다."));
@@ -536,19 +861,32 @@ fn receipt_set(receipt: &Value) -> Result<PatchSet> {
     Ok(parsed)
 }
 
-fn validate_revision_receipt(receipt: &Value, set: PatchSet, archive: &Archive, digest: &str) -> Result<()> {
+fn validate_revision_receipt(
+    receipt: &Value,
+    set: PatchSet,
+    archive: &Archive,
+    digest: &str,
+) -> Result<()> {
     let schema = receipt_schema(receipt)?;
     if schema == 1 {
         return Ok(());
     }
-    let revision = receipt.get("revision").ok_or_else(|| fail("패치 개정판 기록이 없습니다."))?;
-    let revision_id_expected = revision["id"].as_str()
-        .filter(|value| value.starts_with("sha256:") && value.len() == 71
-            && value[7..].bytes().all(|byte| byte.is_ascii_hexdigit()))
+    let revision = receipt
+        .get("revision")
+        .ok_or_else(|| fail("패치 개정판 기록이 없습니다."))?;
+    let revision_id_expected = revision["id"]
+        .as_str()
+        .filter(|value| {
+            value.starts_with("sha256:")
+                && value.len() == 71
+                && value[7..].bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
         .ok_or_else(|| fail("패치 개정판 ID 형식이 잘못됐습니다."))?;
-    let path_values = receipt["changedFiles"].as_array()
+    let path_values = receipt["changedFiles"]
+        .as_array()
         .ok_or_else(|| fail("변경 파일 목록이 없습니다."))?;
-    let digest_values = revision["changedFileHashes"].as_array()
+    let digest_values = revision["changedFileHashes"]
+        .as_array()
         .ok_or_else(|| fail("변경 파일 지문 목록이 없습니다."))?;
     if path_values.len() != digest_values.len() || path_values.is_empty() {
         return Err(fail("패치 개정판 파일 목록이 서로 일치하지 않습니다."));
@@ -557,13 +895,21 @@ fn validate_revision_receipt(receipt: &Value, set: PatchSet, archive: &Archive, 
     let mut changed = BTreeMap::new();
     let mut previous: Option<String> = None;
     for (path_value, digest_value) in path_values.iter().zip(digest_values) {
-        let path = path_value.as_str().ok_or_else(|| fail("변경 파일 경로가 잘못됐습니다."))?;
-        let file_sha = digest_value["sha256"].as_str()
+        let path = path_value
+            .as_str()
+            .ok_or_else(|| fail("변경 파일 경로가 잘못됐습니다."))?;
+        let file_sha = digest_value["sha256"]
+            .as_str()
             .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .ok_or_else(|| fail("변경 파일 SHA-256 형식이 잘못됐습니다."))?;
-        if digest_value["path"] != path || path.is_empty() || path.contains('\\')
-            || path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
-            || previous.as_deref().is_some_and(|value| value >= path) {
+        if digest_value["path"] != path
+            || path.is_empty()
+            || path.contains('\\')
+            || path
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+            || previous.as_deref().is_some_and(|value| value >= path)
+        {
             return Err(fail("개정판 경로 목록이 잘못됐거나 정렬되지 않았습니다."));
         }
         let bytes = archive.read(path)?;
@@ -574,20 +920,35 @@ fn validate_revision_receipt(receipt: &Value, set: PatchSet, archive: &Archive, 
         changed.insert(path.to_owned(), bytes);
     }
 
-    let version = receipt["version"].as_str().ok_or_else(|| fail("프리뷰 원본 버전이 없습니다."))?;
-    let original_sha = receipt["originalSha256"].as_str().ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
+    let version = receipt["version"]
+        .as_str()
+        .ok_or_else(|| fail("프리뷰 원본 버전이 없습니다."))?;
+    let original_sha = receipt["originalSha256"]
+        .as_str()
+        .ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
     if revision_id_expected != revision_id(set, version, original_sha, &changed) {
         return Err(fail("패치 개정판 ID가 파일 지문과 다릅니다."));
     }
     let registered = registered_revision(set, version, original_sha, digest);
-    let expected_label = registered.as_ref().and_then(|value| value["label"].as_str());
-    let expected_classification = registered.as_ref().and_then(|value| value["classification"].as_str())
+    let expected_label = registered
+        .as_ref()
+        .and_then(|value| value["label"].as_str());
+    let expected_classification = registered
+        .as_ref()
+        .and_then(|value| value["classification"].as_str())
         .unwrap_or("UNREGISTERED_PREVIEW");
     if revision["legacyRevision"].as_str() != expected_label
         || revision["classification"] != expected_classification
         || revision["registered"].as_bool() != Some(registered.is_some())
-        || revision["evidence"].as_str() != registered.as_ref().and_then(|value| value["evidence"].as_str()) {
-        return Err(fail(format!("조합 {}의 등록 개정판 표기가 결과 지문과 다릅니다.", set.id())));
+        || revision["evidence"].as_str()
+            != registered
+                .as_ref()
+                .and_then(|value| value["evidence"].as_str())
+    {
+        return Err(fail(format!(
+            "조합 {}의 등록 개정판 표기가 결과 지문과 다릅니다.",
+            set.id()
+        )));
     }
     Ok(())
 }
@@ -602,13 +963,22 @@ fn validate_selection_receipt(
     if receipt_schema(receipt)? != RECEIPT_SCHEMA_VERSION {
         return Ok(());
     }
-    let version = receipt["version"].as_str().ok_or_else(|| fail("프리뷰 원본 버전이 없습니다."))?;
-    let original_sha = receipt["originalSha256"].as_str().ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
+    let version = receipt["version"]
+        .as_str()
+        .ok_or_else(|| fail("프리뷰 원본 버전이 없습니다."))?;
+    let original_sha = receipt["originalSha256"]
+        .as_str()
+        .ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
     transaction::verify_identity(original, version)?;
-    let recorded_paths: Vec<&str> = receipt["changedFiles"].as_array()
+    let recorded_paths: Vec<&str> = receipt["changedFiles"]
+        .as_array()
         .ok_or_else(|| fail("변경 파일 목록이 없습니다."))?
         .iter()
-        .map(|value| value.as_str().ok_or_else(|| fail("변경 파일 경로가 잘못됐습니다.")))
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| fail("변경 파일 경로가 잘못됐습니다."))
+        })
         .collect::<Result<Vec<_>>>()?;
 
     // A registered historical receipt must be checked against its pinned
@@ -627,11 +997,15 @@ fn validate_selection_receipt(
             if recorded_paths != expected_paths {
                 return Err(fail("기록된 변경 파일이 등록된 과거 개정판과 다릅니다."));
             }
-            let mut expected_entries: BTreeSet<String> = original.files().into_iter().map(str::to_owned).collect();
+            let mut expected_entries: BTreeSet<String> =
+                original.files().into_iter().map(str::to_owned).collect();
             expected_entries.extend(expected_paths.iter().map(|path| (*path).to_owned()));
-            let combined_entries: BTreeSet<String> = combined.files().into_iter().map(str::to_owned).collect();
+            let combined_entries: BTreeSet<String> =
+                combined.files().into_iter().map(str::to_owned).collect();
             if combined_entries != expected_entries {
-                return Err(fail("과거 개정판 ASAR 내부 파일 구성이 등록된 매니페스트와 다릅니다."));
+                return Err(fail(
+                    "과거 개정판 ASAR 내부 파일 구성이 등록된 매니페스트와 다릅니다.",
+                ));
             }
             return Ok(());
         }
@@ -644,12 +1018,16 @@ fn validate_selection_receipt(
     }
     for (path, expected) in &expected_changes {
         if combined.read(path)? != *expected {
-            return Err(fail(format!("선택 조합 파일이 생성 결과와 다릅니다: {path}")));
+            return Err(fail(format!(
+                "선택 조합 파일이 생성 결과와 다릅니다: {path}"
+            )));
         }
     }
-    let mut expected_entries: BTreeSet<String> = original.files().into_iter().map(str::to_owned).collect();
+    let mut expected_entries: BTreeSet<String> =
+        original.files().into_iter().map(str::to_owned).collect();
     expected_entries.extend(expected_changes.keys().cloned());
-    let combined_entries: BTreeSet<String> = combined.files().into_iter().map(str::to_owned).collect();
+    let combined_entries: BTreeSet<String> =
+        combined.files().into_iter().map(str::to_owned).collect();
     if combined_entries != expected_entries {
         return Err(fail("ASAR 내부 파일 구성이 선택 조합의 예상과 다릅니다."));
     }
@@ -658,8 +1036,14 @@ fn validate_selection_receipt(
 
 fn receipt_digest(receipt: &Value) -> Result<&str> {
     let _set = receipt_set(receipt)?;
-    let digest = receipt["combinedSha256"].as_str()
-        .filter(|hash| hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_digit() || (b'A'..=b'F').contains(&c)))
+    let digest = receipt["combinedSha256"]
+        .as_str()
+        .filter(|hash| {
+            hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'A'..=b'F').contains(&c))
+        })
         .ok_or_else(|| fail("통합 ASAR 지문 형식이 잘못됐습니다."))?;
     if digest.eq_ignore_ascii_case(receipt["originalSha256"].as_str().unwrap_or("")) {
         return Err(fail("통합 ASAR 지문이 공식 원본과 같습니다."));
@@ -679,8 +1063,12 @@ pub fn verify_export(directory: &Path) -> Result<Value> {
     let digest = receipt_digest(&receipt)?;
     let original_path = directory.join("original.asar");
     let combined_path = directory.join("combined.asar");
-    let original_sha = receipt["originalSha256"].as_str().ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
-    if transaction::sha(&original_path)? != original_sha || transaction::sha(&combined_path)? != digest {
+    let original_sha = receipt["originalSha256"]
+        .as_str()
+        .ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
+    if transaction::sha(&original_path)? != original_sha
+        || transaction::sha(&combined_path)? != digest
+    {
         return Err(fail("통합 ASAR 또는 원본 복사본의 지문이 기록과 다릅니다."));
     }
     let original = Archive::open(&original_path)?;
@@ -726,7 +1114,12 @@ mod tests {
         receipt["compositionId"] = json!("01");
         assert!(receipt_digest(&receipt).is_err());
         receipt["compositionId"] = json!("01+02+03");
-        for features in [json!([]), json!(["01", "02", "02"]), json!(["01", "02", "04"]), json!(["02", "01"])] {
+        for features in [
+            json!([]),
+            json!(["01", "02", "02"]),
+            json!(["01", "02", "04"]),
+            json!(["02", "01"]),
+        ] {
             receipt["features"] = features;
             assert!(receipt_digest(&receipt).is_err());
         }
@@ -757,7 +1150,9 @@ mod tests {
     #[test]
     fn flix_scheduler_candidate_preserves_no_store_and_rejects_unpinned_source() {
         let mut changes = BTreeMap::new();
-        assert!(add_flix_prefetch_cancellation(b"not the pinned v0.5.65 proxy", &mut changes).is_err());
+        assert!(
+            add_flix_prefetch_cancellation(b"not the pinned v0.5.65 proxy", &mut changes).is_err()
+        );
         assert!(!changes.contains_key("electron/flix-proxy.cjs"));
         assert!(FLIX_PROXY_CANDIDATE.contains("function cancelSegmentTask("));
         assert!(FLIX_PROXY_CANDIDATE.contains("'cache-control':'no-store'"));
@@ -779,17 +1174,24 @@ mod tests {
             ("src/app.js".to_owned(), b"patched app v2".to_vec()),
             ("src/index.html".to_owned(), b"patched html".to_vec()),
         ]);
-        let revision = |files: &BTreeMap<String, Vec<u8>>| revision_id(
-            set,
-            crate::patch_set::VERIFIED_APP_VERSION,
-            crate::patch_set::OFFICIAL_V065_SHA256,
-            files,
-        );
+        let revision = |files: &BTreeMap<String, Vec<u8>>| {
+            revision_id(
+                set,
+                crate::patch_set::VERIFIED_APP_VERSION,
+                crate::patch_set::OFFICIAL_V065_SHA256,
+                files,
+            )
+        };
         assert_eq!(revision(&original), revision(&reordered));
         assert_ne!(revision(&original), revision(&modified));
         assert_ne!(
             revision(&original),
-            revision_id(set, crate::patch_set::VERIFIED_APP_V067_VERSION, crate::patch_set::OFFICIAL_V067_SHA256, &original)
+            revision_id(
+                set,
+                crate::patch_set::VERIFIED_APP_V067_VERSION,
+                crate::patch_set::OFFICIAL_V067_SHA256,
+                &original
+            )
         );
         assert!(revision(&original).starts_with("sha256:"));
     }
@@ -798,15 +1200,39 @@ mod tests {
     fn exact_registered_outputs_receive_their_revision_labels_without_authorizing_receipts() {
         let set = PatchSet::parse_id("01+02+03").unwrap();
         let revisions = crate::patch_set::registered_revisions(set);
-        let r1 = revisions.iter().find(|revision| revision.id == "r1").unwrap();
-        let r1_receipt = registered_revision(set, crate::patch_set::VERIFIED_APP_VERSION, crate::patch_set::OFFICIAL_V065_SHA256, r1.fingerprint.result_sha256).unwrap();
+        let r1 = revisions
+            .iter()
+            .find(|revision| revision.id == "r1")
+            .unwrap();
+        let r1_receipt = registered_revision(
+            set,
+            crate::patch_set::VERIFIED_APP_VERSION,
+            crate::patch_set::OFFICIAL_V065_SHA256,
+            r1.fingerprint.result_sha256,
+        )
+        .unwrap();
         assert_eq!(r1_receipt["label"], "r1");
         assert_eq!(r1_receipt["classification"], "REGISTERED_LEGACY");
-        let r2 = revisions.iter().find(|revision| revision.id == "r2").unwrap();
-        let r2_receipt = registered_revision(set, crate::patch_set::VERIFIED_APP_VERSION, crate::patch_set::OFFICIAL_V065_SHA256, r2.fingerprint.result_sha256).unwrap();
+        let r2 = revisions
+            .iter()
+            .find(|revision| revision.id == "r2")
+            .unwrap();
+        let r2_receipt = registered_revision(
+            set,
+            crate::patch_set::VERIFIED_APP_VERSION,
+            crate::patch_set::OFFICIAL_V065_SHA256,
+            r2.fingerprint.result_sha256,
+        )
+        .unwrap();
         assert_eq!(r2_receipt["label"], "r2");
         assert_eq!(r2_receipt["classification"], "REGISTERED_VERIFIED");
-        assert!(registered_revision(set, crate::patch_set::VERIFIED_APP_VERSION, crate::patch_set::OFFICIAL_V065_SHA256, &"A".repeat(64)).is_none());
+        assert!(registered_revision(
+            set,
+            crate::patch_set::VERIFIED_APP_VERSION,
+            crate::patch_set::OFFICIAL_V065_SHA256,
+            &"A".repeat(64)
+        )
+        .is_none());
 
         for (selected, expected_id, expected_sha) in [
             (
@@ -820,7 +1246,13 @@ mod tests {
                 crate::patch_set::PATCH_01_02_V065_R3_SHA256,
             ),
         ] {
-            let r3_receipt = registered_revision(selected, crate::patch_set::VERIFIED_APP_VERSION, crate::patch_set::OFFICIAL_V065_SHA256, expected_sha).unwrap();
+            let r3_receipt = registered_revision(
+                selected,
+                crate::patch_set::VERIFIED_APP_VERSION,
+                crate::patch_set::OFFICIAL_V065_SHA256,
+                expected_sha,
+            )
+            .unwrap();
             assert_eq!(r3_receipt["label"], expected_id);
             assert_eq!(r3_receipt["classification"], "REGISTERED_VERIFIED");
         }
@@ -831,7 +1263,11 @@ mod tests {
         for (id, expected_revision, expected_sha) in [
             ("01", "r10", crate::patch_set::PATCH_01_V067_R10_SHA256),
             ("02", "r8", crate::patch_set::PATCH_02_V067_R8_SHA256),
-            ("01+02", "r17", crate::patch_set::PATCH_01_02_V067_R17_SHA256),
+            (
+                "01+02",
+                "r17",
+                crate::patch_set::PATCH_01_02_V067_R17_SHA256,
+            ),
         ] {
             let set = PatchSet::parse_id(id).unwrap();
             let registered = registered_revision(
@@ -873,7 +1309,8 @@ mod tests {
     }
 
     #[test]
-    fn old_receipts_remain_readable_while_new_revision_receipts_must_be_explicitly_noninstallable() {
+    fn old_receipts_remain_readable_while_new_revision_receipts_must_be_explicitly_noninstallable()
+    {
         let mut old = json!({
             "status":"EXPORTED", "version":"0.5.65", "compositionId":"01",
             "features":["01"], "originalSha256":crate::patch_set::OFFICIAL_V065_SHA256,
@@ -900,29 +1337,51 @@ mod tests {
         let mut html = "  <script src=\"anime-metadata.js\"></script>\n</head>\n        <button class=\"nav\" data-view=\"search\"\n      <section id=\"historyView\"".to_owned();
         let mut app = "function toggleLibrary(\n  if(name==='player'&&current&&current!=='player')\n  if (name === 'history') renderHistory();\n    $('#detailContent').innerHTML=`<div class=\"detail-hero\"<p class=\"detail-synopsis\"\n    if(art?.banner)applyDetailArtwork(\nfunction play(src,\n      enableWorker:true,\n    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,\n$('#speed').onchange=".to_owned();
         let mut main = "const { app, BrowserWindow, ipcMain } = require('electron');\nconst path = require('path');\nconst { createAnilistClient } = require('./anilist-client.cjs');\nconst anilist = createAnilistClient({});\nlet mainWindow = null;\nconst { createFlixProxyUrl, createFlixAvProxyUrl, closeFlixProxy, primeFlix, flixReadable } = require('./flix-proxy.cjs');\napp.whenReady().then(async () => {\n  if (!singleInstanceLock) return;\n});\nipcMain.handle('provider:catalog',\n  ipcMain.handle('stream:alive',".to_owned();
-        let mut preload = "contextBridge.exposeInMainWorld('lilac', {\n  providerCatalog:\n  streamWarm:".to_owned();
+        let mut preload =
+            "contextBridge.exposeInMainWorld('lilac', {\n  providerCatalog:\n  streamWarm:"
+                .to_owned();
         let mut anilist_client = "async function send(body, limit) {\nif (root.data && typeof root.data === 'object') return root.data;\nif (errors.some(error => Number(error?.status) === 404)) return {};\nif (status === 404) { try { await response.body?.cancel?.(); } catch {} return {}; }\nif (!transient || attempt >= 2) throw failure;\nfunction request(query, variables = {}, { cache: keep = true, maxWait: limit = maxWait } = {}) {\nconst promise = send(body, limit).then(value => {".to_owned();
         let mut changes = BTreeMap::new();
 
         add_adult_catalog(&mut html, &mut app).unwrap();
         add_adult_catalog_stylesheet(&mut html, &mut changes).unwrap();
-        add_adult_metadata_bridge(&mut main, &mut preload, &mut anilist_client, &mut changes).unwrap();
+        add_adult_metadata_bridge(&mut main, &mut preload, &mut anilist_client, &mut changes)
+            .unwrap();
         assert!(html.contains("data-view=\"adultCatalog\""));
         assert!(html.contains("adult-catalog.css"));
         assert!(app.contains("adultCatalog"));
         assert!(app.contains("bindAdultClassificationControls"));
+        assert!(app.contains("function normalizeAdultCatalogText(value)"));
+        assert!(app.contains("replace(/\\s+/g, ' ').trim()"));
+        assert!(app.contains("normalize=normalizeAdultCatalogText"));
+        assert!(
+            !app.contains("normalizeSearchText"),
+            "Patch 02 output must not depend on the optional Patch 01 search helper"
+        );
         assert!(!app.contains("updateFastHlsBuffer"));
         assert!(main.contains("adult-catalog:metadata"));
         assert!(preload.contains("adultCatalogMetadata"));
-        assert_eq!(changes["electron/adult-catalog-metadata.cjs"], ADULT_METADATA_MODULE.as_bytes());
+        assert_eq!(
+            changes["electron/adult-catalog-metadata.cjs"],
+            ADULT_METADATA_MODULE.as_bytes()
+        );
         assert!(anilist_client.contains("maxAttempts: requestedAttempts = 3"));
         assert!(anilist_client.contains("maxAttempts - 1"));
         assert!(anilist_client.contains("rejectGraphqlErrors && errors.length"));
         assert!(anilist_client.contains("rejectHttpNotFound"));
-        assert_eq!(changes["electron/anilist-client.cjs"], anilist_client.as_bytes());
+        assert_eq!(
+            changes["electron/anilist-client.cjs"],
+            anilist_client.as_bytes()
+        );
 
         assert!(add_adult_catalog(&mut html, &mut app).is_err());
-        assert!(add_adult_metadata_bridge(&mut main, &mut preload, &mut anilist_client, &mut changes).is_err());
+        assert!(add_adult_metadata_bridge(
+            &mut main,
+            &mut preload,
+            &mut anilist_client,
+            &mut changes
+        )
+        .is_err());
     }
 
     #[test]
@@ -937,7 +1396,7 @@ mod tests {
                 ),
                 (
                     "src/app.js".to_owned(),
-                    b"function toggleLibrary(\n  if(name==='player'&&current&&current!=='player')\n  if (name === 'history') renderHistory();\n    $('#detailContent').innerHTML=`<div class=\"detail-hero\"<p class=\"detail-synopsis\"\n    if(art?.banner)applyDetailArtwork(\nfunction play(src,\n    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,\n$('#speed').onchange=".to_vec(),
+                    b"function toggleLibrary(\n  const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');\n  if(name==='player'&&current&&current!=='player')\n  if (name === 'history') renderHistory();\nelse main.scrollTo({top:0,behavior:'smooth'});\n    $('#detailContent').innerHTML=`<div class=\"detail-hero\"<p class=\"detail-synopsis\"\n    if(art?.banner)applyDetailArtwork(\nfunction play(src,\n    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,\n$('#speed').onchange=".to_vec(),
                 ),
             ])
         };
@@ -947,36 +1406,118 @@ mod tests {
             if set.contains(PatchId::IntegratedSearchProviderSwitch) {
                 base.insert("src/integrated-search.js".to_owned(), b"01 module".to_vec());
             }
-            if set.contains(PatchId::AdultOnlyTab) || set.contains(PatchId::IntegratedSearchProviderSwitch) {
+            if set.contains(PatchId::AdultOnlyTab)
+                || set.contains(PatchId::IntegratedSearchProviderSwitch)
+            {
                 base.insert("electron/main.cjs".to_owned(), b"const { createAnilistClient } = require('./anilist-client.cjs');\nconst anilist = createAnilistClient({});\nlet mainWindow = null;\nipcMain.handle('provider:catalog',".to_vec());
-                base.insert("electron/preload.cjs".to_owned(), b"  providerCatalog:".to_vec());
+                base.insert(
+                    "electron/preload.cjs".to_owned(),
+                    b"  providerCatalog:".to_vec(),
+                );
             }
             if set.contains(PatchId::AdultOnlyTab) {
                 base.insert("electron/anilist-client.cjs".to_owned(), b"async function send(body, limit) {\nif (root.data && typeof root.data === 'object') return root.data;\nif (errors.some(error => Number(error?.status) === 404)) return {};\nif (status === 404) { try { await response.body?.cancel?.(); } catch {} return {}; }\nif (!transient || attempt >= 2) throw failure;\nfunction request(query, variables = {}, { cache: keep = true, maxWait: limit = maxWait } = {}) {\nconst promise = send(body, limit).then(value => {".to_vec());
             }
-            let changes = add_selected_features(set, base).unwrap();
+            let changes = compose_selected_features(set, base).unwrap();
             let html = String::from_utf8(changes["src/index.html"].clone()).unwrap();
             let app = String::from_utf8(changes["src/app.js"].clone()).unwrap();
             let adult = set.contains(PatchId::AdultOnlyTab);
+            let has_ui_patch = adult || set.contains(PatchId::IntegratedSearchProviderSwitch);
             assert_eq!(html.contains("adult-catalog.css"), adult, "{}", set.id());
             assert_eq!(app.contains("adultCatalog"), adult, "{}", set.id());
-            assert!(!app.contains("updateFastHlsBuffer"), "03 must not reapply the failed fixed-buffer policy: {}", set.id());
-            assert_eq!(changes.contains_key("src/adult-catalog.css"), adult, "{}", set.id());
-            assert_eq!(changes.contains_key("electron/adult-catalog-metadata.cjs"), adult, "{}", set.id());
-            assert_eq!(changes.contains_key("electron/anilist-client.cjs"), adult, "{}", set.id());
-            assert_eq!(changes.contains_key("electron/main.cjs"), adult || set.contains(PatchId::IntegratedSearchProviderSwitch), "{}", set.id());
-            assert_eq!(changes.contains_key("electron/preload.cjs"), adult || set.contains(PatchId::IntegratedSearchProviderSwitch), "{}", set.id());
+            assert_eq!(
+                app.contains("main.__dinoMainScrollTracking=true;"),
+                has_ui_patch,
+                "main scroll tracking must be included only with Patch 01 or 02: {}",
+                set.id()
+            );
+            assert_eq!(
+                app.contains("main.__dinoMainScrollTop=0}"),
+                has_ui_patch,
+                "cached no-op scroll guard must be included only with Patch 01 or 02: {}",
+                set.id()
+            );
+            assert!(
+                !app.contains("updateFastHlsBuffer"),
+                "03 must not reapply the failed fixed-buffer policy: {}",
+                set.id()
+            );
+            assert_eq!(
+                changes.contains_key("src/adult-catalog.css"),
+                adult,
+                "{}",
+                set.id()
+            );
+            assert_eq!(
+                changes.contains_key("electron/adult-catalog-metadata.cjs"),
+                adult,
+                "{}",
+                set.id()
+            );
+            assert_eq!(
+                changes.contains_key("electron/anilist-client.cjs"),
+                adult,
+                "{}",
+                set.id()
+            );
+            assert_eq!(
+                changes.contains_key("electron/main.cjs"),
+                adult || set.contains(PatchId::IntegratedSearchProviderSwitch),
+                "{}",
+                set.id()
+            );
+            assert_eq!(
+                changes.contains_key("electron/preload.cjs"),
+                adult || set.contains(PatchId::IntegratedSearchProviderSwitch),
+                "{}",
+                set.id()
+            );
             if adult {
-                assert!(String::from_utf8(changes["electron/main.cjs"].clone()).unwrap().contains("adult-catalog:metadata"));
-                assert!(String::from_utf8(changes["electron/preload.cjs"].clone()).unwrap().contains("adultCatalogMetadata"));
+                assert!(String::from_utf8(changes["electron/main.cjs"].clone())
+                    .unwrap()
+                    .contains("adult-catalog:metadata"));
+                assert!(String::from_utf8(changes["electron/preload.cjs"].clone())
+                    .unwrap()
+                    .contains("adultCatalogMetadata"));
             }
             assert_eq!(
-                changes.keys().any(|path| path == "src/integrated-search.js"),
+                changes
+                    .keys()
+                    .any(|path| path == "src/integrated-search.js"),
                 set.contains(PatchId::IntegratedSearchProviderSwitch),
                 "{}",
                 set.id()
             );
         }
+    }
+
+    #[test]
+    fn main_view_scroll_cache_preserves_player_and_catalog_scroll_restore() {
+        let mut app = concat!(
+            "function switchView(name){",
+            "const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main'),scrollTopBeforeViewChange=main.scrollTop;",
+            "if(current==='adultCatalog'&&name!==current)adultCatalog.scrollTop=main.scrollTop;",
+            "if(name==='player'&&current&&current!=='player'){viewBeforePlayer=current;scrollBeforePlayer=main.scrollTop}",
+            "if(name==='adultCatalog'){main.scrollTop=adultCatalog.scrollTop;return}",
+            "if(name!=='player'){if(current==='player'&&name===viewBeforePlayer)main.scrollTop=scrollBeforePlayer;else if(Math.abs(scrollTopBeforeViewChange)>0.5)main.scrollTo({top:0,behavior:'smooth'})}",
+            "}"
+        )
+        .to_owned();
+
+        ensure_noop_main_scroll_is_skipped(&mut app).unwrap();
+        assert!(app.contains("main.addEventListener('scroll',()=>{main.__dinoMainScrollTop=main.scrollTop},{passive:true})"));
+        assert!(!app.contains("scrollTopBeforeViewChange=main.scrollTop"));
+        assert!(!app.contains("adultCatalog.scrollTop=main.scrollTop"));
+        assert!(!app.contains("scrollBeforePlayer=main.scrollTop"));
+        assert!(app.contains("adultCatalog.scrollTop=main.__dinoMainScrollTop||0"));
+        assert!(app.contains("scrollBeforePlayer=main.__dinoMainScrollTop||0"));
+        assert!(app.contains("main.scrollTop=adultCatalog.scrollTop;main.__dinoMainScrollTop=adultCatalog.scrollTop"));
+        assert!(app.contains("main.scrollTop=scrollBeforePlayer;main.__dinoMainScrollTop=scrollBeforePlayer"));
+        assert!(app.contains("else if(Math.abs(scrollTopBeforeViewChange)>0.5){main.scrollTo({top:0,behavior:'smooth'});main.__dinoMainScrollTop=0}"));
+
+        let once = app.clone();
+        ensure_noop_main_scroll_is_skipped(&mut app).unwrap();
+        assert_eq!(app, once, "composition is safe to repeat without duplicating listeners or state updates");
     }
 
     #[test]
@@ -995,7 +1536,10 @@ mod tests {
             "자동 분류로 복귀",
             "hydrateAdultCatalogManualEntries",
         ] {
-            assert!(catalog.contains(marker), "missing current catalog source: {marker}");
+            assert!(
+                catalog.contains(marker),
+                "missing current catalog source: {marker}"
+            );
         }
     }
 
@@ -1013,8 +1557,57 @@ mod tests {
         let mut changes = BTreeMap::new();
         add_adult_catalog_stylesheet(&mut html, &mut changes).unwrap();
         assert!(html.contains("<link rel=\"stylesheet\" href=\"adult-catalog.css\" />"));
-        assert_eq!(changes.get("src/adult-catalog.css").unwrap(), ADULT_CATALOG_CSS.as_bytes());
+        assert_eq!(
+            changes.get("src/adult-catalog.css").unwrap(),
+            ADULT_CATALOG_CSS.as_bytes()
+        );
         assert!(add_adult_catalog_stylesheet(&mut html, &mut changes).is_err());
+    }
+
+    #[test]
+    fn korean_search_composition_adds_cancelable_ipc_network_bridge_and_packaged_backend() {
+        let mut main =
+            "let mainWindow = null;\nipcMain.handle('provider:catalog', listener);".to_owned();
+        let mut preload = concat!(
+            "const { contextBridge, ipcRenderer } = require('electron');\n",
+            "contextBridge.exposeInMainWorld('lilac', {\n",
+            "  providerCatalog: (provider, query = '', offset = 0, sort = '') => ipcRenderer.invoke('provider:catalog', provider, query, offset, sort),\n",
+            "  titleVariants: query => ipcRenderer.invoke('titles:variants', query),\n",
+            "  titleVariantEvidence: query => ipcRenderer.invoke('titles:variant-evidence', query),\n",
+            "});"
+        ).to_owned();
+        let mut changes = BTreeMap::new();
+        add_provider_catalog_cancellation(&mut main, &mut preload, &mut changes, "\n").unwrap();
+
+        assert!(main.contains("require('./provider-catalog-jobs.cjs').installCancelableIpc"));
+        assert!(main.contains("fetchTargets:[globalThis,require('electron').net]"));
+        assert!(preload.contains("dinoSearchRequestPrefix"));
+        assert!(preload.contains("options?.signal"));
+        assert!(preload.contains("dino:search:cancel', channel, requestId"));
+        assert!(preload.contains("dinoSearchInvoke('titles:variant-evidence'"));
+        assert!(!preload.contains("require('node:crypto')"));
+        assert_eq!(
+            changes.get("electron/provider-catalog-jobs.cjs").unwrap(),
+            PROVIDER_CATALOG_JOBS_MODULE.as_bytes()
+        );
+        assert!(!changes.contains_key("electron/adult-catalog-metadata.cjs"));
+
+        let mut duplicate_main = "let mainWindow = null;\nlet mainWindow = null;".to_owned();
+        let mut fresh_preload = concat!(
+            "contextBridge.exposeInMainWorld('lilac', {\n",
+            "  providerCatalog: (provider, query = '', offset = 0, sort = '') => ipcRenderer.invoke('provider:catalog', provider, query, offset, sort),\n",
+            "  titleVariants: query => ipcRenderer.invoke('titles:variants', query),\n",
+            "  titleVariantEvidence: query => ipcRenderer.invoke('titles:variant-evidence', query),\n",
+            "});"
+        ).to_owned();
+        let mut empty_changes = BTreeMap::new();
+        assert!(add_provider_catalog_cancellation(
+            &mut duplicate_main,
+            &mut fresh_preload,
+            &mut empty_changes,
+            "\n"
+        )
+        .is_err());
     }
 
     #[test]
@@ -1026,8 +1619,12 @@ mod tests {
             "        <button class=\"nav\" data-view=\"history\"",
         )
         .unwrap();
-        insert(&mut nav, "        <button class=\"nav\" data-view=\"search\"", adult_nav)
-            .unwrap();
+        insert(
+            &mut nav,
+            "        <button class=\"nav\" data-view=\"search\"",
+            adult_nav,
+        )
+        .unwrap();
         let all = nav.find("data-view=\"all\"").unwrap();
         let adult = nav.find("data-view=\"adultCatalog\"").unwrap();
         let search = nav.find("data-view=\"search\"").unwrap();

@@ -19,7 +19,9 @@ const koreanSearch = loadCommonJs(readPackageFile('electron/dino-korean-search.c
 const integratedSearch = loadCommonJs(readPackageFile('src/integrated-search.js'));
 const { groupResults, rankGroups, filterGroups, chooseSource, searchProviders, mergeSearchResults } = integratedSearch;
 const appSource = readPackageFile('src/app.js');
+const mainSource = readPackageFile('electron/main.cjs');
 const htmlSource = readPackageFile('src/index.html');
+const integratedSearchCss = readPackageFile('src/integrated-search.css');
 const bridgeSource = readPackageFile('src/patch03-bridge.js');
 const rendererOwnsIntegratedSearch = appSource.includes('function detailSourcePickerMarkup(');
 
@@ -36,6 +38,12 @@ function assertBridgeDetailPickerContract() {
 }
 
 const item = (provider, id, values = {}) => ({ provider, mal_id: `${provider}:${id}`, title: '같은 제목', ...values });
+
+test('integrated search cards preserve long translated titles across two visible lines without changing other catalogs', () => {
+  assert.match(integratedSearchCss, /#searchGrid \.anime-card h3\s*\{[^}]*-webkit-line-clamp:2/s);
+  assert.match(integratedSearchCss, /#searchGrid \.anime-card h3\s*\{[^}]*overflow-wrap:anywhere/s);
+  assert.doesNotMatch(integratedSearchCss, /\.poster-grid \.anime-card h3\s*\{/);
+});
 
 test('groups exact AniList identities while retaining each provider item', () => {
   const groups = groupResults([
@@ -394,6 +402,103 @@ test('AniList title resolver requires stable identity or an exact compatible tit
     'known airing seasons must agree');
 });
 
+test('main-process Korean title variants return trusted identity evidence through the registered IPC handler', async () => {
+  const mainProcessSource = fs.readFileSync(sourcePath('electron/main.cjs'), 'utf8');
+  const titleStart = mainProcessSource.indexOf("function titleCompareKey(value=''){");
+  const titleEnd = mainProcessSource.indexOf('\nasync function wikidataKoreanTitles', titleStart);
+  const variantStart = mainProcessSource.indexOf('const titleVariantCache=new Map();');
+  const variantEnd = mainProcessSource.indexOf('\n// Tries each Korean title', variantStart);
+  assert.ok(titleStart >= 0 && titleEnd > titleStart, 'main process contains the AniList title candidate path');
+  assert.ok(variantStart >= 0 && variantEnd > variantStart, 'main process contains the shared title-variant path');
+
+  const requested = [];
+  const media = [{
+    id: 10, idMal: 20, format: 'TV', seasonYear: 2023, startDate: { year: 2023 },
+    title: { native: '葬送のフリーレン', english: 'Frieren: Beyond Journey’s End', romaji: 'Sousou no Frieren' },
+    synonyms: ['장송의 프리렌']
+  }];
+  const context = vm.createContext({
+    requestAniListGraphQL: async (query, variables) => {
+      requested.push({ query, variables });
+      return { ok: true, json: async () => ({ data: { Page: { media } } }) };
+    },
+    hasHangul: value => /[가-힣]/u.test(String(value || '')),
+    titleCompareKey: value => String(value || '').normalize('NFKC').toLowerCase()
+      .replace(/…/g, '...').replace(/[\\s:：'’"“”!！?？.,·・\\-–—~〜()（）]/g, ''),
+    displayTitleStore: () => ({ 'reanime:catalog-1': { ko: '장송의 프리렌', en: 'Sousou no Frieren' } }),
+    withSeason: value => value,
+    tmdbKey: () => false,
+    tmdbFetch: async () => null,
+    ipcMain: { handlers: new Map(), handle(channel, callback) { this.handlers.set(channel, callback); } }
+  });
+
+  vm.runInContext(`${mainProcessSource.slice(titleStart, titleEnd)}\n${mainProcessSource.slice(variantStart, variantEnd)}\nthis.titleVariantEvidence = titleSearchVariantEvidence;`, context);
+  const handlerStart = mainProcessSource.indexOf("ipcMain.handle('titles:variant-evidence'");
+  const handlerEnd = mainProcessSource.indexOf(');', handlerStart) + 2;
+  assert.ok(handlerStart >= 0 && handlerEnd > handlerStart, 'main process registers the title-evidence IPC channel');
+  vm.runInContext(mainProcessSource.slice(handlerStart, handlerEnd), context);
+
+  const callback = context.ipcMain.handlers.get('titles:variant-evidence');
+  assert.equal(typeof callback, 'function');
+  const data = JSON.parse(JSON.stringify(await callback({}, '장송의 프리렌')));
+  assert.ok(requested.some(entry => entry.variables.search === '장송의 프리렌'));
+  assert.ok(data.terms.includes('Sousou no Frieren'));
+  assert.ok(data.evidence.some(entry => entry.kind === 'source-item'
+    && entry.provider === 'reanime' && entry.sourceId === 'catalog-1'));
+  assert.ok(data.evidence.some(entry => entry.kind === 'anilist'
+    && entry.identity.anilistId === 10 && entry.identity.malId === 20
+    && entry.identity.year === 2023 && entry.term === 'Sousou no Frieren'));
+});
+
+test('title variant cache refreshes after a saved Korean-to-foreign title mapping changes', async () => {
+  const mainProcessSource = fs.readFileSync(sourcePath('electron/main.cjs'), 'utf8');
+  const variantStart = mainProcessSource.indexOf('const titleVariantCache=new Map();');
+  const variantEnd = mainProcessSource.indexOf('\n// Tries each Korean title', variantStart);
+  const storeStart = mainProcessSource.indexOf('function storeIndexKorean(');
+  const storeEnd = mainProcessSource.indexOf('\nasync function fetchReanimeCatalog', storeStart);
+  assert.ok(variantStart >= 0 && variantEnd > variantStart && storeStart >= 0 && storeEnd > storeStart);
+
+  const storedTitles = {};
+  const context = vm.createContext({
+    requestAniListGraphQL: async () => ({ ok: true, json: async () => ({ data: { Page: { media: [] } } }) }),
+    anilistMediaCandidates: async () => [],
+    hasHangul: value => /[가-힣]/u.test(String(value || '')),
+    titleCompareKey: value => String(value || '').normalize('NFKC').toLowerCase()
+      .replace(/…/g, '...').replace(/[\s:：'’"“”!！?？.,·・\-–—~〜()（）]/g, ''),
+    displayTitleStore: () => storedTitles,
+    withSeason: value => value,
+    tmdbKey: () => false,
+    tmdbFetch: async () => null
+  });
+  vm.runInContext(`${mainProcessSource.slice(variantStart, variantEnd)}\n${mainProcessSource.slice(storeStart, storeEnd)}\nthis.variantEvidence=titleSearchVariantEvidence;this.storeKorean=storeIndexKorean;`, context);
+
+  const before = JSON.parse(JSON.stringify(await context.variantEvidence('장송의 프리렌')));
+  assert.equal(before.terms.includes('Sousou no Frieren'), false);
+  context.storeKorean('reanime', { id: 'source-1', title: 'Sousou no Frieren' }, '장송의 프리렌', 'wikidata');
+  const after = JSON.parse(JSON.stringify(await context.variantEvidence('장송의 프리렌')));
+  assert.ok(after.terms.includes('Sousou no Frieren'), 'a catalog title update must invalidate the old query result');
+  assert.ok(after.evidence.some(entry => entry.kind === 'source-item' && entry.sourceId === 'source-1'));
+
+  let releaseOldLookup, lookupStartedResolve;
+  const lookupStarted = new Promise(resolve => { lookupStartedResolve = resolve; });
+  let anilistLookup = async () => [];
+  context.anilistMediaCandidates = (...args) => anilistLookup(...args);
+  anilistLookup = () => new Promise(resolve => {
+    releaseOldLookup = () => resolve([]);
+    lookupStartedResolve();
+  });
+  const pendingOld = context.variantEvidence('새로운 한국어 작품');
+  await lookupStarted;
+  context.storeKorean('reanime', { id: 'source-2', title: 'New Korean Work' }, '새로운 한국어 작품', 'wikidata');
+  anilistLookup = async () => [];
+  const fresh = JSON.parse(JSON.stringify(await context.variantEvidence('새로운 한국어 작품')));
+  assert.ok(fresh.terms.includes('New Korean Work'));
+  releaseOldLookup();
+  const afterPending = JSON.parse(JSON.stringify(await pendingOld));
+  assert.deepEqual(afterPending.terms, fresh.terms,
+    'an in-flight lookup from an older title-store revision must resolve against the newer mapping');
+});
+
 test('generated preview provider search preserves distinct works without English title variants', { skip: !previewPath }, async () => {
   const generatedMain = readPackageFile('electron/main.cjs');
   const helper = loadCommonJs(readPackageFile('electron/dino-korean-search.cjs'));
@@ -490,7 +595,7 @@ test('generated preview provider search preserves distinct works without English
     && entry.identity.anilistId === 10 && entry.term === 'Sousou no Frieren'));
   assert.match(generatedMain, /ipcMain\.handle\('titles:variant-evidence'/);
   const generatedPreload = readPackageFile('electron/preload.cjs');
-  assert.match(generatedPreload, /titleVariantEvidence: query => ipcRenderer\.invoke\('titles:variant-evidence', query\)/);
+  assert.match(generatedPreload, /titleVariantEvidence: \(query, options = \{\}\) => dinoSearchInvoke\('titles:variant-evidence', \[query\], options\?\.signal\)/);
 });
 
 test('search limits concurrent provider requests and reports partial provider failures', async () => {
@@ -512,6 +617,34 @@ test('search limits concurrent provider requests and reports partial provider fa
   assert.equal(maximum, 2);
   assert.equal(result.statuses[0].state, 'partial');
   assert.equal(result.statuses[0].resultCount, 2);
+});
+
+test('a superseded Korean search stops queued provider title variants and aborts its active request signal', async () => {
+  const controller = new AbortController();
+  const calls = [];
+  let activeSignal;
+  const pending = searchProviders({
+    providers: ['reanime', 'miruro', 'ohli24'],
+    query: '장송의 프리렌',
+    terms: ['Sousou no Frieren', 'Frieren'],
+    concurrency: 1,
+    signal: controller.signal,
+    search: async (provider, term, _cursor, options) => {
+      calls.push(`${provider}:${term}`);
+      activeSignal = options?.signal;
+      await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true }));
+      return [];
+    }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  const result = await pending;
+  assert.deepEqual(calls, ['reanime:장송의 프리렌'], 'queued title variants are never sent after cancellation');
+  assert.equal(activeSignal.aborted, true, 'the active provider adapter receives an abort notification');
+  assert.ok(result.statuses.every(status => status.state === 'cancelled'));
+  assert.equal(result.statuses.find(status => status.provider === 'reanime').attempts, 1);
+  assert.equal(result.statuses.find(status => status.provider === 'miruro').attempts, 0,
+    'an unstarted provider request is not counted as an attempt');
 });
 
 test('merged query and title-variant runs deduplicate provider items and preserve partial errors', () => {
@@ -627,11 +760,25 @@ test('search UI loads the grouping model before app code and routes source chang
   assert.ok(htmlSource.indexOf('src="integrated-search.js"') < htmlSource.indexOf('src="app.js"'));
   assert.match(appSource, /LilacIntegratedSearch\.searchProviders\(/);
   assert.match(appSource, /const first=await LilacIntegratedSearch\.searchProviders\(\{\.\.\.searchOptions,query\}\)/);
-  assert.match(appSource, /extra=await LilacIntegratedSearch\.searchProviders\(\{\.\.\.searchOptions,providers:missingProviders,query:'',terms,localSearch:async\(\)=>null\}\)/);
+  assert.match(appSource, /window\.lilac\.titleVariantEvidence\(query\)/,
+    'the renderer requests identity-backed title variants before overseas searches');
+  assert.match(appSource, /titleVariantEvidence:Array\.isArray\(variantData\?\.evidence\)\?variantData\.evidence:\[\]/,
+    'the overseas provider run receives the trusted identity evidence');
+  assert.match(mainSource, /ipcMain\.handle\('titles:variant-evidence',\(_,query\)=>titleSearchVariantEvidence\(query\)/,
+    'the main process provides title variants together with their source identity');
+  assert.match(mainSource, /function anilistMediaCandidates\(title,anime=\{\}\)/,
+    'AniList title matching retains native and synonym fields for verified variants');
+  assert.match(appSource, /extra=await LilacIntegratedSearch\.searchProviders\(\{\.\.\.searchOptions,providers:missingProviders,query:'',terms,\s*titleVariantEvidence:Array\.isArray\(variantData\?\.evidence\)\?variantData\.evidence:\[\],localSearch:async\(\)=>null\}\)/);
   assert.match(appSource, /catch\(error\)\{if\(token!==doSearch\.token\)return;applyIntegratedSearchResult\(first\);\$\('#searchStatus'\)\.textContent\+=' · 다른 제목 표기 검색은 실패했어요';return\}/,
     'a failed optional title-variant request preserves the primary provider results');
   assert.match(appSource, /applyIntegratedSearchResult\(LilacIntegratedSearch\.mergeSearchResults\(first,extra\)\)/,
     'the renderer merges title variants only after the additional provider search resolves');
+  const applyResultStart=appSource.indexOf('function applyIntegratedSearchResult(result){');
+  const applyResultEnd=appSource.indexOf('\nfunction updateIntegratedSearchStatus',applyResultStart);
+  assert.ok(applyResultStart>=0&&applyResultEnd>applyResultStart,'the renderer result application path is present');
+  assert.match(appSource.slice(applyResultStart,applyResultEnd),
+    /rankGroups\(\s*LilacIntegratedSearch\.groupResults\(matchItems,state\.source\),currentSearchQuery,\s*\{titleVariantEvidence:result\?\.titleVariantEvidence\}\)/,
+    'verified overseas title evidence reaches the final Korean relevance filter');
   assert.match(appSource, /LilacIntegratedSearch\.chooseSource\(group,\{provider:sourceId\?'all':currentSearchFilter,preferredProvider:state\.source,sourceId:requestedSourceId,preferredSourceProvider:sourceId\?'':savedPreference\?\.provider\}\)/);
   assert.match(appSource, /openDetail\(button\.dataset\.detailSource,\{groupKey:group\.groupKey,sourceId:button\.dataset\.detailSource,rememberSource:true\}\)/);
   assert.match(appSource, /function showHomeList\(list,label\)\{invalidateIntegratedSearch\(\);switchView\('search'\);hideIntegratedSearchFilters\(\);\$\('#filterBar'\)\.classList\.toggle\('hidden',state\.source!=='linkkf'\)/);

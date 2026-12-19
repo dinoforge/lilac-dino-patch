@@ -27,7 +27,10 @@ assert.ok(['patched-official-source', 'packaged-root'].includes(sourceProfile),
 assert.ok(!officialSourceRoot || path.resolve(officialSourceRoot).toLocaleLowerCase() !== repo.toLocaleLowerCase(),
   'the DinoPatch repository is not an extracted official source tree; use LILAC_FUNCTIONAL_ASAR_PATH to test a composed patch artifact');
 const isPatchedOfficialProfile = sourceProfile === 'patched-official-source';
-const usesSeparateDinoSearchMode = isPatchedOfficialProfile;
+const expectPatch02 = process.env.LILAC_FUNCTIONAL_EXPECT_PATCH02 === '1'
+  || process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1';
+const expectPatch01 = process.env.LILAC_FUNCTIONAL_EXPECT_PATCH01 === '1' || !expectPatch02;
+const usesSeparateDinoSearchMode = expectPatch01 || isPatchedOfficialProfile;
 const asarPath = officialSourceRoot ? null : path.resolve(process.env.LILAC_FUNCTIONAL_ASAR_PATH
   || path.join(repo, 'dist', 'win-unpacked', 'resources', 'app.asar'));
 if (asarPath) assert.ok(fs.existsSync(asarPath), `packaged app.asar exists: ${asarPath}`);
@@ -39,7 +42,23 @@ const preloadPath = officialSourceRoot
 const preloadSource = officialSourceRoot
   ? fs.readFileSync(preloadPath, 'utf8')
   : asar.extractFile(asarPath, 'electron/preload.cjs').toString('utf8');
-const channels = [...new Set([...preloadSource.matchAll(/ipcRenderer\.invoke\(\s*['"]([^'"]+)['"]/g)].map(match => match[1]))];
+const appScriptSource = officialSourceRoot
+  ? fs.readFileSync(path.join(officialSourceRoot, 'src', 'app.js'), 'utf8')
+  : asar.extractFile(asarPath, 'src/app.js').toString('utf8');
+const supportsExpiredProxyHistoryMigration = appScriptSource.includes('function sanitizeExpiredProxyHistory');
+const supportsDetailResumeChoice = appScriptSource.includes('function bindResumeActions')
+  && appScriptSource.includes('detail-resume-choice');
+const supportsPlaybackDiagnostics = appScriptSource.includes('function showPlayerFailure')
+  && appScriptSource.includes('function recordPlayerFailure')
+  && appScriptSource.includes('copyPlayerDiagnostics');
+const supportsPatch02Metadata = appScriptSource.includes('function retryAdultCatalogMetadata')
+  && appScriptSource.includes('metadataRetryQueue');
+const supportsLiveProgressFlush = appScriptSource.includes('window.addEventListener(\'beforeunload\',flushPlaybackHistory)')
+  && appScriptSource.includes('window.addEventListener(\'pagehide\',flushPlaybackHistory)');
+const expectsExpiredProxyHistoryMigration = expectPatch01 && !isPatchedOfficialProfile && supportsExpiredProxyHistoryMigration;
+const channels = [...new Set([
+  ...[...preloadSource.matchAll(/(?:ipcRenderer\.invoke|dinoSearchInvoke|cancelableSearchInvoke)\(\s*['"]([^'"]+)['"]/g)].map(match => match[1])
+])];
 assert.ok(channels.includes('provider:catalog'));
 assert.ok(channels.includes('provider:detail'));
 assert.ok(fs.existsSync(htmlPath));
@@ -107,6 +126,8 @@ let win;
 function fail(error) {
   console.error(`E2E_STAGE=${testStage}`);
   console.error(error?.stack || error);
+  console.error(`Recent IPC: ${JSON.stringify(ipcCalls.slice(-20))}`);
+  console.error(`Renderer errors: ${JSON.stringify(rendererErrors)}`);
   process.exitCode = 1;
   try { win?.destroy(); } catch {}
   app.exit(1);
@@ -137,6 +158,30 @@ const items = {
 
 function providerSearch(provider, query) {
   if (!String(query || '').trim()) return { data: [], total: 0, nextOffset: null, done: true };
+  if (query === '해외 단독 검색') {
+    const unrelated = provider === 'ohli24' ? {
+      ...items.ohli24, title: '기본 검색 무관 결과', title_english: 'Unrelated Default Result'
+    } : null;
+    return { data: unrelated ? [unrelated] : [], total: unrelated ? 1 : 0, nextOffset: null, done: true };
+  }
+  if (query === 'English Variant') {
+    const overseas = provider === 'miruro' ? {
+      provider: 'miruro', id: 'mi-overseas-variant', mal_id: 'miruro:mi-overseas-variant',
+      title: 'English Variant', title_english: 'English Variant', anilistId: 300,
+      malId: 990, year: 2024, type: 'OVA'
+    } : null;
+    return { data: overseas ? [overseas] : [], total: overseas ? 1 : 0, nextOffset: null, done: true };
+  }
+  if (query === '경합 확인 테스트') {
+    const raceItem = provider === 'reanime' ? { ...items.reanime, title: query, title_english: query }
+      : provider === 'ohli24' ? { ...items.ohli24, title: query, title_english: query }
+        : null;
+    return { data: raceItem ? [{ ...raceItem }] : [], total: raceItem ? 1 : 0, nextOffset: null, done: true };
+  }
+  if (query === '제목 변형 검색' && provider === 'ohli24') {
+    const exactKoreanMatch = { ...items.ohli24, title: query, title_korean: query };
+    return { data: [exactKoreanMatch], total: 1, nextOffset: null, done: true };
+  }
   const item = items[provider];
   return { data: item ? [{ ...item }] : [], total: item ? 1 : 0, nextOffset: null, done: true };
 }
@@ -154,7 +199,8 @@ function reanimeEpisodes() {
 }
 
 async function fixture(channel, args) {
-  ipcCalls.push({ channel, args });
+  const call = { channel, args };
+  ipcCalls.push(call);
   switch (channel) {
     case 'anime:season':
     case 'anime:top': return { data: [] };
@@ -177,7 +223,8 @@ async function fixture(channel, args) {
         resolveDelayedProviderSearchStarted();
         return delayedProviderSearchResults;
       }
-      return providerSearch(args[0], args[1]);
+      call.result = providerSearch(args[0], args[1]);
+      return call.result;
     case 'provider:season': return { data: [], label: '모의 시즌' };
     case 'provider:quarter': return { items: [], label: '모의 분기' };
     case 'provider:airing':
@@ -198,8 +245,20 @@ async function fixture(channel, args) {
     case 'oped:get': return [];
     case 'subtitle:find': return null;
     case 'linkkf:search': return linkkfSearch(args[0]);
-    case 'catalog:search-korean': return args[0] === 'reanime' ? [{ ...items.reanime }]
+    case 'catalog:search-korean': return args[1] !== '통합 검색 테스트' ? []
+      : args[0] === 'reanime' ? [{ ...items.reanime }]
       : args[0] === 'animenosub' ? [{ ...items.animenosub }] : [];
+    case 'titles:variant-evidence': return call.result = args[0] === '해외 단독 검색' ? {
+      terms: ['English Variant'],
+      evidence: [{ term: 'English Variant', kind: 'anilist', identity: {
+        anilistId: 300, malId: 990, year: 2024, type: 'OVA', title_english: 'English Variant'
+      } }]
+    } : args[0] === '제목 변형 검색' ? {
+      terms: ['Unified Search Test'],
+      evidence: [{ term: 'Unified Search Test', kind: 'anilist', identity: {
+        anilistId: 100, malId: 900, year: 2026, type: 'TV', title_english: 'Unified Search Test'
+      } }]
+    } : { terms: [], evidence: [] };
     case 'titles:variants':
       if (args[0] === '통합 검색 테스트') {
         titleVariantSearchStarted = true;
@@ -207,7 +266,8 @@ async function fixture(channel, args) {
         titleVariantsResolved = true;
         return ['stale-only variant must never reach providers'];
       }
-      return args[0] === '경합 확인 테스트' ? [] : ['Unified Search Test'];
+      return args[0] === '경합 확인 테스트' ? []
+        : args[0] === '해외 단독 검색' ? ['English Variant'] : ['Unified Search Test'];
     case 'titles:resolve': return [];
     case 'catalog:index:state': return { sources: [], tmdb: false };
     case 'tmdb:get': return { key: '' };
@@ -243,9 +303,10 @@ app.whenReady().then(async () => {
   for (const channel of channels) ipcMain.handle(channel, (_event, ...args) => fixture(channel, args));
 
   const createWindow = () => {
+    const mobileViewport = process.env.LILAC_FUNCTIONAL_VIEWPORT === 'mobile';
     const window = new BrowserWindow({
       show: process.env.LILAC_FUNCTIONAL_SHOW_WINDOW === '1',
-      width: 1200,
+      width: mobileViewport ? 430 : 1200,
       height: 900,
       webPreferences: {
         preload: preloadPath,
@@ -270,7 +331,13 @@ app.whenReady().then(async () => {
     if (revealSelector) {
       await win.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(revealSelector)})?.scrollIntoView({ block: 'start', inline: 'nearest' })`);
     }
-    await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    await win.webContents.executeJavaScript(`(async () => {
+      const activeView = document.querySelector('.view.active');
+      const animations = activeView?.getAnimations({ subtree: true }) || [];
+      await Promise.all(animations.map(animation => animation.finished.catch(() => {})));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await document.fonts?.ready;
+    })()`);
     await new Promise(resolve => setTimeout(resolve, 350));
     const destination = path.join(captureRoot, name);
     const image = await win.webContents.capturePage();
@@ -282,6 +349,55 @@ app.whenReady().then(async () => {
   await win.loadFile(htmlPath);
 
   await waitFor('initial app render', () => win.webContents.executeJavaScript('Boolean(window.lilac && document.querySelector("#searchButton"))'));
+  if (process.env.LILAC_FUNCTIONAL_ONLY_OVERSEAS_VARIANT === '1') {
+    testStage = 'focused Korean search with a trusted foreign-only title variant';
+    await win.webContents.executeJavaScript(`(() => {
+      state.contentSourceMode = 'integrated';
+      state.source = 'reanime';
+      localStorage.setItem('contentSource', 'integrated');
+      localStorage.setItem('contentSourceProvider', 'reanime');
+      doSearch('해외 단독 검색');
+    })()`);
+    const result = await waitFor('trusted overseas-only variant result', async () => {
+      const state = await win.webContents.executeJavaScript(`({
+        cards: [...document.querySelectorAll('#searchGrid .anime-card')].map(card => ({ id: card.dataset.id, text: card.textContent.trim() })),
+        status: document.querySelector('#searchStatus')?.textContent || '',
+        providers: [...document.querySelectorAll('#searchProviderFilters [data-provider]')].map(button => ({ provider: button.dataset.provider, text: button.textContent }))
+      })`);
+      return state.cards.length === 1
+        && state.cards[0].id === 'miruro:mi-overseas-variant'
+        && state.cards[0].text.includes('English Variant')
+        && state.status.includes('1개 작품')
+        && state.providers.some(entry => entry.provider === 'miruro' && entry.text.includes('1'))
+        ? state : null;
+    });
+    assert.equal(result.cards[0].id, 'miruro:mi-overseas-variant',
+      'the foreign-only provider result keeps its provider-qualified identity');
+    assert.ok(ipcCalls.some(call => call.channel === 'provider:catalog'
+      && call.args[0] === 'miruro' && call.args[1] === 'English Variant'),
+    'the Korean query actually runs the trusted foreign title variant against the overseas provider');
+    assert.ok(ipcCalls.some(call => call.channel === 'titles:variant-evidence'
+      && call.args[0] === '해외 단독 검색'), 'the renderer requests trusted title identity evidence');
+    assert.deepEqual(blockedRequests, [], `unexpected external request attempts were blocked: ${blockedRequests.join(', ')}`);
+    assert.deepEqual(rendererErrors, [], `renderer console errors: ${rendererErrors.join('; ')}`);
+    console.log('Focused overseas variant smoke passed: a Korean query retained one foreign-provider-only result with trusted AniList identity evidence; unrelated base results were filtered.');
+    win.close();
+    app.quit();
+    return;
+  }
+  const isolatedSignalBridge = await win.webContents.executeJavaScript(`(async () => {
+    try {
+      const result = await window.lilac.providerCatalog('reanime', 'bridge probe', 0, '', {
+        signal: new AbortController().signal
+      });
+      return { count: Array.isArray(result?.data) ? result.data.length : 0 };
+    } catch (error) {
+      return { name: error?.name || '', error: String(error?.message || error) };
+    }
+  })()`);
+  assert.deepEqual(isolatedSignalBridge, { count: 1 }, 'the renderer AbortSignal crosses the preload boundary safely');
+  assert.ok(ipcCalls.some(call => call.channel === 'provider:catalog' && call.args[1] === 'bridge probe'),
+    'the cancelable search bridge reaches the provider IPC handler');
   for (const key of ['appData', 'userData', 'sessionData', 'temp', 'logs', 'crashDumps']) {
     assert.equal(fs.realpathSync.native(app.getPath(key)).toLocaleLowerCase(), fs.realpathSync.native(runtimePaths[key]).toLocaleLowerCase(),
       `Electron ${key} must use the isolated functional-test path`);
@@ -294,7 +410,7 @@ app.whenReady().then(async () => {
     provider: 'reanime', id: 'ra-smoke-episode-1', animeId: items.reanime.id,
     name: '1', number: 1, title: '1화', url: 'https://reanime.to/watch/ra-smoke?ep=1', playable: true
   };
-  const migrationHistory = isPatchedOfficialProfile
+  const migrationHistory = isPatchedOfficialProfile || !expectsExpiredProxyHistoryMigration
     ? [{
       key: 'miruro:synthetic-previous-episode',
       src: videoUrl,
@@ -331,7 +447,19 @@ app.whenReady().then(async () => {
     localStorage.setItem('library', ${JSON.stringify(JSON.stringify(syntheticLibrary))});
     localStorage.setItem('seriesSubtitlePick', ${JSON.stringify(JSON.stringify(syntheticSeriesSubtitlePick))});
     localStorage.setItem('history', ${JSON.stringify(JSON.stringify(migrationHistory))});
+    // Keep the live renderer state aligned with the synthetic profile. Reloading
+    // pauses the initially empty video element, whose normal history flush would
+    // otherwise overwrite the fixture before startup migration can read it.
+    state.history = ${JSON.stringify(migrationHistory)};
   })()`);
+  const seededHistoryBeforeMigration = await win.webContents.executeJavaScript(`({
+    stored: JSON.parse(localStorage.getItem('history') || '[]'),
+    live: state.history
+  })`);
+  assert.equal(seededHistoryBeforeMigration.stored.length, migrationHistory.length,
+    'the synthetic history is stored before reload');
+  assert.equal(seededHistoryBeforeMigration.live.length, migrationHistory.length,
+    'the live renderer history matches the synthetic profile before unload handlers run');
   const legacyProfileBeforeMigration = await win.webContents.executeJavaScript(`({
     contentSource: localStorage.getItem('contentSource'),
     provider: localStorage.getItem('contentSourceProvider')
@@ -341,7 +469,7 @@ app.whenReady().then(async () => {
   const migrationReload = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
   win.webContents.reload();
   await migrationReload;
-  const migratedHistoryLabel = isPatchedOfficialProfile ? 'valid synthetic watch history persistence' : 'expired local proxy history migration';
+  const migratedHistoryLabel = expectsExpiredProxyHistoryMigration ? 'expired local proxy history migration' : 'valid synthetic watch history persistence';
   const migratedHistory = await waitFor(migratedHistoryLabel, async () => {
     const state = await win.webContents.executeJavaScript(`(() => {
       const entries = JSON.parse(localStorage.getItem('history') || '[]');
@@ -350,7 +478,7 @@ app.whenReady().then(async () => {
         continueCards: document.querySelectorAll('#continueRail .continue-card').length
       };
     })()`);
-    if (isPatchedOfficialProfile) {
+    if (!expectsExpiredProxyHistoryMigration) {
       return state.entries.length === 1 && state.entries[0]?.src === videoUrl
         && state.entries[0]?.progress === 41 && state.continueCards === 1 ? state : null;
     }
@@ -368,7 +496,7 @@ app.whenReady().then(async () => {
     })()`).catch(rendererError => ({ snapshotError: String(rendererError) }));
     throw new Error(`${error.message}; renderer errors: ${JSON.stringify(rendererErrors)}; renderer snapshot: ${JSON.stringify(diagnostic)}`);
   });
-  if (isPatchedOfficialProfile) {
+  if (!expectsExpiredProxyHistoryMigration) {
     assert.equal(migratedHistory.entries[0].episode.url, videoUrl,
       'valid synthetic playback metadata and its resume position survive startup');
   } else {
@@ -434,6 +562,98 @@ app.whenReady().then(async () => {
 
   await saveCapture('official-v058-weekly-schedule-sunday.png', '#scheduleSection');
 
+  if (!expectPatch01 && expectPatch02) {
+    testStage = 'Patch 02 standalone detail classification UI';
+    await win.webContents.executeJavaScript(`(() => {
+      const item = ${JSON.stringify(items.reanime)};
+      state.top = [item];
+      rememberAnime(item);
+      document.querySelector('#seeAllTop').click();
+      document.querySelector('#searchGrid .anime-card').click();
+    })()`);
+    await waitFor('Patch 02 standalone classification detail', () => win.webContents.executeJavaScript(
+      'Boolean(document.querySelector("#detailContent [data-adult-classification-panel]"))'
+    ));
+    const initialClassification = await win.webContents.executeJavaScript(`(() => {
+      const panel = document.querySelector('#detailContent [data-adult-classification-panel]');
+      const buttons = [...panel.querySelectorAll('[data-adult-classification-action]')];
+      return {
+        state: panel.dataset.classificationState,
+        action: panel.dataset.manualAction,
+        pressed: buttons.filter(button => button.getAttribute('aria-pressed') === 'true').map(button => button.dataset.adultClassificationAction),
+        minHeights: buttons.map(button => parseFloat(getComputedStyle(button).minHeight)),
+        fits: panel.scrollWidth <= panel.clientWidth
+      };
+    })()`);
+    assert.equal(initialClassification.action, 'auto');
+    assert.deepEqual(initialClassification.pressed, ['auto']);
+    assert.equal(initialClassification.fits, true);
+    if (process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1') {
+      assert.ok(initialClassification.minHeights.every(height => height >= 44),
+        `Patch 02 standalone detail actions have accessible targets (${initialClassification.minHeights.join(', ')}px)`);
+    }
+    await win.webContents.executeJavaScript("document.querySelector('#detailContent [data-adult-classification-action=\"exclude\"]').click()");
+    const excluded = await win.webContents.executeJavaScript(`(() => {
+      const panel = document.querySelector('#detailContent [data-adult-classification-panel]');
+      return { action: panel.dataset.manualAction, state: panel.dataset.classificationState,
+        saved: document.querySelector('[data-adult-classification-save]')?.textContent || '' };
+    })()`);
+    assert.deepEqual(excluded, { action: 'exclude', state: 'NOT_HENTAI', saved: '저장됨 · 이 작품에만 적용' });
+    await win.webContents.executeJavaScript("document.querySelector('#detailContent [data-adult-classification-action=\"auto\"]').click()");
+    const automaticAgain = await win.webContents.executeJavaScript(`(() => ({
+      action: document.querySelector('#detailContent [data-adult-classification-panel]')?.dataset.manualAction,
+      state: document.querySelector('#detailContent [data-adult-classification-panel]')?.dataset.classificationState,
+      pressed: [...document.querySelectorAll('#detailContent [data-adult-classification-action]')]
+        .filter(button => button.getAttribute('aria-pressed') === 'true').map(button => button.dataset.adultClassificationAction)
+    }))()`);
+    assert.deepEqual(automaticAgain, { action: 'auto', state: initialClassification.state, pressed: ['auto'] });
+    if (captureRoot) await saveCapture('patched-v058-detail-classification-controls.png', '#detailContent [data-adult-classification-panel]');
+
+    testStage = 'Patch 02 standalone catalogue UI';
+    const standaloneCatalogUi = await win.webContents.executeJavaScript(`(() => {
+      const rows = [
+        { ...${JSON.stringify(items.reanime)}, title: '합성 자동 분류 예시', adultCatalogManual: false, score: 8.7 },
+        { ...${JSON.stringify(items.miruro)}, title: '합성 직접 지정 예시', adultCatalogManual: true, score: 7.9 },
+        { ...${JSON.stringify(items.ohli24)}, title: '합성 확인 대기 예시', adultCatalogManual: false, score: 7.2 }
+      ];
+      adultCatalog.items = new Map(rows.map(item => [String(item.provider) + ':' + String(item.id), item]));
+      adultCatalog.started = true; adultCatalog.done = false; adultCatalog.loading = false; adultCatalog.error = false;
+      adultCatalog.metadataUnavailable = false; adultCatalog.metadataRetrying = false;
+      adultCatalog.metadataRetryTotal = 1; adultCatalog.metadataRetryCompleted = 0;
+      adultCatalog.metadataRetryItems = new Map([['synthetic-retry', rows[0]]]);
+      adultCatalog.metadataDiagnostics = []; adultCatalog.metadataRetryDiagnostics = [];
+      document.querySelector('#adultCatalogSearch').value = '';
+      document.querySelector('#adultCatalogSort').value = 'title';
+      renderAdultCatalog(); switchView('adultCatalog');
+      const actions = [...document.querySelectorAll('#adultCatalogMore,#adultCatalogMetadataRetry')]
+        .filter(button => !button.classList.contains('hidden'));
+      return { cards: document.querySelectorAll('#adultCatalogGrid .anime-card').length,
+        retryVisible: !document.querySelector('#adultCatalogMetadataRetry').classList.contains('hidden'),
+        state: document.querySelector('#adultCatalogStatus').dataset.state,
+        filterHeight: parseFloat(getComputedStyle(document.querySelector('#adultCatalogSearch')).minHeight),
+        actionHeights: actions.map(button => parseFloat(getComputedStyle(button).minHeight)),
+        viewport: document.documentElement.clientWidth, page: document.documentElement.scrollWidth };
+    })()`);
+    assert.equal(standaloneCatalogUi.cards, 3);
+    assert.equal(standaloneCatalogUi.retryVisible, true);
+    if (process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1') {
+      assert.ok(standaloneCatalogUi.filterHeight >= 44);
+      assert.ok(standaloneCatalogUi.actionHeights.every(height => height >= 44));
+      if (process.env.LILAC_FUNCTIONAL_VIEWPORT === 'mobile') {
+        assert.ok(standaloneCatalogUi.viewport <= 500);
+        assert.ok(standaloneCatalogUi.page <= standaloneCatalogUi.viewport + 1);
+      }
+    }
+    assert.deepEqual(blockedRequests, []);
+    assert.deepEqual(rendererErrors, []);
+    console.log('Patch 02 standalone smoke passed: detail classification controls, manual exclusion and return to automatic mode, 3 synthetic adult-catalog rows and retry affordance.');
+    console.log(`Renderer errors: ${rendererErrors.length}; blocked external request attempts: ${blockedRequests.length}; Electron paths isolated under ${tempRoot}.`);
+    if (captureRoot) console.log(`Functional GUI captures: ${captureRoot}`);
+    win.destroy();
+    app.quit();
+    return;
+  }
+
   testStage = 'integrated search race';
   await win.webContents.executeJavaScript(`(() => {
     const input = document.querySelector('#pageSearch');
@@ -441,7 +661,17 @@ app.whenReady().then(async () => {
     document.querySelector('#searchButton').click();
   })()`);
 
-  await waitFor('delayed title-variant lookup start', () => titleVariantSearchStarted && !titleVariantsResolved);
+  await waitFor('delayed title-variant lookup start', () => titleVariantSearchStarted && !titleVariantsResolved)
+    .catch(async error => {
+      const searchState = await win.webContents.executeJavaScript(`({
+        mode: state.contentSourceMode,
+        source: state.source,
+        input: document.querySelector('#pageSearch')?.value,
+        status: document.querySelector('#searchStatus')?.textContent,
+        cards: document.querySelectorAll('#searchGrid .anime-card').length
+      })`).catch(rendererError => ({ error: String(rendererError) }));
+      throw new Error(`${error.message}; renderer search: ${JSON.stringify(searchState)}; IPC: ${JSON.stringify(ipcCalls.map(call => call.channel))}`);
+    });
   const pendingVariantSearch = await win.webContents.executeJavaScript(`({
     cards: document.querySelectorAll('#searchGrid .anime-card').length,
     status: document.querySelector('#searchStatus')?.textContent || ''
@@ -462,6 +692,14 @@ app.whenReady().then(async () => {
       status: document.querySelector('#searchStatus')?.textContent || ''
     })`);
     return state.cards === 2 && state.status.includes('경합 확인 테스트') ? state : null;
+  }).catch(async error => {
+    const searchState = await win.webContents.executeJavaScript(`({
+      mode: state.contentSourceMode,
+      source: state.source,
+      status: document.querySelector('#searchStatus')?.textContent,
+      cards: [...document.querySelectorAll('#searchGrid .anime-card')].map(card => card.textContent.trim())
+    })`).catch(rendererError => ({ error: String(rendererError) }));
+    throw new Error(`${error.message}; renderer search: ${JSON.stringify(searchState)}; recent IPC: ${JSON.stringify(ipcCalls.slice(-20))}`);
   });
   assert.ok(replacementSearch.status.includes('경합 확인 테스트'));
   await waitFor('stale title variants completion', () => titleVariantsResolved);
@@ -520,27 +758,65 @@ app.whenReady().then(async () => {
       && group.sourceItems.some(item => item.provider === 'miruro')
       && group.sourceItems.some(item => item.provider === 'animenosub'));
     return state.cards === 2 && state.status.includes('제목 변형 검색') && state.providers.length === 6 && grouped ? state : null;
+  }).catch(async error => {
+    const searchState = await win.webContents.executeJavaScript(`({
+      query: document.querySelector('#pageSearch')?.value,
+      status: document.querySelector('#searchStatus')?.textContent,
+      cards: [...document.querySelectorAll('#searchGrid .anime-card')].map(card => ({ id: card.dataset.id, text: card.textContent.trim() })),
+      providers: [...document.querySelectorAll('#searchProviderFilters [data-provider]')].map(button => ({ provider: button.dataset.provider, state: button.dataset.state, text: button.textContent })),
+      groups: typeof currentSearchGroups !== 'undefined' ? currentSearchGroups.map(group => ({ key: group.groupKey, match: group.searchMatchKind, sources: group.sourceItems.map(item => ({ provider: item.provider, id: item.id, title: item.title, malId: item.malId, anilistId: item.anilistId })) })) : []
+    })`).catch(rendererError => ({ error: String(rendererError) }));
+    throw new Error(`${error.message}; renderer: ${JSON.stringify(searchState)}; recent IPC: ${JSON.stringify(ipcCalls.slice(-30))}`);
   });
   assert.equal(mergedVariantResults.groups.length, 2);
-  await saveCapture('patched-v058-integrated-search-grouped-results.png');
+  if (process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1') {
+    const searchUi = await win.webContents.executeJavaScript(`(() => {
+      const chip = document.querySelector('#searchProviderFilters .search-provider-chip');
+      const status = document.querySelector('#searchStatus');
+      return {
+        chipMinHeight: parseFloat(getComputedStyle(chip).minHeight),
+        statusText: status.textContent,
+        statusVisible: getComputedStyle(status).display !== 'none' && getComputedStyle(status).visibility !== 'hidden',
+        statusBorderLeftWidth: parseFloat(getComputedStyle(status).borderLeftWidth),
+        cards: document.querySelectorAll('#searchGrid .anime-card').length
+      };
+    })()`);
+    assert.ok(searchUi.chipMinHeight >= 40, `supplier filter target is at least 40px (${searchUi.chipMinHeight}px)`);
+    assert.ok(searchUi.statusText.includes('제목 변형 검색'), 'the current query remains visible in the search status');
+    assert.ok(searchUi.statusVisible, 'the search status remains visible in the patched renderer');
+    assert.equal(searchUi.statusBorderLeftWidth, 3);
+    assert.equal(searchUi.cards, 2);
+  }
+  await saveCapture('patched-v058-integrated-search-grouped-results.png', '#searchGrid .anime-card');
 
-  testStage = 'detail source picker';
+  testStage = 'detail source picker: Miruro filter click';
   await win.webContents.executeJavaScript(`document.querySelector('#searchProviderFilters [data-provider="miruro"]').click()`);
+  testStage = 'detail source picker: wait for provider-filtered result';
   const miruroView = await waitFor('Miruro provider filter', async () => win.webContents.executeJavaScript(`({
     cards: document.querySelectorAll('#searchGrid .anime-card').length,
     pressed: document.querySelector('#searchProviderFilters [data-provider="miruro"]')?.getAttribute('aria-pressed')
   })`));
   assert.deepEqual(miruroView, { cards: 1, pressed: 'true' });
 
-  await win.webContents.executeJavaScript(`document.querySelector('#searchGrid .anime-card').click()`);
+  testStage = 'detail source picker: open selected result';
+  const selectedResultId = await win.webContents.executeJavaScript("document.querySelector('#searchGrid .anime-card')?.dataset.id || ''");
+  assert.ok(selectedResultId, 'the filtered integrated-search result has a stable detail identifier');
+  await win.webContents.executeJavaScript(`(() => {
+    const card = [...document.querySelectorAll('#searchGrid .anime-card')]
+      .find(candidate => candidate.dataset.id === ${JSON.stringify(selectedResultId)});
+    if (!card) throw new Error('the filtered integrated-search card disappeared before detail activation');
+    card.click();
+  })()`);
+  testStage = 'detail source picker: wait for detail sources';
   await waitFor('detail source picker', () => win.webContents.executeJavaScript('Boolean(document.querySelector("#detailContent [data-provider-source]"))'))
     .catch(async error => {
       const detail = await win.webContents.executeJavaScript(`({
         open: document.querySelector('#detailDialog')?.open || false,
         content: document.querySelector('#detailContent')?.textContent?.trim() || '',
         sourceButtons: [...document.querySelectorAll('#detailContent [data-provider-source]')].map(button => ({id:button.dataset.providerSource,pressed:button.getAttribute('aria-pressed')})),
+        panel: Boolean(document.querySelector('#detailContent [data-adult-classification-panel]')),
         bridge: window.__dinoPatch03Bridge?.getSearchSnapshot?.() || []
-      })`);
+      })`).catch(rendererError => ({ snapshotError: String(rendererError) }));
       await saveCapture('official-v058-detail-failure.png');
       const detailCalls = ipcCalls.filter(call => call.channel === 'provider:detail');
       throw new Error(`${error.message}; detail=${JSON.stringify(detail)}; provider-detail-calls=${JSON.stringify(detailCalls)}; renderer-errors=${JSON.stringify(rendererErrors)}`);
@@ -552,13 +828,40 @@ app.whenReady().then(async () => {
   assert.equal(initialSelection.count, 3);
   assert.equal(initialSelection.selected, items.miruro.mal_id, 'details initially follow the active Miruro result filter');
   await saveCapture('patched-v058-official-detail-provider-picker.png');
+  const hasClassificationPanel = await win.webContents.executeJavaScript(
+    'Boolean(document.querySelector("#detailContent [data-adult-classification-panel]"))'
+  );
+  assert.equal(supportsPatch02Metadata, expectPatch02,
+    'Patch 02 retry metadata bridge matches the selected patch composition');
+  if (expectPatch02) assert.equal(hasClassificationPanel, true,
+    'Patch 02 composition retains its work detail classification panel');
+  if (expectPatch02 && process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1') {
+    const classificationUi = await win.webContents.executeJavaScript(`(() => {
+      const panel = document.querySelector('#detailContent [data-adult-classification-panel]');
+      const buttons = [...panel.querySelectorAll('[data-adult-classification-action]')];
+      return {
+        state: panel.dataset.classificationState,
+        manualAction: panel.dataset.manualAction,
+        buttonMinHeights: buttons.map(button => parseFloat(getComputedStyle(button).minHeight)),
+        pressedCount: buttons.filter(button => button.getAttribute('aria-pressed') === 'true').length,
+        panelFits: panel.scrollWidth <= panel.clientWidth
+      };
+    })()`);
+    assert.ok(classificationUi.buttonMinHeights.length === 3 && classificationUi.buttonMinHeights.every(height => height >= 44),
+      `classification controls have accessible targets (${classificationUi.buttonMinHeights.join(', ')}px)`);
+    assert.equal(classificationUi.pressedCount, 1);
+    assert.equal(classificationUi.panelFits, true);
+  }
+  if (hasClassificationPanel) await saveCapture('patched-v058-detail-classification-controls.png', '#detailContent [data-adult-classification-panel]');
 
   await win.webContents.executeJavaScript(`document.querySelector('#detailContent [data-provider-source="${items.reanime.mal_id}"]').click()`);
-  await waitFor('selected Re:Anime detail refresh', async () => win.webContents.executeJavaScript(`
-    ${isPatchedOfficialProfile
-      ? `document.querySelector('#detailContent [data-provider-source="${items.reanime.mal_id}"]')?.getAttribute('aria-pressed') === 'true'`
-      : `ipcCalls.some(call => call.channel === 'provider:detail' && call.args[0]?.provider === 'reanime')`}
-  `));
+  await waitFor('selected Re:Anime detail refresh', async () => {
+    const selected = await win.webContents.executeJavaScript(`
+      document.querySelector('#detailContent [data-provider-source="${items.reanime.mal_id}"]')?.getAttribute('aria-pressed') === 'true'
+    `);
+    const requestedDetail = ipcCalls.some(call => call.channel === 'provider:detail' && call.args[0]?.provider === 'reanime');
+    return selected && requestedDetail ? true : null;
+  });
   await waitFor('Re:Anime episode list', () => win.webContents.executeJavaScript('Boolean(document.querySelector("#detailContent .episode-btn"))'));
   await saveCapture('patched-v058-official-detail-reanime-episodes.png');
   await win.webContents.executeJavaScript('document.querySelector("#detailContent .episode-btn").click()');
@@ -652,7 +955,7 @@ app.whenReady().then(async () => {
   assert.ok(ipcCalls.some(call => call.channel === 'provider:detail' && call.args[0]?.provider === 'miruro'));
 
   let detailResumedPlayback = null;
-  if (!isPatchedOfficialProfile) {
+  if (supportsDetailResumeChoice) {
     testStage = 'packaged detail resume-choice UI';
     await win.webContents.executeJavaScript(`(async () => {
       const video = document.querySelector('#video');
@@ -682,7 +985,21 @@ app.whenReady().then(async () => {
       return primary && alternate && !alternate.classList.contains('hidden')
         ? { primary: primary.textContent.trim(), alternate: alternate.textContent.trim() }
         : null;
-    })()`));
+    })()`)).catch(async error => {
+      const detailState = await win.webContents.executeJavaScript(`(() => ({
+        open: document.querySelector('#detailDialog')?.open || false,
+        content: document.querySelector('#detailContent')?.textContent?.trim() || '',
+        play: document.querySelector('#detailContent .detail-play')?.textContent?.trim() || '',
+        alternateClass: document.querySelector('#detailContent .detail-resume-choice')?.className || '',
+        history: JSON.parse(localStorage.getItem('history') || '[]').map(item => ({ progress: item.progress, episode: item.episode, anime: item.anime })),
+        liveHistory: state.history.map(item => ({ progress: item.progress, episode: item.episode, anime: item.anime })),
+        known: knownAnime.get(${JSON.stringify(items.reanime.mal_id)}) || null,
+        resumeProbe: typeof resumeEpisode === 'function' && typeof knownAnime.get(${JSON.stringify(items.reanime.mal_id)}) === 'object'
+          ? resumeEpisode(knownAnime.get(${JSON.stringify(items.reanime.mal_id)}), [{ provider: 'reanime', id: 'ra-smoke-episode-1', animeId: 'ra-smoke', name: '1', number: 1, url: 'https://reanime.to/watch/ra-smoke?ep=1', playable: true }])
+          : null
+      }))()`).catch(rendererError => ({ snapshotError: String(rendererError) }));
+      throw new Error(`${error.message}; detail resume state: ${JSON.stringify(detailState)}; provider detail calls: ${JSON.stringify(ipcCalls.filter(call => call.channel === 'provider:detail').slice(-4))}; renderer errors: ${JSON.stringify(rendererErrors)}`);
+    });
     assert.match(detailResumeChoice.primary, /1화 처음부터/);
     assert.match(detailResumeChoice.alternate, /1화 이어보기/);
     await win.webContents.executeJavaScript(`(() => {
@@ -702,7 +1019,7 @@ app.whenReady().then(async () => {
       'the explicit detail choice resumes before the episode ends');
   }
 
-  if (!isPatchedOfficialProfile) {
+  if (supportsPlaybackDiagnostics) {
     testStage = 'privacy-filtered playback diagnostics';
     await win.webContents.executeJavaScript(`(() => {
       window.showPlayerFailure('합성 재생 실패', {
@@ -769,10 +1086,12 @@ app.whenReady().then(async () => {
   })()`);
   if (isPatchedOfficialProfile) {
     assert.ok(closeResumedProgress >= 50 && closeResumedProgress <= 54,
-      `the official source persists the last timeupdate progress near 52% (${closeResumedProgress}%)`);
-  } else {
+      `the target persists the most recent timeupdate near 52% (${closeResumedProgress}%)`);
+  } else if (supportsLiveProgressFlush) {
     assert.equal(closeResumedProgress, 52,
       'closing the Electron window flushes the live position instead of retaining the older saved value');
+  } else {
+    console.log(`LIVE_PROGRESS_CLOSE=NOT_TESTED; target ASAR does not register beforeunload/pagehide flush handlers (stored value after close: ${closeResumedProgress}%).`);
   }
   const persistedProfileAfterFlow = await win.webContents.executeJavaScript(`({
     theme: localStorage.getItem('theme'),
@@ -797,11 +1116,462 @@ app.whenReady().then(async () => {
   assert.deepEqual(persistedProfileAfterFlow.library, syntheticLibrary);
   assert.deepEqual(persistedProfileAfterFlow.seriesSubtitlePick, syntheticSeriesSubtitlePick);
 
+  if (expectPatch01) {
+    testStage = 'Korean query with trusted overseas-only title variant';
+    await win.webContents.executeJavaScript(`(() => {
+      switchView('search');
+      const input = document.querySelector('#pageSearch');
+      input.value = '해외 단독 검색';
+      document.querySelector('#searchButton').click();
+    })()`);
+    const overseasOnlyResults = await waitFor('trusted overseas-only variant result', async () => {
+      const state = await win.webContents.executeJavaScript(`({
+        cards: [...document.querySelectorAll('#searchGrid .anime-card')].map(card => ({ id: card.dataset.id, text: card.textContent.trim() })),
+        status: document.querySelector('#searchStatus')?.textContent || '',
+        providers: [...document.querySelectorAll('#searchProviderFilters [data-provider]')].map(button => ({ provider: button.dataset.provider, text: button.textContent }))
+      })`);
+      return state.cards.length === 1
+        && state.cards[0].id === 'miruro:mi-overseas-variant'
+        && state.cards[0].text.includes('English Variant')
+        && state.status.includes('1개 작품')
+        && state.providers.some(entry => entry.provider === 'miruro' && entry.text.includes('1'))
+        ? state : null;
+    }).catch(async error => {
+      const state = await win.webContents.executeJavaScript(`({
+        query: document.querySelector('#pageSearch')?.value,
+        status: document.querySelector('#searchStatus')?.textContent,
+        cards: [...document.querySelectorAll('#searchGrid .anime-card')].map(card => ({id:card.dataset.id,text:card.textContent.trim()})),
+        providers: [...document.querySelectorAll('#searchProviderFilters [data-provider]')].map(button => ({provider:button.dataset.provider,text:button.textContent}))
+      })`);
+      throw new Error(`${error.message}; overseas variant renderer state: ${JSON.stringify(state)}; recent IPC: ${JSON.stringify(ipcCalls.slice(-20))}`);
+    });
+    assert.equal(overseasOnlyResults.cards[0].id, 'miruro:mi-overseas-variant',
+      'the foreign-only provider result keeps its provider-qualified identity');
+    assert.ok(ipcCalls.some(call => call.channel === 'provider:catalog'
+      && call.args[0] === 'miruro' && call.args[1] === 'English Variant'),
+    'the Korean query actually runs the trusted foreign title variant against the overseas provider');
+    assert.ok(ipcCalls.some(call => call.channel === 'titles:variant-evidence'
+      && call.args[0] === '해외 단독 검색'), 'the renderer requests trusted title identity evidence');
+  }
+
+  if (expectPatch02 && (captureRoot || process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1')) {
+    const syntheticCatalogItems = [
+      { ...items.reanime, title: '합성 자동 분류 예시', title_english: 'Synthetic automatic example', adultCatalogManual: false, score: 8.7 },
+      { ...items.miruro, title: '합성 직접 지정 예시', title_english: 'Synthetic manual example', adultCatalogManual: true, score: 7.9 },
+      { ...items.ohli24, title: '합성 확인 대기 예시', title_english: 'Synthetic review example', adultCatalogManual: false, score: 7.2 }
+    ];
+    const catalogUi = await win.webContents.executeJavaScript(`(() => {
+      const rows = ${JSON.stringify(syntheticCatalogItems)};
+      adultCatalog.items = new Map(rows.map(item => [String(item.provider) + ':' + String(item.id), item]));
+      adultCatalog.started = true;
+      adultCatalog.done = false;
+      adultCatalog.loading = false;
+      adultCatalog.error = false;
+      adultCatalog.metadataUnavailable = false;
+      adultCatalog.metadataRetrying = false;
+      adultCatalog.metadataRetryTotal = 1;
+      adultCatalog.metadataRetryCompleted = 0;
+      adultCatalog.metadataRetryItems = new Map([['synthetic-retry', rows[0]]]);
+      adultCatalog.metadataDiagnostics = [];
+      adultCatalog.metadataRetryDiagnostics = [];
+      document.querySelector('#adultCatalogSearch').value = '';
+      document.querySelector('#adultCatalogSort').value = 'title';
+      renderAdultCatalog();
+      switchView('adultCatalog');
+      return {
+        cards: document.querySelectorAll('#adultCatalogGrid .anime-card').length,
+        state: document.querySelector('#adultCatalogStatus').dataset.state,
+        pending: document.querySelector('#adultCatalogMetadataRetry').classList.contains('hidden') === false,
+        progressHidden: document.querySelector('#adultCatalogProgress')?.classList.contains('hidden') ?? true,
+        viewportWidth: document.documentElement.clientWidth,
+        pageWidth: document.documentElement.scrollWidth,
+        filterHeight: parseFloat(getComputedStyle(document.querySelector('#adultCatalogSearch')).minHeight),
+        actionHeights: [...document.querySelectorAll('#adultCatalogMore,#adultCatalogMetadataRetry')]
+          .filter(button => !button.classList.contains('hidden'))
+          .map(button => parseFloat(getComputedStyle(button).minHeight))
+      };
+    })()`);
+    assert.equal(catalogUi.cards, 3, 'the isolated Patch 02 UI fixture renders all synthetic catalog items');
+    assert.equal(catalogUi.pending, true, 'the isolated Patch 02 UI shows the explicit metadata retry action');
+    if (process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1') {
+      assert.equal(catalogUi.state, 'warning');
+      assert.equal(catalogUi.progressHidden, true, 'an idle retry queue does not show a misleading active progress bar');
+      assert.ok(catalogUi.filterHeight >= 44, 'the adult catalog filter has an accessible click target');
+      assert.ok(catalogUi.actionHeights.every(height => height >= 44), 'visible adult catalog actions have accessible click targets');
+      if (process.env.LILAC_FUNCTIONAL_VIEWPORT === 'mobile') {
+        assert.ok(catalogUi.viewportWidth <= 500, `mobile viewport active (${catalogUi.viewportWidth}px)`);
+        assert.ok(catalogUi.pageWidth <= catalogUi.viewportWidth + 1, `adult catalog has no horizontal overflow (${catalogUi.pageWidth}px)`);
+      }
+    }
+    if (captureRoot) {
+      const captureName = process.env.LILAC_FUNCTIONAL_VIEWPORT === 'mobile'
+        ? 'patched-v058-adult-catalog-synthetic-fixture-mobile.png'
+        : 'patched-v058-adult-catalog-synthetic-fixture.png';
+      await saveCapture(captureName, '#adultCatalogView .catalog-filter-fields');
+    }
+    else await new Promise(resolve => setTimeout(resolve, 350));
+    const adultCatalogPaint = await win.webContents.executeJavaScript(`(() => {
+      const view = document.querySelector('#adultCatalogView');
+      const filter = view.querySelector('.catalog-filter-fields');
+      const card = view.querySelector('.anime-card');
+      const rect = node => {
+        const box = node.getBoundingClientRect();
+        return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
+      };
+      return {
+        activeView: document.querySelector('.view.active')?.id || '',
+        viewClass: view.className,
+        display: getComputedStyle(view).display,
+        visibility: getComputedStyle(view).visibility,
+        opacity: getComputedStyle(view).opacity,
+        viewport: { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
+        viewRect: rect(view), filterRect: rect(filter), cardRect: card ? rect(card) : null,
+        cards: view.querySelectorAll('.anime-card').length
+      };
+    })()`);
+    if (captureRoot) fs.writeFileSync(path.join(captureRoot, 'adult-catalog-paint.json'), JSON.stringify(adultCatalogPaint, null, 2), { flag: 'wx' });
+    if (process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1') {
+      assert.equal(adultCatalogPaint.activeView, 'adultCatalogView');
+      assert.equal(adultCatalogPaint.display, 'block');
+      assert.equal(adultCatalogPaint.visibility, 'visible');
+      if (captureRoot) assert.ok(Number(adultCatalogPaint.opacity) > .98);
+      assert.ok(adultCatalogPaint.cardRect?.height > 0, 'the synthetic adult catalog card is painted');
+    }
+  }
+
+  if (process.env.LILAC_FUNCTIONAL_MEASURE_UI === '1') {
+    testStage = 'actual Electron renderer UI scaling measurements';
+    const rendererMetric = () => {
+      const metric = app.getAppMetrics().find(entry => entry.pid === win.webContents.getOSProcessId());
+      return metric ? { type: metric.type, memory: metric.memory, cpu: metric.cpu } : null;
+    };
+    const rendererBefore = rendererMetric();
+    const renderMetrics = await win.webContents.executeJavaScript(`(() => {
+      const quantile = (values, q) => {
+        const sorted = [...values].sort((a, b) => a - b);
+        return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * q))] || 0;
+      };
+      const benchmark = (count, render, afterRender) => {
+        for (let warmup = 0; warmup < 2; warmup++) { render(); afterRender(); }
+        const samples = [];
+        for (let run = 0; run < 9; run++) {
+          const start = performance.now();
+          render();
+          afterRender();
+          samples.push(performance.now() - start);
+        }
+        return {
+          count,
+          medianMs: Number(quantile(samples, .5).toFixed(3)),
+          p95Ms: Number(quantile(samples, .95).toFixed(3)),
+          samplesMs: samples.map(value => Number(value.toFixed(3)))
+        };
+      };
+      const makeItem = (index, prefix) => ({
+        provider: 'rean', id: prefix + index, mal_id: 'rean:' + prefix + index,
+        title: '성능 측정 작품 ' + String(index + 1).padStart(4, '0'),
+        title_korean: '성능 측정 작품 ' + String(index + 1).padStart(4, '0'),
+        title_english: 'Renderer sample ' + String(index + 1).padStart(4, '0'),
+        year: 2024, type: 'TV', score: 8.1, episodeCount: 12, latestEpisodeNumber: 0
+      });
+      const searchGrid = document.querySelector('#searchGrid');
+      const search = [];
+      const catalog = [];
+      const retry = [];
+      for (const count of [100, 500, 1000]) {
+        const searchRows = Array.from({ length: count }, (_, index) => makeItem(index, 'search-'));
+        search.push(benchmark(count,
+          () => renderCards('#searchGrid', searchRows),
+          () => void searchGrid.offsetHeight));
+
+        adultCatalog.items = new Map(Array.from({ length: count }, (_, index) => {
+          const item = makeItem(index, 'catalog-');
+          item.adultCatalogManual = index % 17 === 0;
+          return [item.provider + ':' + item.id, item];
+        }));
+        adultCatalog.metadataRetryItems = new Map();
+        adultCatalog.metadataRetrySelection = new Set();
+        adultCatalog.started = true;
+        adultCatalog.done = true;
+        adultCatalog.loading = false;
+        adultCatalog.error = false;
+        adultCatalog.metadataUnavailable = false;
+        document.querySelector('#adultCatalogSearch').value = '';
+        document.querySelector('#adultCatalogSort').value = 'title';
+        const catalogGrid = document.querySelector('#adultCatalogGrid');
+        const catalogMetric = benchmark(count,
+          () => renderAdultCatalog(),
+          () => void catalogGrid.offsetHeight);
+        catalogMetric.visibleCards = catalogGrid.children.length;
+        catalogMetric.pageCount = adultCatalog.displayPageCount;
+        catalogMetric.pageLabel = document.querySelector('#adultCatalogPageStatus').textContent;
+        if (adultCatalog.displayPageCount > 1) {
+          document.querySelector('#adultCatalogNext').click();
+          catalogMetric.nextPageCards = catalogGrid.children.length;
+          catalogMetric.nextPageLabel = document.querySelector('#adultCatalogPageStatus').textContent;
+          document.querySelector('#adultCatalogPrevious').click();
+        } else catalogMetric.nextPageCards = catalogGrid.children.length;
+        catalogMetric.gridDomElements = catalogGrid.querySelectorAll('*').length;
+        if (count === 1000) {
+          adultCatalog.displayPage = adultCatalog.displayPageCount - 1;
+          renderAdultCatalog();
+          document.querySelector('#adultCatalogSearch').value = '성능 측정 작품 1000';
+          renderAdultCatalog();
+          catalogMetric.filterResetPage = adultCatalog.displayPage;
+          catalogMetric.filterResultCards = catalogGrid.children.length;
+          document.querySelector('#adultCatalogSearch').value = '';
+          renderAdultCatalog();
+        }
+        catalog.push(catalogMetric);
+
+        adultCatalog.items = new Map([["rean:catalog-small", makeItem(0, 'catalog-small-')]]);
+        adultCatalog.metadataRetryItems = new Map(Array.from({ length: count }, (_, index) => {
+          const item = makeItem(index, 'retry-');
+          item.title = '재확인 대기 ' + String(index + 1).padStart(4, '0');
+          item.title_korean = item.title;
+          return ['retry:' + index, item];
+        }));
+        adultCatalog.metadataRetrySelection = new Set();
+        adultCatalog.metadataRetryPage = 0;
+        adultCatalog.metadataRetryFilter = '';
+        const retryList = document.querySelector('#adultCatalogRetryQueueList');
+        retry.push(benchmark(count,
+          () => renderAdultCatalogRetryQueue(''),
+          () => void retryList.offsetHeight));
+        const filter = benchmark(count,
+          () => renderAdultCatalogRetryQueue('재확인 대기'),
+          () => void retryList.offsetHeight);
+        retry[retry.length - 1].filterMedianMs = filter.medianMs;
+        retry[retry.length - 1].filterP95Ms = filter.p95Ms;
+
+        adultCatalog.metadataRetryFilter = '';
+        adultCatalog.metadataRetryPage = 0;
+        renderAdultCatalogRetryQueue('');
+        const next = document.querySelector('#adultCatalogRetryNext');
+        const pageSamples = [];
+        for (let run = 0; run < 9; run++) {
+          adultCatalog.metadataRetryPage = 0;
+          renderAdultCatalogRetryQueue('');
+          const start = performance.now();
+          next.click();
+          void retryList.offsetHeight;
+          pageSamples.push(performance.now() - start);
+        }
+        retry[retry.length - 1].pageClickMedianMs = Number(quantile(pageSamples, .5).toFixed(3));
+        retry[retry.length - 1].pageCount = adultCatalog.metadataRetryPageCount;
+        retry[retry.length - 1].visibleRows = retryList.children.length;
+      }
+      const results = {
+        viewport: { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
+        search, catalog, retry,
+        renderedCardLimit: adultCatalog.displayPageSize,
+        finalDomElementCount: document.getElementsByTagName('*').length,
+        heapUsedBytes: performance.memory?.usedJSHeapSize ?? null,
+        heapLimitBytes: performance.memory?.jsHeapSizeLimit ?? null
+      };
+      return results;
+    })()`);
+    const navigationMetrics = await win.webContents.executeJavaScript(`(async () => {
+      const counts = { cycles: 30, listenerAddCalls: 0, listenerRemoveCalls: 0,
+        mutationObserverCreated: 0, mutationObserverObserveCalls: 0,
+        mutationObserverDisconnectCalls: 0, observedTargetsActive: 0 };
+      const originalAdd = EventTarget.prototype.addEventListener;
+      const originalRemove = EventTarget.prototype.removeEventListener;
+      const NativeMutationObserver = window.MutationObserver;
+      EventTarget.prototype.addEventListener = function(type, listener, options) {
+        counts.listenerAddCalls++;
+        return originalAdd.call(this, type, listener, options);
+      };
+      EventTarget.prototype.removeEventListener = function(type, listener, options) {
+        counts.listenerRemoveCalls++;
+        return originalRemove.call(this, type, listener, options);
+      };
+      window.MutationObserver = class extends NativeMutationObserver {
+        constructor(callback) {
+          super(callback);
+          counts.mutationObserverCreated++;
+          this.__dinoObservedTargets = new Set();
+        }
+        observe(target, options) {
+          counts.mutationObserverObserveCalls++;
+          if (!this.__dinoObservedTargets.has(target)) {
+            this.__dinoObservedTargets.add(target);
+            counts.observedTargetsActive++;
+          }
+          return super.observe(target, options);
+        }
+        disconnect() {
+          counts.mutationObserverDisconnectCalls++;
+          counts.observedTargetsActive -= this.__dinoObservedTargets.size;
+          this.__dinoObservedTargets.clear();
+          return super.disconnect();
+        }
+      };
+      const search = document.querySelector('.nav[data-view="search"]');
+      const catalog = document.querySelector('.nav[data-view="adultCatalog"]');
+      const before = document.getElementsByTagName('*').length;
+      const heapBefore = performance.memory?.usedJSHeapSize ?? null;
+      let state = 'measured';
+      let elapsedMs = 0;
+      let measuredScrollCallCount = 0;
+      let scrollCacheProbe = { state: 'not-run' };
+      const searchClickSamples = [];
+      const catalogClickSamples = [];
+      const scrollCalls = [];
+      const quantile = (values, q) => {
+        const sorted = [...values].sort((a, b) => a - b);
+        return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * q))] || 0;
+      };
+      const main = document.querySelector('main');
+      const nativeMainScrollTo = main?.scrollTo?.bind(main);
+      if (main && nativeMainScrollTo) main.scrollTo = (...args) => {
+        const began = performance.now();
+        const beforeTop = main.scrollTop;
+        const result = nativeMainScrollTo(...args);
+        scrollCalls.push({
+          elapsedMs: performance.now() - began,
+          behavior: typeof args[0] === 'object' ? args[0]?.behavior || 'auto' : 'coordinates',
+          beforeTop,
+          requestedTop: typeof args[0] === 'object' ? args[0]?.top ?? null : args[1] ?? null,
+          afterTop: main.scrollTop
+        });
+        return result;
+      };
+      const start = performance.now();
+      try {
+        if (!search || !catalog) state = 'required navigation tabs unavailable';
+        else {
+          for (let warmup = 0; warmup < 3; warmup++) {
+            search.click();
+            catalog.click();
+          }
+          for (let cycle = 0; cycle < counts.cycles; cycle++) {
+            let clickStart = performance.now();
+            search.click();
+            searchClickSamples.push(performance.now() - clickStart);
+            clickStart = performance.now();
+            catalog.click();
+            catalogClickSamples.push(performance.now() - clickStart);
+          }
+          elapsedMs = performance.now() - start;
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          measuredScrollCallCount = scrollCalls.length;
+          const scrollRange = main ? Math.max(0, main.scrollHeight - main.clientHeight) : 0;
+          if (main && scrollRange > 1 && Number.isFinite(main.__dinoMainScrollTop)) {
+            const restoredTop = main.scrollTop;
+            const requestedProbeTop = Math.min(48, scrollRange);
+            main.scrollTop = requestedProbeTop;
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const trackedProbeTop = main.__dinoMainScrollTop;
+            const firstProbeCall = scrollCalls.length;
+            search.click();
+            const resetCalls = scrollCalls.slice(firstProbeCall);
+            scrollCacheProbe = {
+              state: 'measured',
+              requestedProbeTop,
+              trackedProbeTop,
+              resetCalls: resetCalls.length,
+              resetBeforeTop: resetCalls[0]?.beforeTop ?? null,
+              resetTargetTop: resetCalls[0]?.requestedTop ?? null,
+              cachedAfterReset: main.__dinoMainScrollTop
+            };
+            main.scrollTop = restoredTop;
+            main.__dinoMainScrollTop = restoredTop;
+            await new Promise(resolve => requestAnimationFrame(resolve));
+          } else {
+            scrollCacheProbe = { state: 'main-view-not-scrollable' };
+          }
+        }
+      } finally {
+        EventTarget.prototype.addEventListener = originalAdd;
+        EventTarget.prototype.removeEventListener = originalRemove;
+        window.MutationObserver = NativeMutationObserver;
+        if (main && nativeMainScrollTo) main.scrollTo = nativeMainScrollTo;
+      }
+      counts.state = state;
+      counts.elapsedMs = Number(elapsedMs.toFixed(3));
+      counts.searchClickMedianMs = Number(quantile(searchClickSamples, .5).toFixed(3));
+      counts.searchClickP95Ms = Number(quantile(searchClickSamples, .95).toFixed(3));
+      counts.catalogClickMedianMs = Number(quantile(catalogClickSamples, .5).toFixed(3));
+      counts.catalogClickP95Ms = Number(quantile(catalogClickSamples, .95).toFixed(3));
+      counts.scrollCacheProbe = scrollCacheProbe;
+      const measuredScrollCalls = scrollCalls.slice(0, measuredScrollCallCount);
+      counts.mainScrollCalls = measuredScrollCalls.length;
+      counts.mainScrollMedianMs = Number(quantile(measuredScrollCalls.map(call => call.elapsedMs), .5).toFixed(3));
+      counts.mainScrollP95Ms = Number(quantile(measuredScrollCalls.map(call => call.elapsedMs), .95).toFixed(3));
+      counts.mainScrollByBehavior = Object.fromEntries([...new Set(measuredScrollCalls.map(call => call.behavior))]
+        .map(behavior => [behavior, measuredScrollCalls.filter(call => call.behavior === behavior).length]));
+      counts.mainScrollTopBefore = [...new Set(measuredScrollCalls.map(call => Math.round(call.beforeTop)))];
+      counts.mainScrollRequestedTop = [...new Set(measuredScrollCalls.map(call => call.requestedTop))];
+      counts.mainScrollAlreadyAtTarget = measuredScrollCalls.filter(call => call.requestedTop != null
+        && Math.abs(call.beforeTop - call.requestedTop) < 1).length;
+      counts.mainScrollUnnecessarySmoothCalls = measuredScrollCalls.filter(call => call.behavior === 'smooth'
+        && call.requestedTop != null && Math.abs(call.beforeTop - call.requestedTop) < 1).length;
+      counts.domElementsBefore = before;
+      counts.domElementsAfter = document.getElementsByTagName('*').length;
+      counts.heapUsedBeforeBytes = heapBefore;
+      counts.heapUsedAfterBytes = performance.memory?.usedJSHeapSize ?? null;
+      return counts;
+    })()`);
+    const rendererAfter = rendererMetric();
+    const cpuDeltaSeconds = rendererBefore?.cpu?.cumulativeCPUUsage != null
+      && rendererAfter?.cpu?.cumulativeCPUUsage != null
+      ? Number((rendererAfter.cpu.cumulativeCPUUsage - rendererBefore.cpu.cumulativeCPUUsage).toFixed(3)) : null;
+    const result = { source: asarPath, rendererBefore, renderer: renderMetrics,
+      navigation: navigationMetrics, rendererAfter, cpuDeltaSeconds };
+    assert.ok(renderMetrics.catalog.every(entry => entry.visibleCards === Math.min(entry.count, renderMetrics.renderedCardLimit)),
+      'classification list renderer only materializes the current 80-item page');
+    const largeCatalog = renderMetrics.catalog.find(entry => entry.count === 1000);
+    assert.equal(navigationMetrics.mainScrollUnnecessarySmoothCalls, 0,
+      'tab navigation must not start a smooth scroll when the main view is already at the requested scroll position');
+    assert.equal(navigationMetrics.scrollCacheProbe?.state, 'measured',
+      'the scroll cache is tested from an actual non-zero main scroll position');
+    assert.equal(navigationMetrics.scrollCacheProbe?.trackedProbeTop, navigationMetrics.scrollCacheProbe?.requestedProbeTop,
+      'a user scroll event updates the cached position');
+    assert.equal(navigationMetrics.scrollCacheProbe?.resetCalls, 1,
+      'leaving a scrolled view requests exactly one scroll-to-top');
+    assert.ok(navigationMetrics.scrollCacheProbe?.resetBeforeTop > 0,
+      'the reset is requested while the main view is actually scrolled');
+    assert.equal(navigationMetrics.scrollCacheProbe?.resetTargetTop, 0,
+      'the navigation reset still targets the top of the view');
+    assert.equal(navigationMetrics.scrollCacheProbe?.cachedAfterReset, 0,
+      'the cached position is reset after the navigation scroll starts');
+    assert.ok(navigationMetrics.listenerAddCalls <= 1,
+      'tab navigation does not duplicate the passive main-scroll cache listener');
+    assert.equal(navigationMetrics.listenerRemoveCalls, 0,
+      'the single scroll cache listener remains attached to the persistent main element');
+    assert.equal(largeCatalog?.pageCount, 13, 'the full 1,000-item catalog remains reachable across 13 pages');
+    assert.equal(largeCatalog?.nextPageCards, 80, 'next-page navigation renders the next catalog page');
+    assert.equal(largeCatalog?.filterResetPage, 0, 'changing the title filter returns to the first page');
+    assert.equal(largeCatalog?.filterResultCards, 1, 'the title filter still searches the full catalog');
+    if (captureRoot) {
+      fs.writeFileSync(path.join(captureRoot, 'electron-renderer-scaling.json'), JSON.stringify(result, null, 2), { flag: 'wx' });
+      await win.webContents.executeJavaScript(`(() => {
+        adultCatalog.items = new Map([['rean:ui-sample', { provider: 'rean', id: 'ui-sample', mal_id: 'rean:ui-sample', title: '합성 분류 화면 예시', title_korean: '합성 분류 화면 예시', title_english: 'Synthetic catalog screen sample', year: 2024, type: 'TV', score: 8.2 }]]);
+        adultCatalog.metadataRetryItems = new Map(Array.from({ length: 1000 }, (_, index) => {
+          const title = '재확인 대기 ' + String(index + 1).padStart(4, '0');
+          return ['retry:' + index, { provider: 'rean', id: 'retry-' + index, mal_id: 'rean:retry-' + index, title, title_korean: title }];
+        }));
+        adultCatalog.metadataRetrySelection = new Set();
+        adultCatalog.metadataRetryPage = 0;
+        adultCatalog.metadataRetryFilter = '';
+        document.querySelector('#adultCatalogSearch').value = '';
+        document.querySelector('#adultCatalogSort').value = 'title';
+        renderAdultCatalog();
+        const queue = document.querySelector('#adultCatalogRetryQueue');
+        queue.open = true;
+        switchView('adultCatalog');
+      })()`);
+      await saveCapture('patched-v058-adult-catalog-retry-queue-1000.png', '#adultCatalogRetryQueue');
+    }
+    console.log(`ELECTRON_RENDERER_SCALING=${JSON.stringify(result)}`);
+  }
+
   assert.deepEqual(blockedRequests, [], `unexpected external request attempts were blocked: ${blockedRequests.join(', ')}`);
   assert.deepEqual(rendererErrors, [], `renderer console errors: ${rendererErrors.join('; ')}`);
   const searchCalls = ipcCalls.filter(call => ['provider:catalog', 'catalog:search-korean', 'linkkf:search'].includes(call.channel));
   assert.ok(searchCalls.length >= 8, `synthetic provider search calls recorded (${searchCalls.length})`);
-  console.log(`Phase 1 smoke passed (${sourceProfile}): ${isPatchedOfficialProfile ? 'valid synthetic watch-history persistence' : 'expired proxy history preservation'}, integrated search, source picker, local episode playback, active Korean VTT, saved progress and continue-watch resume, ${isPatchedOfficialProfile ? 'official detail resume-choice and diagnostic-copy UI not present and not tested' : '96% detail start-over/continue choice and privacy-filtered diagnostic copy'}, live progress flush on Electron window close.`);
+  console.log(`Phase 1 smoke passed (${sourceProfile}): ${isPatchedOfficialProfile ? 'valid synthetic watch-history persistence' : (supportsExpiredProxyHistoryMigration ? 'expired proxy history migration' : 'valid synthetic history persistence')}, integrated search, source picker, local episode playback, active Korean VTT, saved progress and continue-watch resume, ${supportsDetailResumeChoice ? 'detail resume-choice UI' : 'detail resume-choice UI absent in this ASAR and not tested'}, ${supportsPlaybackDiagnostics ? 'privacy-filtered playback diagnostics' : 'playback diagnostics UI absent in this ASAR and not tested'}, ${supportsLiveProgressFlush ? 'live progress flush on Electron window close' : 'live progress flush is not provided by this ASAR and was not tested'}.`);
   console.log(`Synthetic search IPC calls: ${searchCalls.length}; provider resolve calls: ${ipcCalls.filter(call => call.channel === 'provider:resolve').length}; saved progress: ${savedProgress.progress}%; resumed at: ${resumedPlayback.currentTime.toFixed(2)}s.`);
   if (detailResumedPlayback) console.log(`Detail alternate resume position: ${detailResumedPlayback.currentTime.toFixed(2)}s / ${detailResumedPlayback.duration.toFixed(2)}s.`);
   console.log(`Window-close resume position: ${closeResumedProgress}% (current playback was ${closeTime.currentTime.toFixed(2)}s / ${closeTime.duration.toFixed(2)}s).`);

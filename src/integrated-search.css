@@ -525,3 +525,94 @@
   line-height:1.5;
   overflow-wrap:anywhere
 }
+
+/* v0.2.4: make patched search states and supplier controls easier to scan
+   while keeping LilacAnime's existing panels, type, and lilac focus language. */
+#searchStatus.result-status{
+  box-sizing:border-box;
+  display:block;
+  max-width:76ch;
+  min-height:40px;
+  margin:8px 0 14px;
+  padding:9px 12px;
+  border:1px solid var(--line);
+  border-left:3px solid color-mix(in srgb,var(--lilac) 78%,var(--line));
+  border-radius:9px;
+  background:color-mix(in srgb,var(--panel) 92%,var(--lilac) 8%);
+  color:var(--muted);
+  font-size:12px;
+  line-height:1.55;
+  overflow-wrap:anywhere
+}
+#searchStatus[data-state="loading"]{border-left-color:var(--lilac2);color:var(--text)}
+#searchStatus[data-state="warning"]{border-left-color:#c28c45}
+#searchStatus[data-state="error"]{border-left-color:#c65b69;color:var(--text)}
+#searchStatus[data-state="ready"]{border-left-color:color-mix(in srgb,var(--lilac) 72%,var(--line))}
+#searchProviderFilters{
+  align-items:center;
+  gap:8px;
+  margin:0 0 18px
+}
+#searchProviderFilters .search-provider-chip{
+  box-sizing:border-box;
+  display:inline-flex;
+  min-height:40px;
+  align-items:center;
+  justify-content:center;
+  padding:7px 13px;
+  border-radius:999px;
+  font-size:12px;
+  line-height:1.25;
+  white-space:nowrap
+}
+#searchProviderFilters .search-provider-chip[data-state="failed"],
+#searchProviderFilters .search-provider-chip[data-state="partial"]{
+  border-color:color-mix(in srgb,#c65b69 55%,var(--line));
+  color:color-mix(in srgb,#c65b69 78%,var(--text))
+}
+#searchGrid .anime-card h3{
+  display:-webkit-box;
+  min-height:2.8em;
+  overflow:hidden;
+  overflow-wrap:anywhere;
+  line-height:1.4;
+  text-overflow:ellipsis;
+  white-space:normal;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:2
+}
+#searchProviderFilters .search-provider-chip:focus-visible,
+.detail-source-picker .dino-source-heading-actions > button:focus-visible,
+.detail-source-picker .dino-provider-retry:focus-visible,
+.detail-source-picker .dino-diagnostics-panel button:focus-visible{
+  outline:2px solid var(--lilac);
+  outline-offset:3px
+}
+.detail-source-picker .dino-source-heading-actions > button,
+.detail-source-picker .dino-provider-retry,
+.detail-source-picker .dino-diagnostics-panel button,
+.detail-source-picker .dino-work-title-save,
+.detail-source-picker .dino-work-title-reset,
+.detail-source-picker .dino-accent-switch{
+  box-sizing:border-box;
+  min-height:40px;
+  padding:8px 12px;
+  font-size:12px;
+  line-height:1.35
+}
+.detail-source-picker .dino-source-heading-actions > button[aria-pressed="true"]{
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--lilac) 32%,transparent)
+}
+.detail-source-picker .source-search-note,
+.detail-source-picker .dino-source-hint{
+  font-size:11px;
+  line-height:1.55
+}
+@media(max-width:650px){
+  #searchProviderFilters{gap:7px;padding:5px 2px 10px}
+  #searchProviderFilters .search-provider-chip{min-height:42px;padding-inline:14px}
+  .detail-source-picker .dino-source-heading-actions > button{min-height:42px}
+}
+@media(prefers-reduced-motion:reduce){
+  #searchProviderFilters .search-provider-chip{transition:none}
+}

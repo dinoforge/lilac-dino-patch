@@ -6,6 +6,8 @@ mod asar;
 mod bundle_preview;
 #[path = "../src/patch_set.rs"]
 mod patch_set;
+#[path = "../src/patch03_registry.rs"]
+mod patch03_registry;
 #[path = "../src/transaction.rs"]
 mod transaction;
 

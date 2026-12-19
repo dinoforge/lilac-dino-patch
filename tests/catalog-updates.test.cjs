@@ -36,7 +36,10 @@ test('Korean provider search fallback uses bounded title-confirmed fragments for
   const start = main.indexOf('const hasHangul=');
   const end = main.indexOf('\nasync function englishTitleFor', start);
   assert.ok(start >= 0 && end > start, 'Missing normalized Korean search helper');
-  const context = vm.createContext({});
+  const context = vm.createContext({
+    throwIfProviderSearchAborted(signal) { if (signal?.aborted) { const error = new Error('cancelled'); error.name = 'AbortError'; throw error; } },
+    providerSearchAbortError() { const error = new Error('cancelled'); error.name = 'AbortError'; return error; }
+  });
   vm.runInContext(`${main.slice(start, end)}\nglobalThis.search = searchIgnoringSpaces;`, context);
 
   const queries = [];
@@ -53,8 +56,8 @@ test('Korean provider search fallback uses bounded title-confirmed fragments for
   assert.deepEqual(queries, ['장송의', '송의프', '프리렌']);
   assert.equal(results.length, 1);
   assert.equal(results[0].mal_id, 'series-1');
-  assert.ok(main.includes('searchIgnoringSpaces(query,async keyword=>(await boards(keyword)).data,item=>[item.title])'));
-  assert.ok(main.includes('searchIgnoringSpaces(query,async text=>linkaniItems(await linkaniFetch(searchUrl(text))),item=>[item.title])'));
+  assert.ok(main.includes("searchIgnoringSpaces(query,async keyword=>(await boards(keyword)).data,item=>[item.title],{signal})"));
+  assert.ok(main.includes("searchIgnoringSpaces(query,async text=>linkaniItems(await linkaniFetch(searchUrl(text),{signal})),item=>[item.title],{signal})"));
 
   let latinCalls = 0;
   assert.equal((await context.search('Frieren', async () => { latinCalls++; return []; }, item => [item.title])).length, 0);
@@ -160,7 +163,9 @@ test('recent update sort is wired only through the existing source catalog loade
   assert.ok(main.includes("if(sort==='updated')return catalogUpdates.page(provider,offset);"));
   assert.ok(main.includes("updatedAt:a.episode?.aired||''"));
   assert.ok(main.includes("if (sort && !query) return sortedCatalog(provider, String(sort), offset);"));
-  assert.ok(preload.includes("providerCatalog: (provider, query = '', offset = 0, sort = '')"));
+  assert.ok(preload.includes("function providerCatalog(provider, query = '', offset = 0, sort = '', options = {})"));
+  assert.ok(preload.includes("ipcRenderer.send('dino:search:cancel', channel, requestId)"));
+  assert.ok(main.includes("installCancelableIpc({ ipcMain, fetchTargets: [globalThis, net], maxConcurrent: 6 })"));
 });
 
 test('the renderer update feed exposes only supported sources and keeps Linkkf outside it', () => {

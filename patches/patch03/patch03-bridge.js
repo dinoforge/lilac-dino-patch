@@ -71,6 +71,7 @@
   let resultStatuses = [];
   let currentFilter = 'all';
   let searchSequence = 0;
+  let activeSearchController = null;
   let detailSequence = 0;
   let currentQuery = '';
   let filterRoot = document.querySelector('#searchProviderFilters');
@@ -88,7 +89,8 @@
   const detailRejectionReasons = new Map();
   const detailedIdentityCache = new Map();
   const SEARCH_CACHE_TTL_MS = 90 * 1000;
-  function cachedCatalog(provider, query, offset = undefined) {
+  function cachedCatalog(provider, query, offset = undefined, options = {}) {
+    if (options?.signal) return window.lilac.providerCatalog(provider, query, offset, '', options);
     const key = JSON.stringify([provider, String(query || ''), offset ?? null]);
     const cached = catalogRequestCache.get(key);
     if (cached && Date.now() - cached.at < SEARCH_CACHE_TTL_MS) return cached.promise;
@@ -964,6 +966,9 @@
     if (!integratedMode()) return officialSearch.call(this, query);
     query = String(query || '').trim();
     if (!query) return;
+    activeSearchController?.abort();
+    const searchController = new AbortController();
+    activeSearchController = searchController;
     const sequence = ++searchSequence;
     currentQuery = query;
     currentFilter = 'all';
@@ -994,6 +999,7 @@
         const status = document.querySelector('#searchStatus');
         if (status) status.textContent += ' · 로컬 DB 결과';
       }
+      if (activeSearchController === searchController) activeSearchController = null;
       return;
     }
 
@@ -1002,12 +1008,13 @@
       concurrency: 6,
       maxPages: 2,
       timeoutMs: 12000,
+      signal: searchController.signal,
       search: cachedCatalog,
       localSearch: localKoreanCatalog
     };
     try {
       let result = await api.searchProviders({ ...options, query });
-      if (sequence !== searchSequence) return;
+      if (sequence !== searchSequence || searchController.signal.aborted) return;
       const missing = api.providersNeedingTitleVariants(result, providers, query);
       const groups = api.groupResults(result.items, selectedProvider());
       const relevantGroups = api.rankGroups(groups, query);
@@ -1023,7 +1030,7 @@
         let variantData = { terms: [], evidence: [] };
         if (typeof window.lilac.titleVariantEvidence === 'function') {
           try {
-            const received = await window.lilac.titleVariantEvidence(query);
+            const received = await window.lilac.titleVariantEvidence(query, { signal: searchController.signal });
             if (received && typeof received === 'object') variantData = {
               terms: Array.isArray(received.terms) ? received.terms : [],
               evidence: Array.isArray(received.evidence) ? received.evidence : []
@@ -1032,11 +1039,11 @@
         }
         if (!variantData.terms.length && typeof window.lilac.titleVariants === 'function') {
           try {
-            const received = await window.lilac.titleVariants(query);
+            const received = await window.lilac.titleVariants(query, { signal: searchController.signal });
             if (Array.isArray(received)) variantData.terms = received;
           } catch { /* Original aliases remain usable. */ }
         }
-        if (sequence !== searchSequence) return;
+        if (sequence !== searchSequence || searchController.signal.aborted) return;
         const nativeTitles = reference?.sourceItems?.flatMap(item => {
           const stored = workIndex.find(item);
           return [item.title, item.title_english, item.title_japanese, item.title_native,
@@ -1052,19 +1059,21 @@
         if (terms.length) {
           const extra = await api.searchProviders({ ...options, providers: missing, query: '', terms,
             titleVariantEvidence: [...variantData.evidence, ...sourceEvidence] });
-          if (sequence !== searchSequence) return;
+          if (sequence !== searchSequence || searchController.signal.aborted) return;
           result = api.mergeSearchResults(result, extra);
         }
       }
-      if (sequence === searchSequence) {
+      if (sequence === searchSequence && !searchController.signal.aborted) {
         result.titleVariantsResolved = true;
         applyResults(result);
         workIndex.rememberSearch(query, result);
       }
     } catch (error) {
-      if (sequence === searchSequence) {
+      if (sequence === searchSequence && !searchController.signal.aborted) {
         document.querySelector('#searchStatus').textContent = `통합 검색을 완료하지 못했습니다: ${String(error?.message || error)}`;
       }
+    } finally {
+      if (activeSearchController === searchController) activeSearchController = null;
     }
   };
 

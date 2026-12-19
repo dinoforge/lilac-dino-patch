@@ -183,11 +183,15 @@ function card(a) {
 
 function renderCards(target, items) { const el=$(target); el.classList.remove('loading-cards'); el.replaceChildren(...items.map(card)); }
 
-const adultCatalog={items:new Map(),classifications:new Map(),dynamicMetadata:new Map(),metadataRetryItems:new Map(),metadataDiagnostics:[],metadataCacheLoaded:false,seen:new Set(),offset:0,scrollTop:0,loading:false,metadataRetrying:false,done:false,started:false,error:false,metadataUnavailable:false,request:0};
+const adultCatalog={items:new Map(),classifications:new Map(),dynamicMetadata:new Map(),displayPage:0,displayPageCount:1,displayPageSize:80,displayFilter:'',metadataRetryItems:new Map(),metadataRetrySavedAt:new Map(),metadataRetrySelection:new Set(),metadataRetryVisibleKeys:new Set(),metadataRetryPage:0,metadataRetryPageCount:1,metadataRetryMatchCount:0,metadataRetryFilter:'',metadataDiagnostics:[],metadataRetryDiagnostics:[],metadataRetryQueueLoaded:false,metadataRetryPersistenceFailed:false,metadataRetryOmittedCount:0,metadataRetryOmittedUnrestored:false,metadataRetryExpiredCount:0,metadataCacheLoaded:false,metadataRetryTotal:0,metadataRetryCompleted:0,seen:new Set(),offset:0,scrollTop:0,loading:false,metadataRetrying:false,done:false,started:false,error:false,metadataUnavailable:false,request:0};
 const adultCatalogOverrideKey='dinoAdultCatalogOverrides';
 const adultCatalogMetadataCacheKey='dinoAdultCatalogVerifiedMetadata';
+const adultCatalogMetadataRetryQueueKey='dinoAdultCatalogMetadataRetryQueue';
 const ADULT_CATALOG_METADATA_CACHE_MAX=256;
 const ADULT_CATALOG_METADATA_CACHE_TTL=90*24*60*60*1000;
+const ADULT_CATALOG_METADATA_RETRY_MAX=1500;
+const ADULT_CATALOG_METADATA_RETRY_TTL=90*24*60*60*1000;
+const ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES=new Set(['HTTP_REQUEST_FAILED','HTTP_429','NETWORK_TIMEOUT','NETWORK_ERROR','GRAPHQL_ERROR','RESPONSE_FORMAT_ERROR','REQUEST_INPUT_INVALID','IDENTITY_UNRESOLVED','IDENTITY_AMBIGUOUS','IDENTITY_CONFLICT','IDENTITY_LOOKUP_DEFERRED','METADATA_NOT_REGISTERED','NO_EXPLICIT_HENTAI_EVIDENCE','METADATA_INCOMPLETE']);
 const adultCatalogProviderLabels={reanime:'RE:Anime',miruro:'Miruro',animenosub:'Animenosub',ohli24:'Ohli24',linkkf:'Linkkf'};
 const adultCatalogProviderOrigins={reanime:'https://reanime.to',miruro:'https://www.miruro.to',animenosub:'https://animenosub.to',ohli24:'https://www.ohli24.net',linkkf:'https://linkkf.app'};
 
@@ -469,8 +473,8 @@ function adultClassificationPanelMarkup(item, classification, manual) {
   if(!identity)return '';
   const pressed=action=>String(manual?.action||'auto')===action?'true':'false';
   const source=escapeHtml(adultCatalogProviderLabels[identity.provider]);
-  return `<section class="adult-classification-panel" aria-label="야애니 분류 설정" data-adult-classification-panel>
-    <div class="adult-classification-summary"><b>야애니 분류</b><p data-adult-classification-status role="status">${escapeHtml(adultClassificationLabel(classification))}</p><small data-adult-classification-save>${manual?'저장됨':'자동 분류를 사용 중입니다'}</small></div>
+  return `<section class="adult-classification-panel" aria-label="야애니 분류 설정" data-adult-classification-panel data-classification-state="${escapeHtml(classification.status)}" data-manual-action="${escapeHtml(manual?.action||'auto')}">
+    <div class="adult-classification-summary"><b>야애니 분류</b><p data-adult-classification-status data-state="${escapeHtml(classification.status)}" role="status">${escapeHtml(adultClassificationLabel(classification))}</p><small data-adult-classification-save>${manual?'저장됨':'자동 분류를 사용 중입니다'}</small></div>
     <div class="adult-classification-actions" role="group" aria-label="작품 분류 선택">
       <button type="button" class="ghost" data-adult-classification-action="include" aria-pressed="${pressed('include')}">야애니로 지정</button>
       <button type="button" class="ghost" data-adult-classification-action="exclude" aria-pressed="${pressed('exclude')}">야애니에서 제외</button>
@@ -486,7 +490,13 @@ function bindAdultClassificationControls(item, detailToken) {
   const update=(saveMessage='')=>{
     const manual=readAdultCatalogOverrides(store).get(identity.workKey)||null;
     const classification=classifyAdultCatalogItem(item,{verifiedMetadata:readAdultCatalogMetadata(),manual});
-    panel.querySelector('[data-adult-classification-status]').textContent=adultClassificationLabel(classification);
+    if(panel.dataset){
+      panel.dataset.classificationState=classification.status;
+      panel.dataset.manualAction=manual?.action||'auto';
+    }
+    const status=panel.querySelector('[data-adult-classification-status]');
+    if(status.dataset)status.dataset.state=classification.status;
+    status.textContent=adultClassificationLabel(classification);
     panel.querySelector('[data-adult-classification-save]').textContent=saveMessage||(
       manual?'저장됨 · 이 작품에만 적용':'자동 분류 사용 중 · 저장된 보정 없음');
     panel.querySelectorAll('[data-adult-classification-action]').forEach(button=>{
@@ -508,12 +518,14 @@ function bindAdultClassificationControls(item, detailToken) {
 }
 
 function hydrateAdultCatalogManualEntriesForPage() {
+  hydrateAdultCatalogMetadataRetryQueue();
   hydrateAdultCatalogManualEntries();
 }
 
 function adultCatalogDiagnosticText(diagnostics) {
   if(!Array.isArray(diagnostics))return '';
   const labels={
+    IDENTITY_CONFLICT:()=> 'AniList 식별자 응답 불일치 · 자동 분류 보류',
     HTTP_REQUEST_FAILED:diagnostic=>`AniList HTTP 요청 실패${Number.isInteger(diagnostic.httpStatus)?` (${diagnostic.httpStatus})`:''}`,
     HTTP_429:()=> 'AniList 요청 제한(429) · 자동 재시도하지 않습니다',
     NETWORK_TIMEOUT:()=> 'AniList 응답 시간 초과',
@@ -537,21 +549,154 @@ function adultCatalogDiagnosticText(diagnostics) {
   }).filter(Boolean).join(' · ');
 }
 
+function adultCatalogRetryItemTitle(item) {
+  for(const value of [item?.title,item?.title_english,item?.title_japanese,item?.title_native,item?.title_original,item?.romaji]){
+    if(typeof value==='string'&&value.trim())return value.trim();
+  }
+  return '제목 정보 없음';
+}
+
+function filterAdultCatalogRetryEntries(entries,query,normalize=normalizeSearchText) {
+  if(!query)return entries;
+  return entries.filter(([,item])=>
+    [adultCatalogRetryItemTitle(item),item?.title_english,item?.title_japanese,item?.title_native,item?.title_original,item?.romaji,...(Array.isArray(item?.synonyms)?item.synonyms:[])]
+      .some(value=>normalize(value).includes(query)));
+}
+
+function updateAdultCatalogRetrySelectionControls() {
+  for(const key of [...adultCatalog.metadataRetrySelection]){
+    if(!adultCatalog.metadataRetryItems.has(key))adultCatalog.metadataRetrySelection.delete(key);
+  }
+  const count=adultCatalog.metadataRetrySelection.size;
+  const counter=$('#adultCatalogRetrySelectionCount');
+  if(counter)counter.textContent=`${count}개 선택`;
+  const retrySelected=$('#adultCatalogMetadataRetrySelected');
+  if(retrySelected)retrySelected.disabled=adultCatalog.metadataRetrying||count===0;
+  const clear=$('#adultCatalogRetryClearSelection');
+  if(clear)clear.disabled=adultCatalog.metadataRetrying||count===0;
+  const selectVisible=$('#adultCatalogRetrySelectVisible');
+  if(selectVisible)selectVisible.disabled=adultCatalog.metadataRetrying||adultCatalog.metadataRetryVisibleKeys.size===0;
+  const previous=$('#adultCatalogRetryPrevious');
+  if(previous)previous.disabled=adultCatalog.metadataRetrying||adultCatalog.metadataRetryPage<=0;
+  const next=$('#adultCatalogRetryNext');
+  if(next)next.disabled=adultCatalog.metadataRetrying||adultCatalog.metadataRetryPage>=adultCatalog.metadataRetryPageCount-1;
+  const paging=$('#adultCatalogRetryPaging');
+  if(paging)paging.hidden=adultCatalog.metadataRetryPageCount<=1;
+  const summary=$('#adultCatalogRetryQueueSummary');
+  if(summary){
+    const selected=[...adultCatalog.metadataRetrySelection].filter(key=>adultCatalog.metadataRetryItems.has(key)).length;
+    const matchCount=adultCatalog.metadataRetryMatchCount;
+    const pageSize=80,start=matchCount?adultCatalog.metadataRetryPage*pageSize+1:0;
+    const end=Math.min(matchCount,adultCatalog.metadataRetryPage*pageSize+adultCatalog.metadataRetryVisibleKeys.size);
+    const pageLabel=matchCount?`${adultCatalog.metadataRetryPage+1}/${adultCatalog.metadataRetryPageCount}페이지`:'0/0페이지';
+    summary.textContent=`전체 대기 ${adultCatalog.metadataRetryItems.size}개 · 검색 결과 ${matchCount}개 · ${pageLabel} · ${start}–${end} 표시 · ${selected}개 선택`;
+  }
+  const pageStatus=$('#adultCatalogRetryPageStatus');
+  if(pageStatus)pageStatus.textContent=adultCatalog.metadataRetryMatchCount?`${adultCatalog.metadataRetryPage+1} / ${adultCatalog.metadataRetryPageCount}페이지`:'0개 결과';
+}
+
+function renderAdultCatalogRetryQueue(query='') {
+  const panel=$('#adultCatalogRetryQueue');
+  const count=$('#adultCatalogRetryQueueCount');
+  const list=$('#adultCatalogRetryQueueList');
+  if(query!==adultCatalog.metadataRetryFilter){adultCatalog.metadataRetryFilter=query;adultCatalog.metadataRetryPage=0;}
+  const queuedEntries=[...adultCatalog.metadataRetryItems.entries()];
+  const entries=filterAdultCatalogRetryEntries(queuedEntries,query);
+  const pageSize=80,pageCount=Math.max(1,Math.ceil(entries.length/pageSize));
+  adultCatalog.metadataRetryMatchCount=entries.length;
+  adultCatalog.metadataRetryPageCount=pageCount;
+  adultCatalog.metadataRetryPage=Math.max(0,Math.min(pageCount-1,Number.isInteger(adultCatalog.metadataRetryPage)?adultCatalog.metadataRetryPage:0));
+  const start=adultCatalog.metadataRetryPage*pageSize;
+  const visible=entries.slice(start,start+pageSize);
+  adultCatalog.metadataRetryVisibleKeys=new Set(visible.map(([key])=>key));
+  panel?.classList?.toggle?.('hidden',adultCatalog.metadataRetryItems.size===0);
+  if(panel)panel.hidden=adultCatalog.metadataRetryItems.size===0;
+  if(count)count.textContent=`${adultCatalog.metadataRetryItems.size}개`;
+  if(list&&typeof document!=='undefined'&&typeof list.replaceChildren==='function'){
+    const rows=visible.map(([workKey,item])=>{
+      const label=document.createElement('label');
+      label.className='adult-catalog-retry-item';
+      const checkbox=document.createElement('input');
+      checkbox.type='checkbox';
+      checkbox.checked=adultCatalog.metadataRetrySelection.has(workKey);
+      checkbox.setAttribute('aria-label',`${adultCatalogRetryItemTitle(item)} 재확인 선택`);
+      checkbox.addEventListener('change',()=>{
+        if(checkbox.checked)adultCatalog.metadataRetrySelection.add(workKey);
+        else adultCatalog.metadataRetrySelection.delete(workKey);
+        updateAdultCatalogRetrySelectionControls();
+      });
+      const title=document.createElement('span');
+      title.textContent=adultCatalogRetryItemTitle(item);
+      title.title=title.textContent;
+      label.append(checkbox,title);
+      return label;
+    });
+    list.replaceChildren(...rows);
+  }
+  updateAdultCatalogRetrySelectionControls();
+}
+
+function filterAdultCatalogItems(sourceItems,query,normalize=normalizeSearchText) {
+  if(!query)return sourceItems;
+  return sourceItems.filter(item=>
+    [titleOf(item),item.title,item.title_english,item.title_japanese,item.romaji,...(Array.isArray(item.synonyms)?item.synonyms:[])]
+      .some(title=>normalize(title).includes(query)));
+}
+
 function renderAdultCatalog() {
   const query=normalizeSearchText($('#adultCatalogSearch').value);
+  if(query!==adultCatalog.displayFilter){adultCatalog.displayFilter=query;adultCatalog.displayPage=0;}
   const sort=$('#adultCatalogSort').value;
-  const items=[...adultCatalog.items.values()].filter(item=>
-    [titleOf(item),item.title,item.title_english,item.title_japanese,item.romaji,...(Array.isArray(item.synonyms)?item.synonyms:[])].some(title=>normalizeSearchText(title).includes(query)));
+  const sourceItems=[...adultCatalog.items.values()];
+  const items=filterAdultCatalogItems(sourceItems,query);
   if(sort==='title')items.sort((a,b)=>titleOf(a).localeCompare(titleOf(b),'ko'));
   if(sort==='score')items.sort((a,b)=>(Number(b.score)||0)-(Number(a.score)||0));
-  renderCards('#adultCatalogGrid',items);
+  const pageSize=adultCatalog.displayPageSize;
+  adultCatalog.displayPageCount=Math.max(1,Math.ceil(items.length/pageSize));
+  adultCatalog.displayPage=Math.max(0,Math.min(adultCatalog.displayPageCount-1,Number.isInteger(adultCatalog.displayPage)?adultCatalog.displayPage:0));
+  const pageStart=adultCatalog.displayPage*pageSize;
+  const pageItems=items.slice(pageStart,pageStart+pageSize);
+  renderCards('#adultCatalogGrid',pageItems);
+  const catalogPaging=$('#adultCatalogPaging');
+  const catalogPrevious=$('#adultCatalogPrevious');
+  const catalogNext=$('#adultCatalogNext');
+  const catalogPageStatus=$('#adultCatalogPageStatus');
+  if(catalogPaging)catalogPaging.hidden=adultCatalog.displayPageCount<=1;
+  if(catalogPrevious)catalogPrevious.disabled=adultCatalog.loading||adultCatalog.metadataRetrying||adultCatalog.displayPage<=0;
+  if(catalogNext)catalogNext.disabled=adultCatalog.loading||adultCatalog.metadataRetrying||adultCatalog.displayPage>=adultCatalog.displayPageCount-1;
+  if(catalogPageStatus){
+    const start=items.length?pageStart+1:0,end=Math.min(items.length,pageStart+pageItems.length);
+    catalogPageStatus.textContent=items.length?`${adultCatalog.displayPage+1} / ${adultCatalog.displayPageCount}페이지 · ${start}–${end} / ${items.length}개`:'0개 결과';
+  }
   const manualCount=items.filter(item=>item.adultCatalogManual).length,automaticCount=items.length-manualCount;
-  const diagnosticText=adultCatalogDiagnosticText(adultCatalog.metadataDiagnostics);
-  const metadataNotice=[adultCatalog.metadataRetryItems.size?`분류 정보 재확인 필요 ${adultCatalog.metadataRetryItems.size}개`:'',diagnosticText].filter(Boolean).join(' · ');
-  $('#adultCatalogStatus').textContent=adultCatalog.loading?'RE:Anime 목록을 확인하는 중…':
+  const allDiagnostics=sanitizeAdultCatalogMetadataDiagnostics([...adultCatalog.metadataDiagnostics,...adultCatalog.metadataRetryDiagnostics]);
+  const diagnosticText=adultCatalogDiagnosticText(allDiagnostics);
+  const metadataNotice=[adultCatalog.metadataRetryItems.size?`분류 정보 재확인 필요 ${adultCatalog.metadataRetryItems.size}개`:'',
+    adultCatalog.metadataRetryOmittedCount?`저장 한도 밖 미저장 ${adultCatalog.metadataRetryOmittedCount}개`:'',
+    adultCatalog.metadataRetryExpiredCount?`오래된 재확인 항목 ${adultCatalog.metadataRetryExpiredCount}개 제외`:'',
+    adultCatalog.metadataRetryPersistenceFailed?'재확인 목록 저장 실패 · 현재 실행 중에만 유지':'',diagnosticText].filter(Boolean).join(' · ');
+  const status=$('#adultCatalogStatus');
+  const busy=adultCatalog.loading||adultCatalog.metadataRetrying;
+  status.setAttribute?.('aria-busy',String(busy));
+  status.textContent=adultCatalog.loading?'RE:Anime 목록을 확인하는 중…':
     adultCatalog.error?manualCount?`RE:Anime 목록을 불러오지 못했습니다. 직접 지정한 작품 ${manualCount}개만 표시 중입니다.`:'목록을 불러오지 못했습니다. 다시 시도해 주세요.':
     items.length?`작품 ${items.length}개 · 자동 ${automaticCount} · 직접 지정 ${manualCount}${metadataNotice?` · ${metadataNotice}`:''}`:
     query?`불러온 작품 중 검색 결과가 없습니다.${metadataNotice?` · ${metadataNotice}`:''}`:adultCatalog.metadataUnavailable||diagnosticText?`분류 메타데이터를 확인하지 못했습니다. 자동 분류는 보류됩니다.${metadataNotice?` · ${metadataNotice}`:''}`:'확인된 작품이 없습니다. 다른 공급원 작품은 상세 화면에서 직접 지정할 수 있습니다.';
+  if(adultCatalog.metadataRetrying){
+    const total=Math.max(0,Number(adultCatalog.metadataRetryTotal)||0);
+    const completed=Math.min(total,Math.max(0,Number(adultCatalog.metadataRetryCompleted)||0));
+    status.textContent=`분류 정보 재확인 요청 ${completed}/${total}개 · 미완료 항목은 대기열에 보관합니다.`;
+  }
+  if(status.dataset)status.dataset.state=adultCatalog.loading?'loading':adultCatalog.metadataRetrying?'progress':adultCatalog.error?'error':metadataNotice||adultCatalog.metadataUnavailable?'warning':items.length?'ready':query?'empty':'idle';
+  const progress=$('#adultCatalogProgress');
+  if(progress){
+    const total=Math.max(0,Number(adultCatalog.metadataRetryTotal)||0);
+    const completed=Math.min(total,Math.max(0,Number(adultCatalog.metadataRetryCompleted)||0));
+    progress.max=Math.max(1,total);
+    progress.value=completed;
+    progress.setAttribute?.('aria-valuetext',total?`${completed} / ${total}`:'');
+    progress.classList?.toggle?.('hidden',!adultCatalog.metadataRetrying||!total);
+  }
   const more=$('#adultCatalogMore');
   more.disabled=adultCatalog.loading||adultCatalog.metadataRetrying||adultCatalog.done;
   more.textContent=adultCatalog.error?'다시 시도':'더 불러오기';
@@ -559,9 +704,10 @@ function renderAdultCatalog() {
   const retry=$('#adultCatalogMetadataRetry');
   if(retry){
     retry.disabled=adultCatalog.loading||adultCatalog.metadataRetrying;
-    retry.textContent=adultCatalog.metadataRetrying?'분류 확인 중…':'분류 다시 확인';
+    retry.textContent=adultCatalog.metadataRetrying?'분류 확인 중…':'대기 항목 모두 재확인';
     retry.classList.toggle('hidden',adultCatalog.metadataRetryItems.size===0);
   }
+  renderAdultCatalogRetryQueue(query);
 }
 
 async function loadAdultCatalogPage() {
@@ -570,8 +716,8 @@ async function loadAdultCatalogPage() {
   adultCatalog.loading=true;
   adultCatalog.started=true;
   adultCatalog.error=false;
-  adultCatalog.metadataDiagnostics=[];
   if(adultCatalog.offset===0)hydrateAdultCatalogManualEntriesForPage();
+  const previousRetryCount=adultCatalog.metadataRetryItems.size;
   renderAdultCatalog();
   try{
     const page=await window.lilac.providerCatalog('reanime','',adultCatalog.offset);
@@ -580,12 +726,18 @@ async function loadAdultCatalogPage() {
     const metadataResult=typeof window.lilac.adultCatalogMetadata==='function'
       ?await window.lilac.adultCatalogMetadata(page.data):{available:false,records:[],diagnostics:[{code:'HTTP_REQUEST_FAILED',count:1}]};
     if(request!==adultCatalog.request)return;
-    adultCatalog.metadataDiagnostics=Array.isArray(metadataResult?.diagnostics)?metadataResult.diagnostics:[];
+    adultCatalog.metadataDiagnostics=sanitizeAdultCatalogMetadataDiagnostics(metadataResult?.diagnostics);
     if(metadataResult?.available===true){
       cacheAdultCatalogMetadata(metadataResult.records,{revalidated:metadataResult.revalidated});
       if(Array.isArray(metadataResult.retryWorkKeys))rememberAdultCatalogMetadataRetryItems(page.data,metadataResult.retryWorkKeys);
     }else rememberAdultCatalogMetadataRetryItems(page.data,
       Array.isArray(metadataResult?.retryWorkKeys)?metadataResult.retryWorkKeys:null);
+    if(adultCatalog.metadataRetryItems.size===0)adultCatalog.metadataRetryDiagnostics=[];
+    else if(adultCatalog.metadataDiagnostics.length){
+      const diagnostics=previousRetryCount===0?[]:adultCatalog.metadataRetryDiagnostics;
+      adultCatalog.metadataRetryDiagnostics=sanitizeAdultCatalogMetadataDiagnostics([...diagnostics,...adultCatalog.metadataDiagnostics]);
+    }
+    persistAdultCatalogMetadataRetryState();
     const verifiedMetadata=readAdultCatalogMetadata();
     let newIds=0;
     for(const item of page.data){
@@ -608,14 +760,19 @@ async function loadAdultCatalogPage() {
   }
 }
 
-function rememberAdultCatalogMetadataRetryItems(items, workKeys=null) {
+function rememberAdultCatalogMetadataRetryItems(items, workKeys=null, {storage=store,catalog=adultCatalog,now=Date.now()}={}) {
   const retryKeys=Array.isArray(workKeys)?new Set(workKeys):null;
   for(const item of items){
     const identity=adultCatalogIdentity(item);
-    if(identity?.provider==='reanime'&&identity.workKey&&(!retryKeys||retryKeys.has(identity.workKey)))
-      adultCatalog.metadataRetryItems.set(identity.workKey,item);
+    if(identity?.provider==='reanime'&&identity.workKey&&(!retryKeys||retryKeys.has(identity.workKey))){
+      const snapshot=adultCatalogMetadataRetrySnapshot(item);
+      if(!snapshot)continue;
+      catalog.metadataRetryItems.set(identity.workKey,snapshot);
+      if(!catalog.metadataRetrySavedAt.has(identity.workKey))catalog.metadataRetrySavedAt.set(identity.workKey,now);
+    }
   }
-  adultCatalog.metadataUnavailable=adultCatalog.metadataRetryItems.size>0;
+  catalog.metadataUnavailable=catalog.metadataRetryItems.size>0;
+  persistAdultCatalogMetadataRetryState({storage,catalog,now});
 }
 
 function classifyAdultCatalogItems(items, verifiedMetadata) {
@@ -653,11 +810,17 @@ function normalizedAdultCatalogRateLimit(value, requested) {
   };
 }
 
-async function retryAdultCatalogMetadata() {
+async function retryAdultCatalogMetadata(workKeys=null) {
   if(adultCatalog.loading||adultCatalog.metadataRetrying||!adultCatalog.metadataRetryItems.size)return;
-  const requestItems=[...adultCatalog.metadataRetryItems.values()];
+  const selectedKeys=workKeys===null?null:new Set(workKeys);
+  const requestItems=[...adultCatalog.metadataRetryItems.entries()]
+    .filter(([workKey])=>selectedKeys===null||selectedKeys.has(workKey))
+    .map(([,item])=>item);
+  if(!requestItems.length)return;
   const diagnostics=[];
   adultCatalog.metadataRetrying=true;
+  adultCatalog.metadataRetryTotal=requestItems.length;
+  adultCatalog.metadataRetryCompleted=0;
   renderAdultCatalog();
   try{
     // Keep renderer retries within the main-process adapter's MAX_CATALOG_ITEMS contract.
@@ -668,11 +831,19 @@ async function retryAdultCatalogMetadata() {
         metadataResult=typeof window.lilac.adultCatalogMetadata==='function'
           ?await window.lilac.adultCatalogMetadata(batch):{available:false,records:[],diagnostics:[{code:'HTTP_REQUEST_FAILED',count:1}]};
       }catch(error){
+        adultCatalog.metadataRetryCompleted=Math.min(requestItems.length,offset+batch.length);
+        const status=$('#adultCatalogStatus');
+        if(status){status.setAttribute?.('aria-busy','true');if(status.dataset)status.dataset.state='progress';status.textContent=`분류 정보 재확인 요청 ${adultCatalog.metadataRetryCompleted}/${adultCatalog.metadataRetryTotal}개 · 미완료 항목은 대기열에 보관합니다.`;}
+        const progress=$('#adultCatalogProgress');if(progress){progress.value=Math.min(adultCatalog.metadataRetryTotal,adultCatalog.metadataRetryCompleted);progress.setAttribute?.('aria-valuetext',`${adultCatalog.metadataRetryCompleted} / ${adultCatalog.metadataRetryTotal}`)}
         const rateLimit=normalizedAdultCatalogRateLimit(error,batch.length);
         if(rateLimit){diagnostics.push(rateLimit);break;}
         diagnostics.push({code:'NETWORK_ERROR',count:batch.length});
         continue;
       }
+      adultCatalog.metadataRetryCompleted=Math.min(requestItems.length,offset+batch.length);
+      const status=$('#adultCatalogStatus');
+      if(status){status.setAttribute?.('aria-busy','true');if(status.dataset)status.dataset.state='progress';status.textContent=`분류 정보 재확인 요청 ${adultCatalog.metadataRetryCompleted}/${adultCatalog.metadataRetryTotal}개 · 미완료 항목은 대기열에 보관합니다.`;}
+      const progress=$('#adultCatalogProgress');if(progress){progress.value=Math.min(adultCatalog.metadataRetryTotal,adultCatalog.metadataRetryCompleted);progress.setAttribute?.('aria-valuetext',`${adultCatalog.metadataRetryCompleted} / ${adultCatalog.metadataRetryTotal}`)}
       const rateLimit=normalizedAdultCatalogRateLimit(metadataResult,batch.length);
       if(metadataResult?.available!==true){
         if(Array.isArray(metadataResult?.diagnostics)){
@@ -696,24 +867,149 @@ async function retryAdultCatalogMetadata() {
       classifyAdultCatalogItems(completedBatch,readAdultCatalogMetadata());
       for(const item of completedBatch){
         const identity=adultCatalogIdentity(item);
-        if(identity?.workKey&&adultCatalog.metadataRetryItems.get(identity.workKey)===item)adultCatalog.metadataRetryItems.delete(identity.workKey);
+        if(identity?.workKey&&adultCatalog.metadataRetryItems.get(identity.workKey)===item){
+          adultCatalog.metadataRetryItems.delete(identity.workKey);
+          adultCatalog.metadataRetrySavedAt.delete(identity.workKey);
+        }
       }
       if(rateLimit)break;
     }
     adultCatalog.metadataUnavailable=adultCatalog.metadataRetryItems.size>0;
     adultCatalog.metadataDiagnostics=diagnostics;
+    adultCatalog.metadataRetryDiagnostics=sanitizeAdultCatalogMetadataDiagnostics(diagnostics);
   }catch{
-    // Keep the failed page in memory so the user can retry without fetching it again.
+    // Keep failed work in the queue so a later explicit retry does not refetch catalog pages.
+    adultCatalog.metadataDiagnostics=[{code:'NETWORK_ERROR',count:requestItems.length}];
+    adultCatalog.metadataRetryDiagnostics=sanitizeAdultCatalogMetadataDiagnostics(adultCatalog.metadataDiagnostics);
   }finally{
+    persistAdultCatalogMetadataRetryState();
     adultCatalog.metadataRetrying=false;
+    adultCatalog.metadataRetryTotal=0;
+    adultCatalog.metadataRetryCompleted=0;
     renderAdultCatalog();
   }
 }
 
 $('#adultCatalogMore').onclick=loadAdultCatalogPage;
 $('#adultCatalogMetadataRetry').onclick=retryAdultCatalogMetadata;
+$('#adultCatalogPrevious').onclick=()=>{
+  adultCatalog.displayPage=Math.max(0,adultCatalog.displayPage-1);
+  renderAdultCatalog();
+};
+$('#adultCatalogNext').onclick=()=>{
+  adultCatalog.displayPage=Math.min(adultCatalog.displayPageCount-1,adultCatalog.displayPage+1);
+  renderAdultCatalog();
+};
+$('#adultCatalogRetrySelectVisible').onclick=()=>{
+  for(const key of adultCatalog.metadataRetryVisibleKeys)adultCatalog.metadataRetrySelection.add(key);
+  updateAdultCatalogRetrySelectionControls();
+  renderAdultCatalogRetryQueue(normalizeSearchText($('#adultCatalogSearch').value));
+};
+$('#adultCatalogRetryClearSelection').onclick=()=>{
+  adultCatalog.metadataRetrySelection.clear();
+  updateAdultCatalogRetrySelectionControls();
+  renderAdultCatalogRetryQueue(normalizeSearchText($('#adultCatalogSearch').value));
+};
+$('#adultCatalogRetryPrevious').onclick=()=>{
+  adultCatalog.metadataRetryPage=Math.max(0,adultCatalog.metadataRetryPage-1);
+  renderAdultCatalogRetryQueue(normalizeSearchText($('#adultCatalogSearch').value));
+};
+$('#adultCatalogRetryNext').onclick=()=>{
+  adultCatalog.metadataRetryPage=Math.min(adultCatalog.metadataRetryPageCount-1,adultCatalog.metadataRetryPage+1);
+  renderAdultCatalogRetryQueue(normalizeSearchText($('#adultCatalogSearch').value));
+};
+$('#adultCatalogMetadataRetrySelected').onclick=()=>retryAdultCatalogMetadata([...adultCatalog.metadataRetrySelection]);
 $('#adultCatalogSearch').oninput=renderAdultCatalog;
 $('#adultCatalogSort').onchange=renderAdultCatalog;
+
+function adultCatalogMetadataRetrySnapshot(item) {
+  const identity=adultCatalogIdentity(item);
+  if(identity?.provider!=='reanime')return null;
+  const text=(value,limit=240)=>typeof value==='string'?value.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,limit):'';
+  const positiveId=value=>Number.isSafeInteger(Number(value))&&Number(value)>0?Number(value):null;
+  const synonyms=Array.isArray(item.synonyms)?[...new Set(item.synonyms.map(value=>text(value,240)).filter(Boolean))].slice(0,16):[];
+  const genres=Array.isArray(item.genres)?[...new Set(item.genres.map(value=>text(typeof value==='string'?value:value?.name,80)).filter(Boolean))].slice(0,16):[];
+  return {
+    provider:identity.provider,id:identity.id,mal_id:identity.workKey,
+    title:text(item.title),title_english:text(item.title_english),title_japanese:text(item.title_japanese),
+    title_native:text(item.title_native),title_original:text(item.title_original),romaji:text(item.romaji),
+    synonyms,year:positiveId(item.year),type:text(item.type,32),season:text(item.season,40),
+    anilistId:positiveId(item.anilistId),malId:positiveId(item.malId),genres
+  };
+}
+
+function sanitizeAdultCatalogMetadataDiagnostics(diagnostics) {
+  if(!Array.isArray(diagnostics))return [];
+  const sanitized=[];
+  for(const diagnostic of diagnostics){
+    const code=typeof diagnostic?.code==='string'?diagnostic.code.toUpperCase():'';
+    if(!ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES.has(code))continue;
+    const count=Number(diagnostic.count),httpStatus=Number(diagnostic.httpStatus);
+    const phase=['input','request','lookup','response','cache'].includes(diagnostic.phase)?diagnostic.phase:'lookup';
+    const value={code,phase};
+    if(Number.isInteger(count)&&count>0)value.count=Math.min(count,10000);
+    if(Number.isInteger(httpStatus)&&httpStatus>=100&&httpStatus<=599)value.httpStatus=httpStatus;
+    const key=`${value.code}:${value.phase}:${value.httpStatus||''}`;
+    if(!sanitized.some(entry=>`${entry.code}:${entry.phase}:${entry.httpStatus||''}`===key))sanitized.push(value);
+    if(sanitized.length>=12)break;
+  }
+  return sanitized;
+}
+
+function persistAdultCatalogMetadataRetryState({storage=store,catalog=adultCatalog,now=Date.now()}={}) {
+  const candidates=[];
+  for(const [workKey,item] of catalog.metadataRetryItems){
+    const snapshot=adultCatalogMetadataRetrySnapshot(item);
+    if(!snapshot||snapshot.mal_id!==workKey)continue;
+    const savedAt=catalog.metadataRetrySavedAt.get(workKey)||now;
+    candidates.push({workKey,item:snapshot,savedAt});
+  }
+  const entries=candidates.slice(-ADULT_CATALOG_METADATA_RETRY_MAX);
+  const droppedNow=candidates.length-entries.length;
+  const omittedCount=catalog.metadataRetryOmittedUnrestored
+    ?Math.max(Number(catalog.metadataRetryOmittedCount)||0,droppedNow):droppedNow;
+  const data={version:1,savedAt:now,omittedCount,entries,
+    diagnostics:sanitizeAdultCatalogMetadataDiagnostics(catalog.metadataRetryDiagnostics)};
+  try{
+    storage.set(adultCatalogMetadataRetryQueueKey,data);
+    catalog.metadataRetryOmittedCount=omittedCount;
+    catalog.metadataRetryPersistenceFailed=false;
+    return true;
+  }catch{
+    catalog.metadataRetryPersistenceFailed=true;
+    return false;
+  }
+}
+
+function hydrateAdultCatalogMetadataRetryQueue({storage=store,catalog=adultCatalog,now=Date.now()}={}) {
+  if(catalog.metadataRetryQueueLoaded)return;
+  catalog.metadataRetryQueueLoaded=true;
+  let data;
+  try{data=storage.get(adultCatalogMetadataRetryQueueKey,null)}catch{
+    catalog.metadataRetryPersistenceFailed=true;
+    return;
+  }
+  if(data==null)return;
+  if(data.version!==1||!Array.isArray(data.entries)){
+    catalog.metadataRetryPersistenceFailed=true;
+    return;
+  }
+  catalog.metadataRetryOmittedCount=Number.isSafeInteger(data.omittedCount)&&data.omittedCount>0?Math.min(data.omittedCount,100000):0;
+  catalog.metadataRetryOmittedUnrestored=catalog.metadataRetryOmittedCount>0;
+  catalog.metadataRetryDiagnostics=sanitizeAdultCatalogMetadataDiagnostics(data.diagnostics);
+  for(const entry of data.entries.slice(-ADULT_CATALOG_METADATA_RETRY_MAX)){
+    const savedAt=Number(entry?.savedAt),snapshot=adultCatalogMetadataRetrySnapshot(entry?.item);
+    if(!Number.isSafeInteger(savedAt)||savedAt<=0||savedAt>now+5*60*1000)continue;
+    if(now-savedAt>ADULT_CATALOG_METADATA_RETRY_TTL){catalog.metadataRetryExpiredCount++;continue;}
+    const identity=snapshot&&adultCatalogIdentity(snapshot);
+    if(!identity||entry.workKey!==identity.workKey)continue;
+    catalog.metadataRetryItems.set(identity.workKey,snapshot);
+    catalog.metadataRetrySavedAt.set(identity.workKey,savedAt);
+  }
+  catalog.metadataUnavailable=catalog.metadataRetryItems.size>0;
+  if(catalog.metadataRetryExpiredCount>0)persistAdultCatalogMetadataRetryState({storage,catalog,now});
+}
+
 function toggleLibrary(a, button) {
   if(saved(a.mal_id)){catalogUpdateUI.forgetAnime(state.library.find(x=>x.mal_id===a.mal_id));state.library=state.library.filter(x=>x.mal_id!==a.mal_id);updateLibraryButton(button,false,!button?.classList.contains('heart'));toast('내 목록에서 삭제했어요.');}
   else{state.library.unshift(normalize(a));updateLibraryButton(button,true,!button?.classList.contains('heart'));toast('내 목록에 추가했어요.');}
@@ -1056,7 +1352,7 @@ async function discoverDetailSources(group,anime){
       result=await LilacIntegratedSearch.searchProviders({
         providers:LilacIntegratedSearch.PROVIDERS.filter(provider=>provider!==baseItem.provider),
         query:titleOf(baseItem),terms,concurrency:3,
-        search:(provider,text)=>window.lilac.providerCatalog(provider,text),
+        search:(provider,text,offset,options)=>window.lilac.providerCatalog(provider,text,offset??0,'',options),
         localSearch:async()=>null
       });
       const hasFailure=result.statuses.some(status=>status.state==='failed'||status.state==='partial');
@@ -1215,7 +1511,8 @@ function applyIntegratedSearchResult(result){
   }
   const matchItems=items.map(item=>({...item,displayTitle:titleOf(item)}));
   currentSearchGroups=LilacIntegratedSearch.rankGroups(
-    LilacIntegratedSearch.groupResults(matchItems,state.source),currentSearchQuery);
+    LilacIntegratedSearch.groupResults(matchItems,state.source),currentSearchQuery,
+    {titleVariantEvidence:result?.titleVariantEvidence});
   for(const group of currentSearchGroups)searchGroupsByKey.set(group.groupKey,group);
   renderIntegratedSearchFilters();renderIntegratedSearchCards();updateIntegratedSearchStatus();
 }
@@ -1283,19 +1580,23 @@ async function doSearch(query) {
     const searchOptions={
       providers:contentSearchProviders(state.contentSourceMode,state.source),
       concurrency:6,
-      search:(provider,text)=>provider==='linkkf'?window.lilac.linkkfSearch(text):window.lilac.providerCatalog(provider,text),
+      search:(provider,text,offset,options)=>provider==='linkkf'?window.lilac.linkkfSearch(text):window.lilac.providerCatalog(provider,text,offset??0,'',options),
       localSearch:searchKoreanCatalog
     };
     const first=await LilacIntegratedSearch.searchProviders({...searchOptions,query});if(token!==doSearch.token)return;
     const missingProviders=LilacIntegratedSearch.providersNeedingTitleVariants(first,searchOptions.providers,query);
     if(!missingProviders.length){applyIntegratedSearchResult(first);return}
     $('#searchStatus').textContent+=' · 다른 제목 표기 준비 중';
-    const variants=await window.lilac.titleVariants(query).then(values=>Array.isArray(values)?values:[]).catch(()=>[]);if(token!==doSearch.token)return;
+    const variantData=typeof window.lilac.titleVariantEvidence==='function'
+      ?await window.lilac.titleVariantEvidence(query).then(value=>value&&typeof value==='object'?value:null).catch(()=>null):null;
+    const variants=Array.isArray(variantData?.terms)?variantData.terms
+      :await window.lilac.titleVariants(query).then(values=>Array.isArray(values)?values:[]).catch(()=>[]);if(token!==doSearch.token)return;
     const terms=LilacIntegratedSearch.titleVariantTerms({query,variants,limit:3});
     if(!terms.length){applyIntegratedSearchResult(first);return}
     $('#searchStatus').textContent=$('#searchStatus').textContent.replace('다른 제목 표기 준비 중','다른 제목 표기도 찾는 중');
     let extra;
-    try{extra=await LilacIntegratedSearch.searchProviders({...searchOptions,providers:missingProviders,query:'',terms,localSearch:async()=>null})}
+    try{extra=await LilacIntegratedSearch.searchProviders({...searchOptions,providers:missingProviders,query:'',terms,
+      titleVariantEvidence:Array.isArray(variantData?.evidence)?variantData.evidence:[],localSearch:async()=>null})}
     catch(error){if(token!==doSearch.token)return;applyIntegratedSearchResult(first);$('#searchStatus').textContent+=' · 다른 제목 표기 검색은 실패했어요';return}
     if(token!==doSearch.token)return;
     applyIntegratedSearchResult(LilacIntegratedSearch.mergeSearchResults(first,extra));

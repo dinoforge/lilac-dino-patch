@@ -26,3 +26,226 @@
   .adult-classification-actions { justify-content: flex-start; }
   .adult-classification-scope { grid-column: 1; }
 }
+
+/* v0.2.4: catalog state, filters, and manual decisions use the same panel
+   surfaces and focus treatment as the rest of LilacAnime. */
+#adultCatalogView .all-head{align-items:flex-start}
+#adultCatalogView .all-head>div{min-width:0;max-width:100%;flex:1 1 100%}
+#adultCatalogView #adultCatalogStatus{
+  box-sizing:border-box;
+  display:block;
+  width:min(100%,78ch);
+  margin:9px 0 0;
+  padding:10px 12px;
+  border:1px solid var(--line);
+  border-left:3px solid color-mix(in srgb,var(--lilac) 78%,var(--line));
+  border-radius:9px;
+  background:color-mix(in srgb,var(--panel) 92%,var(--lilac) 8%);
+  color:var(--muted);
+  font-size:12px;
+  line-height:1.6;
+  overflow-wrap:anywhere
+}
+#adultCatalogView #adultCatalogStatus[data-state="loading"],
+#adultCatalogView #adultCatalogStatus[data-state="progress"]{border-left-color:var(--lilac2);color:var(--text)}
+#adultCatalogView #adultCatalogStatus[data-state="warning"]{border-left-color:#c28c45}
+#adultCatalogView #adultCatalogStatus[data-state="error"]{border-left-color:#c65b69;color:var(--text)}
+#adultCatalogView .catalog-filter-fields{
+  box-sizing:border-box;
+  grid-template-columns:minmax(0,1fr) minmax(160px,.36fr);
+  gap:12px;
+  margin:14px 0 18px;
+  padding:14px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--panel2)
+}
+#adultCatalogView .catalog-filter-fields label{min-width:0;gap:7px;font-size:12px;line-height:1.4}
+#adultCatalogView .catalog-filter-fields input,
+#adultCatalogView .catalog-filter-fields select{
+  box-sizing:border-box;
+  width:100%;
+  min-width:0;
+  min-height:44px;
+  padding:9px 12px;
+  border-radius:9px;
+  font:inherit;
+  font-size:13px
+}
+#adultCatalogView .catalog-filter-fields input:focus-visible,
+#adultCatalogView .catalog-filter-fields select:focus-visible{
+  outline:2px solid var(--lilac);
+  outline-offset:2px
+}
+#adultCatalogProgress{
+  display:block;
+  width:min(100%,78ch);
+  height:8px;
+  margin:-8px 0 16px;
+  border:0;
+  border-radius:999px;
+  accent-color:var(--lilac)
+}
+#adultCatalogProgress.hidden{display:none}
+#adultCatalogProgress::-webkit-progress-bar{border-radius:999px;background:var(--panel2)}
+#adultCatalogProgress::-webkit-progress-value{border-radius:999px;background:var(--lilac)}
+#adultCatalogView .adult-catalog-retry-queue{
+  box-sizing:border-box;
+  width:min(100%,78ch);
+  margin:0 0 14px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--panel2);
+  color:var(--text)
+}
+#adultCatalogView .adult-catalog-retry-queue.hidden{display:none}
+#adultCatalogView .adult-catalog-retry-queue>summary{
+  display:flex;
+  min-height:46px;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  padding:10px 14px;
+  cursor:pointer;
+  font-size:13px;
+  font-weight:700
+}
+#adultCatalogView .adult-catalog-retry-queue>summary:focus-visible{outline:2px solid var(--lilac);outline-offset:2px;border-radius:10px}
+#adultCatalogView .adult-catalog-retry-count{color:var(--muted);font-size:12px;font-weight:600}
+#adultCatalogView .adult-catalog-retry-content{padding:0 14px 14px}
+#adultCatalogView .adult-catalog-retry-summary{margin:0 0 9px;color:var(--muted);font-size:12px;line-height:1.5}
+#adultCatalogView .adult-catalog-retry-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:5px 12px;margin-bottom:9px}
+#adultCatalogView .adult-catalog-retry-toolbar button{min-height:36px;padding:6px 9px;font:inherit;font-size:12px}
+#adultCatalogView .adult-catalog-retry-toolbar span{margin-left:auto;color:var(--muted);font-size:12px}
+#adultCatalogView .adult-catalog-retry-paging{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px 12px;margin:8px 0 12px}
+#adultCatalogView .adult-catalog-retry-paging[hidden]{display:none}
+#adultCatalogView .adult-catalog-retry-paging button{min-width:72px;min-height:38px;padding:6px 12px;font:inherit;font-size:12px}
+#adultCatalogView .adult-catalog-retry-paging button:disabled{opacity:.48;cursor:not-allowed}
+#adultCatalogView .adult-catalog-retry-paging span{min-width:84px;text-align:center;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+#adultCatalogView .adult-catalog-retry-paging :focus-visible{outline:2px solid var(--lilac);outline-offset:2px;border-radius:7px}
+#adultCatalogView .adult-catalog-list-paging{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px 12px;margin:12px 0 4px}
+#adultCatalogView .adult-catalog-list-paging[hidden]{display:none}
+#adultCatalogView .adult-catalog-list-paging button{min-width:76px;min-height:44px;padding:8px 13px;font:inherit;font-size:13px}
+#adultCatalogView .adult-catalog-list-paging button:disabled{opacity:.48;cursor:not-allowed}
+#adultCatalogView .adult-catalog-list-paging span{min-width:190px;text-align:center;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+#adultCatalogView .adult-catalog-list-paging :focus-visible{outline:2px solid var(--lilac);outline-offset:3px;border-radius:7px}
+#adultCatalogView .adult-catalog-retry-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px;max-height:264px;overflow:auto;overscroll-behavior:contain;padding:3px 2px 8px}
+#adultCatalogView .adult-catalog-retry-item{display:flex;min-width:0;min-height:40px;align-items:center;gap:9px;padding:6px 9px;border:1px solid color-mix(in srgb,var(--line) 80%,transparent);border-radius:8px;background:color-mix(in srgb,var(--panel) 88%,transparent);cursor:pointer}
+#adultCatalogView .adult-catalog-retry-item:hover{border-color:color-mix(in srgb,var(--lilac) 55%,var(--line))}
+#adultCatalogView .adult-catalog-retry-item input{width:17px;height:17px;flex:0 0 auto;accent-color:var(--lilac)}
+#adultCatalogView .adult-catalog-retry-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+#adultCatalogView .adult-catalog-retry-item:focus-within{outline:2px solid var(--lilac);outline-offset:1px}
+@media(max-width:650px){
+  #adultCatalogView .adult-catalog-retry-list{grid-template-columns:minmax(0,1fr);max-height:240px}
+  #adultCatalogView .adult-catalog-retry-toolbar{gap:6px}
+  #adultCatalogView .adult-catalog-retry-toolbar span{width:100%;margin-left:0}
+}
+#adultCatalogView #adultCatalogMetadataRetrySelected{min-height:40px;margin-top:4px}
+#adultCatalogView #adultCatalogRetryQueueList:empty::after{content:"현재 검색에 맞는 대기 항목이 없습니다.";padding:9px 2px;color:var(--muted);font-size:12px}
+#adultCatalogView #adultCatalogMore,
+#adultCatalogView #adultCatalogMetadataRetry{
+  box-sizing:border-box;
+  min-width:142px;
+  min-height:44px;
+  margin:14px 8px 0 0;
+  padding:9px 15px;
+  border-radius:10px;
+  font-size:13px;
+  font-weight:650
+}
+#adultCatalogView #adultCatalogMore:disabled,
+#adultCatalogView #adultCatalogMetadataRetry:disabled{cursor:wait;opacity:.66}
+#adultCatalogView #adultCatalogMore:focus-visible,
+#adultCatalogView #adultCatalogMetadataRetry:focus-visible,
+#adultCatalogView #adultCatalogMetadataRetrySelected:focus-visible,
+#adultCatalogView .adult-catalog-retry-toolbar button:focus-visible{
+  outline:2px solid var(--lilac);
+  outline-offset:3px
+}
+#detailContent .adult-classification-panel{
+  gap:12px 18px;
+  margin:18px 0;
+  padding:15px 16px;
+  border-left:3px solid var(--lilac);
+  border-radius:11px;
+  background:color-mix(in srgb,var(--panel2) 94%,var(--lilac) 6%)
+}
+#detailContent .adult-classification-summary b{font-size:14px;line-height:1.4}
+#detailContent .adult-classification-summary p[data-adult-classification-status]{
+  display:block;
+  width:fit-content;
+  max-width:100%;
+  margin:7px 0 5px;
+  padding:6px 9px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  background:var(--panel);
+  color:var(--text)!important;
+  font-size:13px!important;
+  line-height:1.45!important;
+  overflow-wrap:anywhere
+}
+#detailContent .adult-classification-summary p[data-state="CONFIRMED_HENTAI"]{
+  border-color:color-mix(in srgb,var(--lilac) 58%,var(--line));
+  background:color-mix(in srgb,var(--panel) 86%,var(--lilac) 14%)
+}
+#detailContent .adult-classification-summary p[data-state="REVIEW_REQUIRED"],
+#detailContent .adult-classification-summary p[data-state="UNKNOWN"]{
+  border-left:3px solid #c28c45
+}
+#detailContent .adult-classification-save{display:block;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+#detailContent .adult-classification-actions{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:8px;
+  align-content:center
+}
+#detailContent .adult-classification-actions button{
+  box-sizing:border-box;
+  min-width:0;
+  min-height:44px;
+  padding:9px 11px;
+  border-radius:9px;
+  font-size:12px;
+  font-weight:650;
+  line-height:1.35;
+  white-space:normal;
+  overflow-wrap:anywhere
+}
+#detailContent .adult-classification-actions button[aria-pressed="true"]{
+  border-color:var(--lilac);
+  background:color-mix(in srgb,var(--lilac) 20%,var(--panel));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--lilac) 36%,transparent);
+  color:var(--text);
+  font-weight:750
+}
+#detailContent .adult-classification-actions button:focus-visible{
+  outline:2px solid var(--lilac);
+  outline-offset:3px
+}
+#detailContent .adult-classification-scope{font-size:11px;line-height:1.6;overflow-wrap:anywhere}
+.adult-catalog-manual-badge{
+  border-color:color-mix(in srgb,var(--lilac) 58%,var(--line));
+  background:color-mix(in srgb,var(--panel) 86%,#1b1523 14%);
+  color:var(--text);
+  font-size:11px;
+  line-height:1.25
+}
+@media(max-width:700px){
+  #adultCatalogView .catalog-filter-fields{grid-template-columns:minmax(0,1fr) minmax(125px,.4fr);gap:10px;padding:12px}
+  #adultCatalogView .adult-catalog-retry-list{grid-template-columns:minmax(0,1fr)}
+  #adultCatalogView .adult-catalog-retry-toolbar span{width:100%;margin:0}
+  #detailContent .adult-classification-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #detailContent .adult-classification-actions button:last-child{grid-column:1/-1}
+}
+@media(max-width:430px){
+  #adultCatalogView .catalog-filter-fields{grid-template-columns:minmax(0,1fr)}
+  #detailContent .adult-classification-panel{padding:13px;gap:10px}
+  #detailContent .adult-classification-actions{grid-template-columns:minmax(0,1fr)}
+  #detailContent .adult-classification-actions button:last-child{grid-column:auto}
+  #adultCatalogView #adultCatalogMore,
+  #adultCatalogView #adultCatalogMetadataRetry{width:100%;margin-right:0}
+}
+@media(prefers-reduced-motion:reduce){
+  #detailContent .adult-classification-actions button{transition:none}
+}
