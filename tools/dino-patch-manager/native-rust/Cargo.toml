@@ -36,6 +36,9 @@ name = "dino-native-updater-harness"
 path = "src/bin/dino-native-updater-harness.rs"
 required-features = ["updater-test-harness"]
 
+[profile.dev]
+debug = 0
+
 [profile.release]
 opt-level = "z"
 lto = true
