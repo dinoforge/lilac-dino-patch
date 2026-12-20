@@ -102,3 +102,23 @@ test('cross-provider resume rejects unknown, heavily edited, and near-complete r
     positionSeconds: 1440, progress: 98, sourceDurationSeconds: 1450, targetDurationSeconds: 1480
   }), null);
 });
+
+test('cross-provider transfer requires matching external work identity and a unique regular episode', () => {
+  const sourceAnime = { provider: 'reanime', id: 'r-42', anilistId: 101, malId: 202, year: 2026, season: 'FALL', type: 'TV' };
+  const targetAnime = { provider: 'miruro', id: 'm-91', anilistId: 101, malId: 202, year: 2026, season: 'FALL', type: 'TV' };
+  const sourceEpisode = { provider: 'reanime', id: 'ep-r-2', number: 2, seasonNumber: 1, playable: true };
+  const targetEpisode = { provider: 'miruro', id: 'ep-m-2', number: 2, seasonNumber: 1, playable: true };
+  const source = { anime: sourceAnime, episode: sourceEpisode };
+  const target = { anime: targetAnime, episode: targetEpisode };
+
+  assert.equal(info.sameCrossProviderWork(sourceAnime, targetAnime), true);
+  assert.equal(info.sameCrossProviderEpisode(sourceEpisode, targetEpisode, 'reanime', 'miruro'), true);
+  assert.deepEqual(info.providerResumeTransfer(source, target, 755, 1450), {
+    positionSeconds: 755, progress: 755 / 1450 * 100, sourceDurationSeconds: 1450
+  });
+  assert.equal(info.providerResumeTransfer(source, { ...target, anime: { ...targetAnime, malId: 303 } }, 755, 1450), null);
+  assert.equal(info.providerResumeTransfer(source, { ...target, anime: { ...targetAnime, season: 'SPRING' } }, 755, 1450), null);
+  assert.equal(info.providerResumeTransfer(source, { ...target, episode: { ...targetEpisode, number: 3 } }, 755, 1450), null);
+  assert.equal(info.providerResumeTransfer(source, { ...target, episode: { ...targetEpisode, special: true } }, 755, 1450), null);
+  assert.equal(info.providerResumeTransfer(source, { ...target, anime: { ...targetAnime, anilistId: 999, malId: undefined } }, 755, 1450), null);
+});

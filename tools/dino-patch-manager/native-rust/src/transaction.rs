@@ -3,7 +3,7 @@
 //! explicitly selected local LilacAnime installation and its manager backup.
 
 use crate::asar::{self, Archive};
-use crate::patch_set::{self, PatchRevision, PatchSet};
+use crate::patch_set::{self, PatchId, PatchRevision, PatchSet};
 use crate::patch03_registry::{
     self, ModuleArtifact, ModuleEvidence, ModuleLedger, ModuleRegistry,
 };
@@ -401,7 +401,7 @@ fn dynamic_record_composition(state: &Value) -> Result<PatchSet> {
     }
     let files = dynamic_changed_file_hashes(state)?;
     let module_paths = dynamic_module_file_paths(state)?;
-    let allowed = [
+    let mut allowed = [
         "src/app.js", "src/index.html", "electron/main.cjs", "electron/preload.cjs",
         "electron/anilist-client.cjs", "electron/adult-catalog-metadata.cjs",
         "electron/dino-korean-search.cjs", "electron/provider-catalog-jobs.cjs",
@@ -409,6 +409,9 @@ fn dynamic_record_composition(state: &Value) -> Result<PatchSet> {
         "src/adult-catalog.css", "src/patch03-bridge.js", "src/dino-sqlite-sync.js",
         "electron/dino-work-db.cjs",
     ].into_iter().collect::<BTreeSet<_>>();
+    if set.contains(PatchId::IntegratedSearchProviderSwitch) {
+        allowed.insert("src/detail-playback-info.js");
+    }
     if files.keys().any(|path| !allowed.contains(path.as_str()) && !module_paths.contains(path)) {
         return Err(fail("구조 검증 기록에 패치 허용 범위 밖의 파일이 있습니다."));
     }
@@ -2925,6 +2928,17 @@ mod versionless_tests {
         let pkg=serde_json::to_vec(&json!({"name":"lilacanime-desktop","version":version}))?;
         let mut app=anchors["src/app.js"].join("\n\n");
         append_missing(&mut app, &[
+            // The provider-resume patch needs the same concrete renderer
+            // anchors as a structurally compatible official app. Keep the
+            // synthetic source representative so transaction tests exercise
+            // the production composition path instead of an obsolete app.js.
+            "let pendingResumeSeconds = null;",
+            "function play(src,name='직접 재생',context={}) {\n  pendingResumeSeconds=Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null;",
+            "function applyPendingResume(){",
+            "const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');",
+            "if(name==='player'&&current&&current!=='player'){viewBeforePlayer=current;scrollBeforePlayer=main.scrollTop}",
+            "if(current==='player'&&name===viewBeforePlayer)main.scrollTop=scrollBeforePlayer;else main.scrollTo({top:0,behavior:'smooth'})",
+            "if (name === 'history') renderHistory();\nelse main.scrollTo({top:0,behavior:'smooth'})",
             "function toggleLibrary(",
             "    $('#detailContent').innerHTML=`<div class=\"detail-hero\"",
             "<p class=\"detail-synopsis\"", "    if(art?.banner)applyDetailArtwork(",
