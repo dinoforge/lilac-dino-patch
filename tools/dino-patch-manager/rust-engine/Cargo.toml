@@ -9,6 +9,9 @@ description = "Read-only preflight inspector for locally installed LilacAnime AS
 serde_json = "1.0"
 sha2 = "0.10"
 
+[profile.dev]
+debug = 0
+
 [profile.release]
 strip = true
 lto = "thin"
