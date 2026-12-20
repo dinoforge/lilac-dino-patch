@@ -398,6 +398,7 @@ fn add_provider_resume_transfer(app: &mut String) -> Result<()> {
         "window.LilacDetailPlaybackInfo?.providerResumeTransfer(currentPlaybackContext,context";
     if app.contains(RESUME_CALL) {
         if app.contains("let pendingProviderResume = null;")
+            && app.contains("retargetProviderResumeTransfer(pendingProviderResume,currentPlaybackContext,context)")
             && app.contains("crossProviderResumePosition({positionSeconds:transfer.positionSeconds")
         {
             return Ok(());
@@ -415,7 +416,7 @@ fn add_provider_resume_transfer(app: &mut String) -> Result<()> {
     replace_unique_preserving_line_endings(
         app,
         "function play(src,name='직접 재생',context={}) {\n  pendingResumeSeconds=Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null;",
-        "function play(src,name='직접 재생',context={}) {\n  const dinoResumeVideo=$('#video'),dinoSourceDuration=playbackDuration();\n  pendingProviderResume=window.LilacDetailPlaybackInfo?.providerResumeTransfer(currentPlaybackContext,context,Number(dinoResumeVideo.currentTime),dinoSourceDuration)||null;\n  pendingResumeSeconds=pendingProviderResume?null:(Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null);",
+        "function play(src,name='직접 재생',context={}) {\n  const dinoResumeVideo=$('#video'),dinoSourceDuration=playbackDuration();\n  const dinoRetarget=window.LilacDetailPlaybackInfo?.retargetProviderResumeTransfer(pendingProviderResume,currentPlaybackContext,context);\n  pendingProviderResume=dinoRetarget||window.LilacDetailPlaybackInfo?.providerResumeTransfer(currentPlaybackContext,context,Number(dinoResumeVideo.currentTime),dinoSourceDuration)||null;\n  pendingResumeSeconds=pendingProviderResume?null:(Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null);",
     )?;
     replace_unique(
         app,
@@ -1649,6 +1650,9 @@ mod tests {
             );
             if set.contains(PatchId::IntegratedSearchProviderSwitch) {
                 assert!(app.contains("providerResumeTransfer(currentPlaybackContext,context"));
+                assert!(app.contains(
+                    "retargetProviderResumeTransfer(pendingProviderResume,currentPlaybackContext,context)"
+                ));
                 assert!(app.contains("crossProviderResumePosition({positionSeconds:transfer.positionSeconds"));
                 assert!(app.contains("let pendingProviderResume = null;"));
                 assert!(

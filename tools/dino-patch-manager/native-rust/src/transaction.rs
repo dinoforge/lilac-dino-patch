@@ -1311,7 +1311,9 @@ fn install_verified_selection_with_modules(
         return Err(fail("이전 패치 임시 파일이 있어 중단합니다."));
     }
     let source_archive = Archive::open(&source_file)?;
-    source_archive.write_modified_with_removals(&temp, &plan.changes, &plan.removals)?;
+    source_archive
+        .write_modified_with_removals(&temp, &plan.changes, &plan.removals)
+        .map_err(|error| fail(format!("패치 ASAR 임시 파일 생성 또는 검증에 실패했습니다: {error}")))?;
     let expected_sha = validate_generated_output(&source_archive, &temp, &plan)?;
     if sha(&source_file)? != original_sha { return Err(fail("선택 조합 생성 중 원본 SHA-256이 바뀌었습니다.")); }
     if sha(&archive_file)? != installed_sha {
@@ -1335,7 +1337,8 @@ fn install_verified_selection_with_modules(
         state_from_plan(&root, set, &plan, &expected_sha, backup_file.as_deref())
     };
     write_json_atomic(&pending_path, &next)?;
-    fs::rename(&temp, &archive_file)?;
+    fs::rename(&temp, &archive_file)
+        .map_err(|error| fail(format!("패치 ASAR 교체에 실패했습니다: {error}")))?;
     if sha(&archive_file)? != expected_sha {
         return Err(fail("조합 전환 후 결과 SHA-256 검증에 실패했습니다. 복구 기록을 보존합니다."));
     }
@@ -1802,13 +1805,18 @@ fn ensure_state_dir(root:&Path)->Result<PathBuf>{
 fn write_json_atomic(path:&Path, data:&Value)->Result<()> {
     if path.exists(){asar::file_only(path)?;}
     let stage=path.with_extension("json.writing");
-    let mut out=OpenOptions::new().write(true).create_new(true).open(&stage)?;
+    let mut out=OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&stage)
+        .map_err(|error| fail(format!("설치 상태 임시 기록을 만들지 못했습니다: {error}")))?;
     let bytes=serde_json::to_vec_pretty(data)?;
     let outcome=(||->Result<()>{
         out.write_all(&bytes)?;
         out.sync_all()?;
         drop(out);
-        fs::rename(&stage,path)?;
+        fs::rename(&stage,path)
+            .map_err(|error| fail(format!("설치 상태 기록을 확정하지 못했습니다: {error}")))?;
         Ok(())
     })();
     if outcome.is_err(){let _=fs::remove_file(stage);}
@@ -1830,7 +1838,11 @@ fn copy_new_with(
         return Err(fail("복사 대상 파일이 이미 있어 덮어쓰지 않습니다."));
     }
     let stage=copying_stage_path(destination)?;
-    let stage_file=OpenOptions::new().write(true).create_new(true).open(&stage)?;
+    let stage_file=OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&stage)
+        .map_err(|error| fail(format!("원본 백업 임시 파일을 만들지 못했습니다: {error}")))?;
     let stage_for_copy=stage.clone();
     let result=(move ||->Result<()>{
         let mut input=File::open(source)?;
@@ -1843,7 +1855,8 @@ fn copy_new_with(
         }
         // A same-directory hard link publishes the fully written file without
         // replacing a destination that appeared after the initial check.
-        fs::hard_link(&stage_for_copy,destination)?;
+        fs::hard_link(&stage_for_copy,destination)
+            .map_err(|error| fail(format!("검증된 원본 백업을 확정하지 못했습니다: {error}")))?;
         fs::remove_file(&stage_for_copy)?;
         Ok(())
     })();
