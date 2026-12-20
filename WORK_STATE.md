@@ -820,4 +820,9 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - 추가 최종 검사: `cargo +1.100.1-x86_64-pc-windows-gnu test --quiet --bin dino-native-manager --features isolated-validation-candidates bundle_preview::tests:: -- --nocapture` 17/17 통과, 관련 Node 9/9 통과, `git diff --check` 통과. `rustfmt --check`를 네 Rust 파일 전체에 실행했을 때 기존 광범위한 형식 차이로 실패했다. 이번 변경에 무관한 파일 전체 재포맷은 하지 않았다.
 - **개발용 Release 관리자 — COMPLETE:** 기존 GNU x64 toolchain으로 `cargo +1.100.1-x86_64-pc-windows-gnu build --release --features isolated-validation-candidates --bin dino-native-manager` 성공. `target/release/dino-native-manager.exe`, 1,716,224 bytes, SHA-256 `86081C93E2442BEBD0BC26E3943E401E211EEB182F1FD590662F61ADDA1AB85E`. 이는 격리 후보 개발 빌드이며 실제 GUI 실행/화면 검증은 하지 않았다. `release/current`는 변경하지 않았다.
 - **실제 renderer/공급원·분류·Updater — NOT_TESTED:** 최신 수정 후 Computer Use 실제 앱 재생 위치 복원, 실시간 공급원 응답, AniList 실제 분류 화면 반영, 배포용 Updater 교체/롤백은 검증하지 않았다. 이전 실행 도구의 정책 차단 결과를 성공으로 승격하지 않는다.
-- 실제 `D:\LilacAnime`, 사용자 프로필 및 정식 `release/current`는 변경하지 않았다. preview ASAR/개발 산출물 및 실패·성공 검증 폴더는 보존했다. 이 섹션은 현재 코드/검사 상태이며 아직 Git 커밋 전이다.
+- 실제 `D:\LilacAnime`, 사용자 프로필 및 정식 `release/current`는 변경하지 않았다. preview ASAR/개발 산출물 및 실패·성공 검증 폴더는 보존했다. 코드·검사 기록은 커밋 `d932b087bbe28d52faf29147c6edaaa5077377fb`에 포함됐다.
+
+## 공급원 이어보기 실제 GUI 재검증 가능성 확인
+
+- Computer Use의 앱 목록에서 LilacAnime 창은 실행 중이지 않았다. 읽기 전용으로 확인한 기존 `D:\Codex-Coding-Folder\LilacAnime-Test`는 공식 v0.5.65 실행 파일 SHA `DFD58A6BB6F3A8895260E767596A4BE00BA3D88CF01BBD4BDC3E94811236FC53`와 원본 ASAR SHA `9A5BBCDDDA592F173D6E1C5BC01AC0BBBEC8D003C40CB3A4113AFB307A08DA12`가 일치한다. v0.5.67 실제 앱 복사본 경로 `D:\Codex-Coding-Folder\LilacAnime-R10R17-Test`는 없다.
+- 기존 `run-test-copy.ps1`도 v0.5.65와 RC2 관리자 SHA 및 과거 r5/r11/r12 패치 지문에 고정돼 있어 이번 r13/r20 후보의 GUI 검증에 사용할 수 없다. 이 스크립트나 테스트 앱을 바꾸거나 실행하지 않았다. 따라서 최신 코드의 실제 LilacAnime GUI, RE:Anime↔Miruro 재생 위치 복원은 여전히 `NOT_TESTED`; 이를 위한 최소 조건은 공식 v0.5.67 실행 파일/ASAR가 일치하는 격리 앱 복사본과 분리된 프로필, 그리고 현재 후보를 처리할 승인된 런처 경로다.
