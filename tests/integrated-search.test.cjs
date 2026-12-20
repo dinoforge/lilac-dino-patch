@@ -17,7 +17,7 @@ const loadCommonJs = source => {
 };
 const koreanSearch = loadCommonJs(readPackageFile('electron/dino-korean-search.cjs'));
 const integratedSearch = loadCommonJs(readPackageFile('src/integrated-search.js'));
-const { groupResults, rankGroups, filterGroups, chooseSource, searchProviders, mergeSearchResults } = integratedSearch;
+const { groupResults, rankGroups, filterGroups, chooseSource, searchProviders, mergeSearchResults, providerFailureSummary } = integratedSearch;
 const appSource = readPackageFile('src/app.js');
 const mainSource = readPackageFile('electron/main.cjs');
 const htmlSource = readPackageFile('src/index.html');
@@ -619,6 +619,49 @@ test('search limits concurrent provider requests and reports partial provider fa
   assert.equal(result.statuses[0].resultCount, 2);
 });
 
+test('provider failures expose bounded diagnostic kinds without leaking raw messages or URLs', async () => {
+  const result = await searchProviders({
+    providers: ['reanime', 'miruro', 'ohli24', 'linkani'],
+    query: 'Safe Title',
+    concurrency: 4,
+    localSearch: async () => null,
+    search: async provider => {
+      if (provider === 'reanime') throw new Error('Linkani HTTP 429 https://private.invalid/?token=secret');
+      if (provider === 'miruro') {
+        const error = new Error('provider search timed out');
+        error.code = 'PROVIDER_SEARCH_TIMEOUT';
+        throw error;
+      }
+      if (provider === 'ohli24') throw new TypeError('fetch failed');
+      throw new SyntaxError('Unexpected token in JSON response');
+    }
+  });
+
+  assert.deepEqual(result.statuses.map(status => status.failureKinds), [
+    ['http-429'], ['timeout'], ['network'], ['parse']
+  ]);
+  assert.equal(JSON.stringify(result).includes('private.invalid'), false);
+  assert.equal(JSON.stringify(result).includes('secret'), false);
+});
+
+test('generic provider TypeError is not mislabeled as a network failure', async () => {
+  const result = await searchProviders({
+    providers: ['animenosub'],
+    query: 'Safe Title',
+    localSearch: async () => { throw new TypeError('Cannot read properties of undefined'); },
+    search: async () => []
+  });
+  assert.deepEqual(result.statuses[0].failureKinds, ['provider-error']);
+});
+
+test('provider failure summaries are safe UI labels and the packaged bridge renders them', () => {
+  assert.equal(providerFailureSummary({ failureKinds: ['http-429', 'timeout', 'parse', 'secret-detail'] }),
+    'HTTP 429, 시간 초과, 응답 형식 오류');
+  assert.equal(providerFailureSummary({ failureKinds: ['unknown'] }), '');
+  assert.match(bridgeSource, /api\.providerFailureSummary\?\.\(item\)/);
+  assert.match(bridgeSource, /응답 오류: \$\{failures\.map\(item =>/);
+});
+
 test('a superseded Korean search stops queued provider title variants and aborts its active request signal', async () => {
   const controller = new AbortController();
   const calls = [];
@@ -642,6 +685,7 @@ test('a superseded Korean search stops queued provider title variants and aborts
   assert.deepEqual(calls, ['reanime:장송의 프리렌'], 'queued title variants are never sent after cancellation');
   assert.equal(activeSignal.aborted, true, 'the active provider adapter receives an abort notification');
   assert.ok(result.statuses.every(status => status.state === 'cancelled'));
+  assert.ok(result.statuses.every(status => status.failureKinds.includes('cancelled')));
   assert.equal(result.statuses.find(status => status.provider === 'reanime').attempts, 1);
   assert.equal(result.statuses.find(status => status.provider === 'miruro').attempts, 0,
     'an unstarted provider request is not counted as an attempt');
@@ -651,11 +695,11 @@ test('merged query and title-variant runs deduplicate provider items and preserv
   const merged = mergeSearchResults(
     { items: [item('reanime', 'a')], statuses: [
       { provider: 'reanime', state: 'ready', attempts: 1, successes: 1, failures: 0 },
-      { provider: 'miruro', state: 'failed', attempts: 1, successes: 0, failures: 1 }
+      { provider: 'miruro', state: 'failed', attempts: 1, successes: 0, failures: 1, failureKinds: ['http-429'] }
     ] },
     { items: [item('reanime', 'a', { title: 'duplicate' }), item('miruro', 'b')], statuses: [
-      { provider: 'reanime', state: 'partial', attempts: 2, successes: 1, failures: 1 },
-      { provider: 'miruro', state: 'partial', attempts: 2, successes: 1, failures: 1 }
+      { provider: 'reanime', state: 'partial', attempts: 2, successes: 1, failures: 1, failureKinds: ['timeout'] },
+      { provider: 'miruro', state: 'partial', attempts: 2, successes: 1, failures: 1, failureKinds: ['network'] }
     ] }
   );
 
@@ -663,6 +707,7 @@ test('merged query and title-variant runs deduplicate provider items and preserv
   assert.deepEqual(merged.statuses.map(status => [status.provider, status.state, status.resultCount]), [
     ['reanime', 'partial', 1], ['miruro', 'partial', 1]
   ]);
+  assert.deepEqual(merged.statuses.map(status => status.failureKinds), [['timeout'], ['http-429', 'network']]);
 });
 
 test('detail source picker identifies the active raw provider item without inventing providers', () => {

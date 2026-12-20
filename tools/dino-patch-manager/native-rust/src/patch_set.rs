@@ -29,10 +29,10 @@ const PATCH_01_02_V067_VALIDATION_R18_SHA256: &str =
     "9972701BB3CA576CA7A1175DBB4CA9EEEE2454411C84F5829AC8CF76DDC58A99";
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_V065_VALIDATION_R11_SHA256: &str =
-    "5FDEE72D8A2628A041E937DF17679EB312B093E135760281F457CA4CD78076ED";
+    "5084448F26188F6DE28BA6BFDE298ECBDF3CBDFC052B61B71062F1F32B5A312E";
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_02_V065_VALIDATION_R18_SHA256: &str =
-    "6D6AAD907E5E1AFA79DDA5F8B031F54DA1A6070952196879B0A3F63E0FD69A43";
+    "6742EEF768A052D9E560D78159B3B869BFD887593F4D5347180A6D3FDD4C1ACF";
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_V067_VALIDATION_R12_SHA256: &str =
     "F1681B0F42448EE8D223F8D689E9BDC12B3ACC4A91355E20CC91352220B56046";
@@ -45,6 +45,12 @@ const PATCH_01_V067_VALIDATION_R13_SHA256: &str =
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_02_V067_VALIDATION_R20_SHA256: &str =
     "ED30924DA1E4091B60C9CF94F908348E1F9238B0706F9B2253577E210D7ED8C6";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R14_SHA256: &str =
+    "BBF6BDA495E6F45FACAA735C397DEF0217C32A41EFEFCCA84E46482AC2D51699";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R21_SHA256: &str =
+    "75A669107BB9D54CDCA113CD823E3B6AE43CAD5ADCA8DD6A508833282FDC0EA8";
 
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_V067_VALIDATION_R11_FILES: &[&str] = &[
@@ -1320,7 +1326,7 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
             },
         });
     }
-    let latest = match set.0 {
+    let earlier_latest = match set.0 {
         PatchSet::PATCH_01 => Some((
             "r13",
             13,
@@ -1335,6 +1341,35 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
         )),
         _ => None,
     };
+    if let Some((id, number, result_sha256, changed_files)) = earlier_latest {
+        revisions.push(PatchRevision {
+            id,
+            number,
+            installable: true,
+            fingerprint: KnownFingerprint {
+                app_version: VERIFIED_APP_V067_VERSION,
+                original_sha256: OFFICIAL_V067_SHA256,
+                result_sha256,
+                changed_files,
+                evidence: "격리 검증 전용: 공급원 연속 전환 이어보기 후보의 v0.5.67 생성 ASAR 전체 SHA-256 검증",
+            },
+        });
+    }
+    let latest = match set.0 {
+        PatchSet::PATCH_01 => Some((
+            "r14",
+            14,
+            PATCH_01_V067_VALIDATION_R14_SHA256,
+            PATCH_01_V067_VALIDATION_R12_FILES,
+        )),
+        PatchSet::PATCH_01_02 => Some((
+            "r21",
+            21,
+            PATCH_01_02_V067_VALIDATION_R21_SHA256,
+            PATCH_01_02_V067_VALIDATION_R19_FILES,
+        )),
+        _ => None,
+    };
     if let Some((id, number, result_sha256, changed_files)) = latest {
         revisions.push(PatchRevision {
             id,
@@ -1345,7 +1380,7 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
                 original_sha256: OFFICIAL_V067_SHA256,
                 result_sha256,
                 changed_files,
-                evidence: "격리 검증 전용: 빠른 공급원 재전환 위치 보존 코드를 포함한 v0.5.67 생성 ASAR 전체 SHA-256 검증",
+                evidence: "격리 검증 전용: 공급원 실패 유형 안전 진단과 이어보기 코드를 포함한 v0.5.67 생성 ASAR 전체 SHA-256 검증",
             },
         });
     }
@@ -1858,8 +1893,8 @@ mod tests {
             PATCH_CATALOG.map(|entry| entry.display_name),
             ["통합 검색·공급원 전환", "야애니 전용 탭", "스트리밍 요청 최적화"]
         );
-        assert!(PatchId::DoubleSpeedBuffering.description().contains("Flix 스트리밍"));
-        assert!(PatchId::DoubleSpeedBuffering.description().contains("실제 재생 검증 전까지 신규 적용은 보류"));
+        assert!(PatchId::DoubleSpeedBuffering.description().contains("과거 Flix 최적화 설치 기록"));
+        assert!(PatchId::DoubleSpeedBuffering.description().contains("요청 기반 신규 03 모듈은 아직 없으며"));
         assert_eq!(
             PATCH_CATALOG.map(|entry| entry.availability),
             [
@@ -1951,7 +1986,10 @@ mod tests {
                 capability.manager_install,
                 if install_allowed { ManagerInstallSupport::Supported } else { ManagerInstallSupport::Unsupported }
             );
-            assert_eq!(candidate_manager_install_supported(candidate), install_allowed);
+            let candidate_install_allowed = install_allowed
+                && !(cfg!(feature = "isolated-validation-candidates")
+                    && matches!(id.as_str(), "01" | "01+02"));
+            assert_eq!(candidate_manager_install_supported(candidate), candidate_install_allowed);
 
             if set == one() {
                 assert_eq!(capability.generation, GenerationSupport::ExistingManagedPatch);
@@ -1985,7 +2023,7 @@ mod tests {
             let set = PatchSet::parse_id(id).unwrap();
             let revisions = registered_revisions_for(set, VERIFIED_APP_V067_VERSION);
             let expected_count = if cfg!(feature = "isolated-validation-candidates") {
-                if id == "02" { 2 } else { 3 }
+                if id == "02" { 2 } else { 5 }
             } else {
                 1
             };
@@ -2044,9 +2082,9 @@ mod tests {
             {
                 let candidate = revisions.last().unwrap();
                 let (candidate_id, candidate_sha) = match id {
-                    "01" => ("r13", PATCH_01_V067_VALIDATION_R13_SHA256),
+                    "01" => ("r14", PATCH_01_V067_VALIDATION_R14_SHA256),
                     "02" => ("r9", PATCH_02_V067_VALIDATION_R9_SHA256),
-                    "01+02" => ("r20", PATCH_01_02_V067_VALIDATION_R20_SHA256),
+                    "01+02" => ("r21", PATCH_01_02_V067_VALIDATION_R21_SHA256),
                     _ => unreachable!(),
                 };
                 assert_eq!(candidate.id, candidate_id, "{id}");
@@ -2506,9 +2544,15 @@ mod tests {
         let superseded_01_r9 = manifest("01", PATCH_01_V065_R9_SHA256);
         assert_eq!(verify_candidate(superseded_01_r9), CandidateCheck::VerifiedKnownOutput);
         assert!(!candidate_manager_install_supported(superseded_01_r9));
-        let latest_01_r10 = manifest("01", PATCH_01_V065_R10_SHA256);
-        assert_eq!(verify_candidate(latest_01_r10), CandidateCheck::VerifiedKnownOutput);
-        assert!(candidate_manager_install_supported(latest_01_r10));
+        let r10_01 = manifest("01", PATCH_01_V065_R10_SHA256);
+        assert_eq!(verify_candidate(r10_01), CandidateCheck::VerifiedKnownOutput);
+        assert_eq!(candidate_manager_install_supported(r10_01), !cfg!(feature = "isolated-validation-candidates"));
+        #[cfg(feature = "isolated-validation-candidates")]
+        {
+            let latest_01_r11 = manifest("01", PATCH_01_V065_VALIDATION_R11_SHA256);
+            assert_eq!(verify_candidate(latest_01_r11), CandidateCheck::VerifiedKnownOutput);
+            assert!(candidate_manager_install_supported(latest_01_r11));
+        }
 
         let superseded = manifest("01+02", PATCH_01_02_V065_R2_SHA256);
         assert_eq!(verify_candidate(superseded), CandidateCheck::VerifiedKnownOutput);
@@ -2585,7 +2629,16 @@ mod tests {
         assert!(!candidate_manager_install_supported(superseded_subset_r16));
         let latest_subset_r17 = manifest("01+02", PATCH_01_02_V065_R17_SHA256);
         assert_eq!(verify_candidate(latest_subset_r17), CandidateCheck::VerifiedKnownOutput);
-        assert!(candidate_manager_install_supported(latest_subset_r17));
+        assert_eq!(
+            candidate_manager_install_supported(latest_subset_r17),
+            !cfg!(feature = "isolated-validation-candidates")
+        );
+        #[cfg(feature = "isolated-validation-candidates")]
+        {
+            let latest_subset_r18 = manifest("01+02", PATCH_01_02_V065_VALIDATION_R18_SHA256);
+            assert_eq!(verify_candidate(latest_subset_r18), CandidateCheck::VerifiedKnownOutput);
+            assert!(candidate_manager_install_supported(latest_subset_r18));
+        }
 
         let old_subset = CandidateManifest {
             revision_id: Some("r1"),
@@ -2723,7 +2776,14 @@ mod tests {
     #[test]
     fn verified_composition_records_classify_and_restore_only_the_matching_output() {
         for set in PatchSet::logical_combinations() {
-            let fingerprint = combination_capability(set).fingerprint.unwrap();
+            let fingerprint = latest_installable_revision_for(
+                set,
+                VERIFIED_APP_VERSION,
+                OFFICIAL_V065_SHA256,
+            )
+            .map(|revision| revision.fingerprint)
+            .or_else(|| combination_capability(set).fingerprint)
+            .unwrap();
             let id = set.id();
             let record = AppliedRecord {
                 combination_id: Some(&id),
@@ -2759,7 +2819,14 @@ mod tests {
     fn all_fingerprinted_combinations_preflight_on_the_exact_official_source() {
         for set in PatchSet::logical_combinations() {
             let capability = combination_capability(set);
-            let fingerprint = capability.fingerprint.unwrap();
+            let fingerprint = latest_installable_revision_for(
+                set,
+                VERIFIED_APP_VERSION,
+                OFFICIAL_V065_SHA256,
+            )
+            .map(|revision| revision.fingerprint)
+            .or(capability.fingerprint)
+            .unwrap();
             let id = set.id();
             let candidate = CandidateManifest {
                 combination_id: &id,

@@ -891,7 +891,10 @@
     const notFound = resultStatuses.filter(item => item.state === 'ready' && item.resultCount === 0);
     const limited = resultStatuses.filter(item => item.pageLimitReached);
     const failureText = failures.length
-      ? ` · 응답 오류: ${failures.map(item => labels[item.provider] || item.provider).join(', ')}` : '';
+      ? ` · 응답 오류: ${failures.map(item => {
+        const failure = api.providerFailureSummary?.(item);
+        return (labels[item.provider] || item.provider) + (failure ? ` (${failure})` : '');
+      }).join(', ')}` : '';
     const missingText = notFound.length
       ? ` · 미발견: ${notFound.map(item => labels[item.provider] || item.provider).join(', ')}` : '';
     const limitedText = limited.length ? ' · 일부 공급원은 다음 페이지가 더 있을 수 있음' : '';
@@ -1618,8 +1621,10 @@
         const status = document.createElement('small');
         status.className = 'source-search-note';
         const rejection = rejected.get(item.provider);
+        const failure = api.providerFailureSummary?.(item);
         status.textContent = reasons[item.reason]
-          + (rejection && item.reason !== 'linked' ? ' · ' + (conflictLabels[rejection] || rejection) : '');
+          + (rejection && item.reason !== 'linked' ? ' · ' + (conflictLabels[rejection] || rejection) : '')
+          + (failure ? ' · ' + failure : '');
         entry.append(title, status);
         const scanInfo = scan.find(row => row.provider === item.provider);
         if (scanInfo) {
