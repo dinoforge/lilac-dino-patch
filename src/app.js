@@ -32,8 +32,9 @@ let latestEpisodeRequestId = 0;
 let historyPlaybackRequestId = 0;
 let pendingResumeProgress = 0;
 let pendingResumeSeconds = null;
+let pendingProviderResume = null;
 const playerFailureHistory=[];
-function cancelPendingPlaybackLookups(){latestEpisodeRequestId++;historyPlaybackRequestId++;playbackRequestId++}
+function cancelPendingPlaybackLookups(){latestEpisodeRequestId++;historyPlaybackRequestId++;playbackRequestId++;pendingProviderResume=null;pendingResumeSeconds=null;pendingResumeProgress=0}
 
 // 캐시/공급원 제목을 먼저 그리고, 화면에 들어온 제목만 백그라운드에서 보완한다.
 const displayTitles=new Map(),titleAnime=new Map(),pendingTitles=new Map(),titleLookupStarted=new Set();
@@ -1221,7 +1222,12 @@ function resumeAction(target,intent='primary'){
   const primaryMode=hasProgress&&progress<95?'continue':'start-over',mode=intent==='alternate'?(primaryMode==='continue'?'start-over':'continue'):primaryMode;
   const episode=target?.episode,episodeName=episode?`${episode.name||episode.number||1}화`:'';
   const action=mode==='continue'?'이어보기':hasProgress?'처음부터':'재생';
-  return {label:[episodeName,action].filter(Boolean).join(' '),showAlternate:hasProgress,options:mode==='continue'?{resumeMode:'continue',resumeProgress:progress}:{resumeProgress:0}};
+  const options=mode==='continue'?{resumeMode:'continue',resumeProgress:progress}:{resumeProgress:0};
+  if(mode==='continue'&&target?.crossProvider&&Number(target.positionSeconds)>0){
+    options.resumeTransfer='provider';options.resumeSeconds=Number(target.positionSeconds);
+    if(Number(target.durationSeconds)>0)options.resumeSourceDurationSeconds=Number(target.durationSeconds);
+  }
+  return {label:[episodeName,action].filter(Boolean).join(' '),showAlternate:hasProgress,options};
 }
 
 function bindResumeActions(primaryButton,alternateButton,target,playTarget){
@@ -1231,19 +1237,64 @@ function bindResumeActions(primaryButton,alternateButton,target,playTarget){
   alternateButton.onclick=()=>playTarget(target.episode,alternate.options);
 }
 
-function resumeEpisode(anime,episodes){
+function trustedResumeGroupKey(group){
+  const key=String(typeof group==='string'?group:group?.groupKey||'').trim();
+  return /^(?:anilist|mal):[1-9]\d*$/.test(key)?key:'';
+}
+
+function resumeEpisode(anime,episodes,group=null){
   const playable=episodes.filter(ep=>ep.playable!==false),fallback=playable[0]||null;
   const sameProvider=(episode,item)=>{const current=episode?.provider||anime?.provider||'',saved=item?.episode?.provider||item?.anime?.provider||'';return !current||!saved||current===saved};
   const sameAnime=(episode,item)=>{const saved=item?.anime||{};if(saved.mal_id!=null&&anime?.mal_id!=null)return String(saved.mal_id)===String(anime.mal_id);const currentId=anime?.id,savedId=saved.id,currentProvider=anime?.provider||episode?.provider||'',savedProvider=saved.provider||item?.episode?.provider||'';return currentId!=null&&savedId!=null&&currentProvider!==''&&currentProvider===savedProvider&&String(currentId)===String(savedId)};
   const differentAnime=item=>{const saved=item?.anime||{};if(saved.mal_id!=null&&anime?.mal_id!=null)return String(saved.mal_id)!==String(anime.mal_id);return saved.id!=null&&anime?.id!=null&&String(saved.id)!==String(anime.id)};
   const sameAddress=(episode,saved)=>{const address=item=>String(item?.url||item?.token||'');return Boolean(address(episode))&&address(episode)===address(saved)};
   const numberOf=ep=>Number(ep.number??String(ep.name).match(/\d+/)?.[0]);
-  const matches=(episode,item)=>{if(!sameProvider(episode,item)||differentAnime(item))return false;if(sameAnime(episode,item))return episodeRef(episode)===episodeRef(item.episode)||(Number.isFinite(numberOf(item.episode))&&numberOf(episode)===numberOf(item.episode)&&!episode.dub===!item.episode.dub);return sameAddress(episode,item.episode)};
-  const last=state.history.find(item=>item.episode&&playable.some(episode=>matches(episode,item)));
+  const exactMatches=(episode,item)=>{if(!sameProvider(episode,item)||differentAnime(item))return false;if(sameAnime(episode,item))return episodeRef(episode)===episodeRef(item.episode)||(Number.isFinite(numberOf(item.episode))&&numberOf(episode)===numberOf(item.episode)&&!episode.dub===!item.episode.dub);return sameAddress(episode,item.episode)};
+  const groupKey=trustedResumeGroupKey(group);
+  const sourceRecordBelongsToGroup=item=>{
+    if(!groupKey)return false;
+    if(item?.workIdentityKey===groupKey)return true;
+    const provider=item?.episode?.provider||item?.anime?.provider||'';
+    const savedIds=[item?.anime?.id,item?.anime?.mal_id,item?.episode?.animeId,item?.episode?.seriesId].filter(value=>value!=null).map(String);
+    return Boolean(provider&&savedIds.length&&(group?.sourceItems||[]).some(source=>{
+      if(source?.provider!==provider)return false;
+      const sourceIds=[source.id,source.mal_id].filter(value=>value!=null).map(String);
+      return sourceIds.some(id=>savedIds.includes(id));
+    }));
+  };
+  const strictEpisodeNumber=episode=>{
+    const direct=Number(episode?.number);
+    if(Number.isFinite(direct)&&direct>0)return direct;
+    const label=String(episode?.name||'').trim();
+    return /^\d+(?:\.\d+)?$/.test(label)?Number(label):0;
+  };
+  const crossProviderEpisodeMatches=(episode,item)=>{
+    const previous=item?.episode,currentProvider=episode?.provider||anime?.provider||'',previousProvider=previous?.provider||item?.anime?.provider||'';
+    if(!currentProvider||!previousProvider||currentProvider===previousProvider||!sourceRecordBelongsToGroup(item))return false;
+    const currentNumber=strictEpisodeNumber(episode),savedNumber=strictEpisodeNumber(previous);
+    if(!currentNumber||!savedNumber||currentNumber!==savedNumber||Boolean(episode?.dub)!==Boolean(previous?.dub))return false;
+    for(const field of ['seasonNumber','season','episodeType','kind']){
+      const current=String(episode?.[field]??'').trim().toLocaleLowerCase(),saved=String(previous?.[field]??'').trim().toLocaleLowerCase();
+      if((field==='episodeType'||field==='kind')&&Boolean(current)!==Boolean(saved))return false;
+      if(current&&saved&&current!==saved)return false;
+    }
+    for(const field of ['special','isSpecial','isOva','isMovie']){
+      if(Boolean(episode?.[field])!==Boolean(previous?.[field])&&(episode?.[field]===true||previous?.[field]===true))return false;
+    }
+    return true;
+  };
+  const exact=state.history.find(item=>item.episode&&playable.some(episode=>exactMatches(episode,item)));
+  const cross=exact?null:state.history.find(item=>item.episode&&playable.some(episode=>crossProviderEpisodeMatches(episode,item)));
+  const last=exact||cross;
   if(!last)return {episode:fallback,resume:false,progress:0,matched:false};
-  const episode=playable.find(candidate=>matches(candidate,last))||fallback,progress=Math.max(0,Math.min(100,Number(last.progress)||0));
+  const crossProvider=!exact,episode=playable.find(candidate=>(crossProvider?crossProviderEpisodeMatches(candidate,last):exactMatches(candidate,last)))||fallback;
+  const savedProgress=Math.max(0,Math.min(100,Number(last.progress)||0)),positionSeconds=Number(last.positionSeconds),durationSeconds=Number(last.durationSeconds);
+  const transferable=crossProvider&&Number.isFinite(positionSeconds)&&positionSeconds>0&&savedProgress>0&&savedProgress<100;
+  const progress=crossProvider?(transferable?savedProgress:0):savedProgress;
   // Resuming below 95% stays automatic; near-complete episodes expose an explicit resume choice.
-  return {episode,resume:resumePosition(progress)>0,progress,matched:true};
+  return {episode,resume:resumePosition(progress)>0,progress,matched:true,crossProvider,
+    positionSeconds:transferable?Math.floor(positionSeconds):null,
+    durationSeconds:Number.isFinite(durationSeconds)&&durationSeconds>0?Math.floor(durationSeconds):null};
 }
 
 function linkkfResumeTarget(anime,servers){
@@ -1448,9 +1499,9 @@ async function openDetail(id,{groupKey='',sourceId='',rememberSource=false}={}) 
         &&(ep.animeId==null||String(ep.animeId)===String(a.id));
       if(!belongsToSource){toast('선택한 공급원의 회차를 확인하지 못했습니다.');return Promise.resolve(false)}
       dialog.close();
-      return resolveIntoPlayer(()=>window.lilac.providerResolve(ep),`${titleOf(a)} · ${ep.name||ep.number}화`,{episode:ep,subtitleTitle:titleOf(a),image:imageOf(a),comparisonEpisodes:nearbyEpisodes(episodes,ep),seriesEpisodes:episodes,anime:normalize(a),...playbackOptions},titleOf(a),ep.number||1);
+      return resolveIntoPlayer(()=>window.lilac.providerResolve(ep),`${titleOf(a)} · ${ep.name||ep.number}화`,{episode:ep,subtitleTitle:titleOf(a),image:imageOf(a),comparisonEpisodes:nearbyEpisodes(episodes,ep),seriesEpisodes:episodes,anime:normalize(a),workIdentityKey:trustedResumeGroupKey(group),...playbackOptions},titleOf(a),ep.number||1);
     };
-    if(isExternal&&providerResult.episodes?.length&&!providerResult.unavailable){const target=resumeEpisode(a,providerResult.episodes);if(target.episode)updateResumeActions(target,playProvider)}
+    if(isExternal&&providerResult.episodes?.length&&!providerResult.unavailable){const target=resumeEpisode(a,providerResult.episodes,group);if(target.episode)updateResumeActions(target,playProvider)}
     if(isExternal&&providerResult.episodes?.length)mountEpisodeList($('#episodeBlock'),{heading:'회차',episodes:providerResult.episodes,anime:a,onPlay:playProvider});
     if((isReAnime||a.provider==='miruro')&&a.related?.length){const groups=new Map();a.related.forEach(item=>{const name=relationLabel(item.relationType)||'관련 작품';if(!groups.has(name))groups.set(name,[]);groups.get(name).push(item)});renderRelated([...groups].map(([name,items])=>({name,items})))}
     const showStats=stats=>{if(!stats||openDetail.token!==token)return;const el=$('#detailContent .detail-stats');el.textContent=`조회수 오늘 ${stats.day.toLocaleString()} · 주간 ${stats.week.toLocaleString()} · 월간 ${stats.month.toLocaleString()} · 전체 ${stats.total.toLocaleString()}`;el.classList.remove('hidden')};
@@ -1472,7 +1523,7 @@ async function openDetail(id,{groupKey='',sourceId='',rememberSource=false}={}) 
       }).catch(e=>{if(openDetail.token===token){block.innerHTML=`<p class="episode-loading">${escapeHtml(e.message)}</p>`}});
     }
     $('.detail-play').onclick=async()=>{
-      if(isExternal){const target=resumeEpisode(a,providerResult.episodes||[]);if(target.episode)await playProvider(target.episode,resumeAction(target).options);else toast(providerResult.unavailable?'현재 제공처에 영상이 없는 작품입니다.':'회차 목록을 불러오지 못했습니다. 작품 정보 버튼으로 제공처 상태를 확인해 주세요.');return;}
+      if(isExternal){const target=resumeEpisode(a,providerResult.episodes||[],group);if(target.episode)await playProvider(target.episode,resumeAction(target).options);else toast(providerResult.unavailable?'현재 제공처에 영상이 없는 작품입니다.':'회차 목록을 불러오지 못했습니다. 작품 정보 버튼으로 제공처 상태를 확인해 주세요.');return;}
       if(!isLinkkf){dialog.close();$('#playerTitle').textContent=titleOf(a);switchView('player');return;}
       const target=linkkfServers?linkkfResumeTarget(a,linkkfServers):null;if(target?.episode)await playLinkkf(target.episode,target.episodes,resumeAction(target).options);
     };
@@ -1791,8 +1842,10 @@ function bindHlsPlayerEvents(instance,video){
 }
 
 function play(src,name='직접 재생',context={}) {
-  pendingResumeSeconds=Number.isFinite(Number(context.resumeSeconds))&&Number(context.resumeSeconds)>0?Number(context.resumeSeconds):null;
-  cancelPendingPlaybackLookups();++playbackRequestId;const video=$('#video');currentPlaybackContext={...context,currentUrl:src};cancelOtherEpisodeTranslations();clearSubtitle();renderSubtitleSheet();skipSegments=[];activeSkip=null;activeSkipKey=null;opEdAnalysisKey=null;if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;} video.removeAttribute('src');
+  const providerResume=context.resumeTransfer==='provider'?{positionSeconds:Number(context.resumeSeconds),progress:Number(context.resumeProgress),sourceDurationSeconds:Number(context.resumeSourceDurationSeconds),mediaReady:false}:null;
+  const resumeSeconds=Number.isFinite(Number(context.resumeSeconds))&&Number(context.resumeSeconds)>0?Number(context.resumeSeconds):null;
+  cancelPendingPlaybackLookups();++playbackRequestId;pendingProviderResume=providerResume;pendingResumeSeconds=providerResume?null:resumeSeconds;pendingResumeProgress=0;
+  const video=$('#video');currentPlaybackContext={...context,currentUrl:src};cancelOtherEpisodeTranslations();clearSubtitle();renderSubtitleSheet();skipSegments=[];activeSkip=null;activeSkipKey=null;opEdAnalysisKey=null;if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;}video.pause();video.removeAttribute('src');video.load();
   enterPlayer();setPlayerLocked(false);showPlayerControls();updateEpisodeButtons();$('#playerEmpty').classList.remove('hidden');$('#playerDiagnosticActions').classList.add('hidden');$('#playerDiagnosticStatus').textContent='';$('.player-spinner').classList.remove('hidden');$('#subtitleState').textContent='온라인 자막을 확인하는 중...';
   const isHls=/\.m3u8(?:$|\?)/i.test(src)||/\/__flix\//i.test(src)||Boolean(context.hls);
   if(isHls&&window.Hls?.isSupported()){
@@ -1819,7 +1872,15 @@ function play(src,name='직접 재생',context={}) {
     $('#downloadStatus').textContent='영상 재생목록을 불러오는 중...';
   }else video.src=src;
   $('#streamUrl').value=/^https?:/i.test(src)?src:'';$('#playerTitle').textContent=name;updatePlayerTitle();$('#playerMeta').textContent=context.episode?`${episodeNumberOf(context.episode)||1}화`:'LilacAnime';$('#playerEmpty p').textContent='영상을 준비하고 있어요';$('#skipTitle').value=context.subtitleTitle||((name==='직접 재생')?'':name.split(' · ')[0]);if(context.episode)$('#skipEpisode').value=episodeNumberOf(context.episode)||1;video.volume=Math.max(0,Math.min(1,Number(localStorage.getItem('playerVolume')??1)));video.muted=localStorage.getItem('playerMuted')==='true';syncVolumeUI();video.playbackRate=Number($('#speed').value);if(!isHls)video.play().catch(()=>{});loadJimakuList();
-  const historyKey=context.episode?`${context.episode.provider||context.resolveKind||'linkkf'}:${context.episode.url||context.episode.token||context.episode.id||context.episode.number}`:src;if(context.episode||!/^http:\/\/127\.0\.0\.1:\d+\/__flix\//i.test(src)){const previous=state.history.find(x=>(x.key||x.src)===historyKey),savedProgress=Number(context.resumeProgress??previous?.progress??0),savedPositionSeconds=context.resumeSeconds!=null&&Number.isFinite(Number(context.resumeSeconds))?Math.max(0,Math.floor(Number(context.resumeSeconds))):context.resumeProgress!=null&&Number(context.resumeProgress)===0?0:Math.max(0,Math.floor(Number(previous?.positionSeconds)||0));pendingResumeProgress=resumePosition(savedProgress,context.resumeMode);state.history=state.history.filter(x=>(x.key||x.src)!==historyKey);state.history.unshift({key:historyKey,src:context.episode?'':src,name,episode:context.episode||null,subtitleTitle:context.subtitleTitle||name.split(' · ')[0],image:context.image||previous?.image||'',comparisonEpisodes:context.comparisonEpisodes||previous?.comparisonEpisodes||[],anime:context.anime||previous?.anime||null,resolveKind:context.resolveKind||previous?.resolveKind||null,progress:savedProgress,positionSeconds:savedPositionSeconds,playbackInfo:null,updated:Date.now()});state.history=state.history.slice(0,300);currentHistoryKey=historyKey;store.set('history',state.history);if(context.episode)catalogUpdateUI.markEpisodeSeen(context.anime,context.episode);renderContinue();applyPendingResume()}else{currentHistoryKey=null;pendingResumeProgress=0}
+  const historyKey=context.episode?`${context.episode.provider||context.resolveKind||'linkkf'}:${context.episode.url||context.episode.token||context.episode.id||context.episode.number}`:src;if(context.episode||!/^http:\/\/127\.0\.0\.1:\d+\/__flix\//i.test(src)){
+    const previous=state.history.find(x=>(x.key||x.src)===historyKey),providerTransfer=Boolean(pendingProviderResume);
+    const savedProgress=providerTransfer?0:Number(context.resumeProgress??previous?.progress??0);
+    const savedPositionSeconds=providerTransfer?0:context.resumeSeconds!=null&&Number.isFinite(Number(context.resumeSeconds))?Math.max(0,Math.floor(Number(context.resumeSeconds))):context.resumeProgress!=null&&Number(context.resumeProgress)===0?0:Math.max(0,Math.floor(Number(previous?.positionSeconds)||0));
+    pendingResumeProgress=providerTransfer?0:resumePosition(savedProgress,context.resumeMode);
+    state.history=state.history.filter(x=>(x.key||x.src)!==historyKey);
+    state.history.unshift({key:historyKey,src:context.episode?'':src,name,episode:context.episode||null,subtitleTitle:context.subtitleTitle||name.split(' · ')[0],image:context.image||previous?.image||'',comparisonEpisodes:context.comparisonEpisodes||previous?.comparisonEpisodes||[],anime:context.anime||previous?.anime||null,resolveKind:context.resolveKind||previous?.resolveKind||null,workIdentityKey:trustedResumeGroupKey(context.workIdentityKey)||previous?.workIdentityKey||null,progress:savedProgress,positionSeconds:savedPositionSeconds,durationSeconds:providerTransfer?null:Number(previous?.durationSeconds)||null,playbackInfo:null,updated:Date.now()});
+    state.history=state.history.slice(0,300);currentHistoryKey=historyKey;store.set('history',state.history);if(context.episode)catalogUpdateUI.markEpisodeSeen(context.anime,context.episode);renderContinue();applyPendingResume();
+  }else{currentHistoryKey=null;pendingResumeProgress=0;pendingProviderResume=null}
 }
 function escapeHtml(v=''){const d=document.createElement('div');d.textContent=v;return d.innerHTML;}
 // Subtitle currently applied. ASS subtitles render through libass (ass-renderer.js) while
@@ -2517,7 +2578,24 @@ async function selectSubtitleTrack(track,{auto=false,notice=''}={}){
 function formatTime(value){if(!Number.isFinite(value))return '00:00';const seconds=Math.max(0,Math.floor(value)),h=Math.floor(seconds/3600),m=Math.floor(seconds%3600/60),s=seconds%60;return h?`${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`:`${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`}
 function syncVolumeUI(){const video=$('#video'),control=$('.volume-control'),slider=$('#playerVolume'),muted=video.muted||video.volume===0;control.classList.toggle('muted',muted);slider.value=String(Math.round(video.volume*100));$('#mutePlayer').setAttribute('aria-label',muted?'음소거 해제':'음소거')}
 function playbackDuration(){const video=$('#video');if(Number.isFinite(video.duration)&&video.duration>0)return video.duration;const details=hlsPlayer?.latestLevelDetails||hlsPlayer?.levels?.[hlsPlayer.currentLevel]?.details||hlsPlayer?.levels?.find(level=>level.details)?.details,duration=Number(details?.totalduration);return Number.isFinite(duration)&&duration>0?duration:0}
-function applyPendingResume(){const video=$('#video'),duration=playbackDuration();if(!duration)return false;if(Number.isFinite(pendingResumeSeconds)&&pendingResumeSeconds>0){video.currentTime=Math.min(pendingResumeSeconds,Math.max(0,duration-.5));pendingResumeSeconds=null;pendingResumeProgress=0;return true}if(!pendingResumeProgress)return false;const target=duration*pendingResumeProgress/100;if(Number.isFinite(target)&&target>0){video.currentTime=Math.min(target,Math.max(0,duration-.5));pendingResumeProgress=0;return true}return false}
+function applyPendingResume(){
+  const video=$('#video'),duration=playbackDuration();if(!duration)return false;
+  if(pendingProviderResume){
+    const transfer=pendingProviderResume;
+    if(!transfer.mediaReady)return false;
+    const target=window.LilacDetailPlaybackInfo?.crossProviderResumePosition({positionSeconds:transfer.positionSeconds,progress:transfer.progress,
+      sourceDurationSeconds:transfer.sourceDurationSeconds,targetDurationSeconds:duration});
+    pendingProviderResume=null;pendingResumeSeconds=null;pendingResumeProgress=0;
+    if(!Number.isFinite(target)||target<=0){toast('영상 길이 또는 편집 차이를 확인할 수 없어 이어보기 위치를 복원하지 않았습니다. 처음부터 재생합니다.');return false;}
+    video.currentTime=target;
+    const item=currentHistoryKey&&state.history.find(entry=>(entry.key||entry.src)===currentHistoryKey);
+    if(item){item.positionSeconds=Math.floor(target);item.durationSeconds=Math.floor(duration);item.progress=Math.max(0,Math.min(100,Math.round(target/duration*100)));item.updated=Date.now();store.set('history',state.history);renderContinue()}
+    return true;
+  }
+  if(Number.isFinite(pendingResumeSeconds)&&pendingResumeSeconds>0){video.currentTime=Math.min(pendingResumeSeconds,Math.max(0,duration-.5));pendingResumeSeconds=null;pendingResumeProgress=0;return true}
+  if(!pendingResumeProgress)return false;
+  const target=duration*pendingResumeProgress/100;if(Number.isFinite(target)&&target>0){video.currentTime=Math.min(target,Math.max(0,duration-.5));pendingResumeProgress=0;return true}return false
+}
 function showPlayerControls(){const player=$('#immersivePlayer'),settingsOpen=()=>typeof playerSettingsOpen==='function'&&playerSettingsOpen();if(typeof playerLocked!=='undefined'&&playerLocked)return;player.classList.add('controls-visible');clearTimeout(controlsTimer);if(!$('#video').paused&&!settingsOpen())controlsTimer=setTimeout(()=>{if(!settingsOpen())player.classList.remove('controls-visible')},2000)}
 function scheduleOpEdAnalysis(attempt=0){const duration=playbackDuration();if(!duration&&attempt<20){setTimeout(()=>scheduleOpEdAnalysis(attempt+1),500);return}loadOpEdSegments()}
 async function loadOpEdSegments(){const title=$('#skipTitle').value.trim(),episode=Number($('#skipEpisode').value)||1,duration=playbackDuration(),analysisKey=`${currentPlaybackContext.currentUrl}:${episode}`;if(!title||!duration||opEdAnalysisKey===analysisKey)return;opEdAnalysisKey=analysisKey;$('#downloadStatus').textContent='OP/ED 구간을 확인하는 중...';try{const currentJob=currentPlaybackContext.episode?jobByRef(episodeRef(currentPlaybackContext.episode)):null,comparison=currentPlaybackContext.offline&&currentJob?downloadedSeries(currentJob).filter(item=>episodeRef(item)!==episodeRef(currentPlaybackContext.episode)):(currentPlaybackContext.comparisonEpisodes||[]);const candidates=await Promise.all(comparison.map(async candidate=>{const job=jobByRef(episodeRef(candidate));if(job?.status!=='completed')return candidate;try{const local=await window.lilac.playDownload(job.id);return {...candidate,localUrl:local.url}}catch{return candidate}}));skipSegments=await window.lilac.opEdSkip({title,episode,duration,currentUrl:currentPlaybackContext.currentUrl,currentHeaders:currentPlaybackContext.streamHeaders||{},candidates,anilistId:currentPlaybackContext.episode?.anilistId||currentPlaybackContext.anime?.anilistId||null,malId:currentPlaybackContext.episode?.malId||currentPlaybackContext.anime?.malId||null,nativeTitle:['ohli24','linkani'].includes(currentPlaybackContext.anime?.provider)?currentPlaybackContext.anime.title_japanese||'':'',year:currentPlaybackContext.anime?.year||'',audioAnalysis:localStorage.getItem('opedAudioAnalysis')!=='false',offline:Boolean(currentPlaybackContext.offline),jobId:currentPlaybackContext.episode?jobByRef(episodeRef(currentPlaybackContext.episode))?.id||null:null});$('#downloadStatus').textContent=skipSegments.length?`OP/ED 구간 ${skipSegments.length}개 준비됨`:'OP/ED 구간을 찾지 못했습니다.'}catch(e){skipSegments=[];opEdAnalysisKey=null;$('#downloadStatus').textContent=`OP/ED 분석 실패: ${e.message}`}}
@@ -2846,6 +2924,7 @@ function handleDirectVideoError(){
   showPlayerFailure(message,{stage:'direct-playback',mediaType:'native',videoErrorCode:error.code});$('#downloadStatus').textContent=message;
 }
 $('#playerBack').addEventListener('click',markUnfinishedProviderPlayback,{capture:true});
+$('#playerBack').addEventListener('click',()=>{pendingProviderResume=null;pendingResumeSeconds=null;pendingResumeProgress=0},{capture:true});
 $('#video').addEventListener('error',handleDirectVideoError);
 $('#video').addEventListener('ratechange',event=>updateFastHlsBuffer(hlsPlayer,event.currentTarget.playbackRate));
 $('#video').addEventListener('playing',()=>{trackProviderPlaybackAttempt(currentPlaybackContext,'confirmed');$('#immersivePlayer').classList.add('is-playing');$('#playerEmpty').classList.add('hidden');showPlayerControls();prepareNext().catch(()=>{})});
@@ -2859,7 +2938,7 @@ function saveCurrentPlaybackFacts(){
   store.set('history',state.history);
 }
 // Persist the live media time too, so a close between periodic timeupdate writes does not lose progress.
-function saveHistorySoon(){const video=$('#video'),duration=playbackDuration();if(duration&&currentHistoryKey&&Number.isFinite(video.currentTime)){const item=state.history.find(x=>(x.key||x.src)===currentHistoryKey);if(item){item.progress=Math.max(0,Math.min(100,Math.round(video.currentTime/duration*100)));item.positionSeconds=Math.max(0,Math.floor(video.currentTime));item.updated=Date.now()}}saveHistorySoon.last=Date.now();store.set('history',state.history)}
+function saveHistorySoon(){const video=$('#video'),duration=playbackDuration();if(duration&&currentHistoryKey&&Number.isFinite(video.currentTime)){const item=state.history.find(x=>(x.key||x.src)===currentHistoryKey);if(item){item.progress=Math.max(0,Math.min(100,Math.round(video.currentTime/duration*100)));item.positionSeconds=Math.max(0,Math.floor(video.currentTime));item.durationSeconds=Math.floor(duration);item.updated=Date.now()}}saveHistorySoon.last=Date.now();store.set('history',state.history)}
 function flushPlaybackHistory(){if(currentHistoryKey)saveHistorySoon()}
 window.addEventListener('beforeunload',flushPlaybackHistory);
 window.addEventListener('pagehide',flushPlaybackHistory);
@@ -2876,7 +2955,7 @@ function handleEpisodeEnded(){
   showPlayerControls();
 }
 $('#video').addEventListener('ended',handleEpisodeEnded);
-$('#video').addEventListener('loadedmetadata',()=>{saveCurrentPlaybackFacts();applyPendingResume();scheduleOpEdAnalysis()});$('#video').addEventListener('loadeddata',saveCurrentPlaybackFacts);$('#video').addEventListener('resize',saveCurrentPlaybackFacts);
+$('#video').addEventListener('loadedmetadata',()=>{if(pendingProviderResume)pendingProviderResume.mediaReady=true;saveCurrentPlaybackFacts();applyPendingResume();scheduleOpEdAnalysis()});$('#video').addEventListener('loadeddata',saveCurrentPlaybackFacts);$('#video').addEventListener('resize',saveCurrentPlaybackFacts);
 $('#video').addEventListener('durationchange',applyPendingResume);
 $('#filterToggle').onclick=toggleFilterPanel;$('#filterApply').onclick=()=>{$('#filterPanel').classList.add('hidden');$('#filterToggle').setAttribute('aria-expanded','false');runLinkkfFilter()};$('#filterReset').onclick=()=>{filterState.format=filterState.genre=filterState.year=null;$$('[data-filter-group] button').forEach(x=>x.classList.remove('selected'));$('#filterToggle').textContent='태그 필터'};$('#filterMore').onclick=()=>runLinkkfFilter(true);
 $('#opedAudioAnalysis').onchange=e=>localStorage.setItem('opedAudioAnalysis',String(e.target.checked));
