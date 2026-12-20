@@ -613,6 +613,23 @@
     return items.find(item => item.provider === preferredProvider) || items[0] || null;
   }
 
+  function providerSearchFailureKind(error) {
+    const name = String(error?.name || '').slice(0, 40);
+    const code = String(error?.code || '').slice(0, 80).toUpperCase();
+    const message = String(error?.message || '').slice(0, 320);
+    if (name === 'AbortError' || code === 'ABORT_ERR') return 'cancelled';
+    if (code === 'PROVIDER_SEARCH_TIMEOUT' || name === 'TimeoutError'
+      || /\b(?:timed? out|timeout)\b|응답(?: 시간이| 시간)? 초과|시간이 초과/i.test(message)) return 'timeout';
+    const status = Number(error?.status ?? error?.statusCode ?? message.match(/\bHTTP(?:\/\d(?:\.\d)?)?\s+(\d{3})\b/i)?.[1]);
+    if (Number.isInteger(status) && status >= 100 && status <= 599) return `http-${status}`;
+    if (name === 'SyntaxError' || ['ERR_INVALID_JSON', 'ERR_JSON_PARSE', 'PARSING_ERROR'].includes(code)
+      || /JSON(?:\.parse)?|unexpected token.*position|unterminated string|not valid JSON/i.test(message)) return 'parse';
+    if (name === 'NetworkError'
+      || (name === 'TypeError' && /\b(?:fetch failed|failed to fetch|network error|load failed)\b/i.test(message))
+      || /^(?:ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ERR_NETWORK)$/.test(code)) return 'network';
+    return 'provider-error';
+  }
+
   async function searchProviders({ providers = PROVIDERS, query = '', terms = [], titleVariantEvidence = [], search, localSearch = async () => null, concurrency = 6, maxPages = 1, timeoutMs = 0, signal = null } = {}) {
     if (typeof search !== 'function') throw new TypeError('search must be a function');
     const selectedProviders = [...new Set(providers)].filter(provider => PROVIDERS.includes(provider));
@@ -661,7 +678,7 @@
         if (abortListener && typeof signal?.removeEventListener === 'function') signal.removeEventListener('abort', abortListener);
       }
     }
-    const records = new Map(selectedProviders.map(provider => [provider, { items: [], attempts: 0, successes: 0, failures: 0, pages: 0, limited: false, cancelled: false, queries: [] }]));
+    const records = new Map(selectedProviders.map(provider => [provider, { items: [], attempts: 0, successes: 0, failures: 0, pages: 0, limited: false, cancelled: false, failureKinds: new Set(), queries: [] }]));
     const tasks = [];
     for (const provider of selectedProviders) {
       const record = records.get(provider);
@@ -670,7 +687,13 @@
         record.attempts++;
         record.successes++;
         record.items.push(...items.map(item => item?.provider ? item : { ...item, provider }));
-      }).catch(() => { record.attempts++; record.failures++; });
+      }).catch(error => {
+        record.attempts++;
+        const failureKind = providerSearchFailureKind(error);
+        record.failureKinds.add(failureKind);
+        if (signal?.aborted || failureKind === 'cancelled') record.cancelled = true;
+        else record.failures++;
+      });
       tasks.push({ provider, localAttempt });
       for (const term of searchTerms) {
         if (/[가-힣]/.test(term) && ['animenosub', 'miruro'].includes(provider)) continue;
@@ -719,7 +742,9 @@
               if (page + 1 >= pageLimit) { record.limited = true; break; }
               cursor = nextCursor;
             } catch (error) {
-              if (signal?.aborted || error?.name === 'AbortError') record.cancelled = true;
+              const failureKind = providerSearchFailureKind(error);
+              record.failureKinds.add(failureKind);
+              if (signal?.aborted || failureKind === 'cancelled') record.cancelled = true;
               else record.failures++;
               break;
             }
@@ -728,7 +753,10 @@
       })
     ]);
 
-    if (signal?.aborted) for (const record of records.values()) record.cancelled = true;
+    if (signal?.aborted) for (const record of records.values()) {
+      record.cancelled = true;
+      record.failureKinds.add('cancelled');
+    }
 
     const statuses = selectedProviders.map(provider => {
       const record = records.get(provider);
@@ -747,7 +775,8 @@
         pages: record.pages,
         pageLimitReached: record.limited,
         resultCount: uniqueItems.size,
-        queries: record.queries.slice()
+        queries: record.queries.slice(),
+        failureKinds: [...record.failureKinds].slice(0, 8)
       };
     });
     return { items: statuses.flatMap(status => {
@@ -762,7 +791,7 @@
 
   function mergeSearchResults(...runs) {
     const providers = [...new Set(runs.flatMap(run => (run?.statuses || []).map(status => status.provider)))];
-    const records = new Map(providers.map(provider => [provider, { items: new Map(), attempts: 0, successes: 0, failures: 0, pages: 0, limited: false, queries: [] }]));
+    const records = new Map(providers.map(provider => [provider, { items: new Map(), attempts: 0, successes: 0, failures: 0, pages: 0, limited: false, failureKinds: new Set(), queries: [] }]));
     for (const run of runs) {
       for (const status of run?.statuses || []) {
         const record = records.get(status.provider);
@@ -772,6 +801,10 @@
         record.failures += Number(status.failures) || 0;
         record.pages += Number(status.pages) || 0;
         record.limited ||= Boolean(status.pageLimitReached);
+        for (const kind of Array.isArray(status.failureKinds) ? status.failureKinds : []) {
+          if (typeof kind === 'string' && (/^(?:cancelled|timeout|network|parse|provider-error)$/.test(kind) || /^http-[1-5]\d{2}$/.test(kind)))
+            record.failureKinds.add(kind);
+        }
         for (const term of Array.isArray(status.queries) ? status.queries : [])
           if (typeof term === 'string' && !record.queries.includes(term) && record.queries.length < 8)
             record.queries.push(term);
@@ -792,7 +825,8 @@
         pages: record.pages,
         pageLimitReached: record.limited,
         resultCount: record.items.size,
-        queries: record.queries.slice()
+        queries: record.queries.slice(),
+        failureKinds: [...record.failureKinds].slice(0, 8)
       };
     });
     const titleVariantEvidence = normalizeTitleVariantEvidence(runs.flatMap(run =>
@@ -833,8 +867,29 @@
       else if (status?.state === 'skipped' || !status) reason = 'not-checked';
       else if (resultCount === 0) reason = 'not-found';
       else reason = 'unrelated-results';
-      return { provider, reason, resultCount };
+      return {
+        provider,
+        reason,
+        resultCount,
+        failureKinds: (Array.isArray(status?.failureKinds) ? status.failureKinds : []).filter(kind =>
+          typeof kind === 'string' && (/^(?:cancelled|timeout|network|parse|provider-error)$/.test(kind) || /^http-[1-5]\d{2}$/.test(kind))).slice(0, 8)
+      };
     });
+  }
+
+  function providerFailureSummary(status) {
+    const labels = {
+      timeout: '시간 초과',
+      network: '네트워크 오류',
+      parse: '응답 형식 오류',
+      cancelled: '요청 취소',
+      'provider-error': '공급원 오류'
+    };
+    return [...new Set((Array.isArray(status?.failureKinds) ? status.failureKinds : [])
+      .filter(kind => typeof kind === 'string'))].slice(0, 8).map(kind => {
+      const http = kind.match(/^http-([1-5]\d{2})$/);
+      return http ? `HTTP ${http[1]}` : labels[kind] || '';
+    }).filter(Boolean).join(', ');
   }
 
   function providersNeedingTitleVariants(result, providers = PROVIDERS, query = '') {
@@ -1632,6 +1687,7 @@
     itemSearchMatch,
     isKoreanInitialQuery: value => Boolean(initialQueryKey(value)),
     providerConnectionDiagnostics,
+    providerFailureSummary,
     identityDifference,
     titleVariantTerms,
     sourceTitleVariantEvidence,
