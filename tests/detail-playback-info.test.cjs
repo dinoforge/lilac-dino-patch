@@ -81,3 +81,24 @@ test('playback result is isolated to the exact selected source and episode', () 
   assert.equal(info.summarize(anime, episodes, [], [{ ...attempt, status: 'checking' }]).playbackStatus, 'checking');
   assert.equal(info.summarize(anime, episodes, [], [{ ...attempt, status: 'unverified' }]).playbackStatus, 'unchecked');
 });
+
+test('cross-provider resume keeps the saved time for similar cuts and scales modest duration differences', () => {
+  assert.equal(info.crossProviderResumePosition({
+    positionSeconds: 755, progress: 52, sourceDurationSeconds: 1450, targetDurationSeconds: 1480
+  }), 755);
+  assert.equal(info.crossProviderResumePosition({
+    positionSeconds: 755, progress: 52, sourceDurationSeconds: 1450, targetDurationSeconds: 1570
+  }), Math.floor(1570 * 0.52));
+});
+
+test('cross-provider resume rejects unknown, heavily edited, and near-complete runtimes', () => {
+  assert.equal(info.crossProviderResumePosition({
+    positionSeconds: 90, progress: 7, sourceDurationSeconds: null, targetDurationSeconds: 1400
+  }), null);
+  assert.equal(info.crossProviderResumePosition({
+    positionSeconds: 755, progress: 52, sourceDurationSeconds: 1450, targetDurationSeconds: 1700
+  }), null);
+  assert.equal(info.crossProviderResumePosition({
+    positionSeconds: 1440, progress: 98, sourceDurationSeconds: 1450, targetDurationSeconds: 1480
+  }), null);
+});

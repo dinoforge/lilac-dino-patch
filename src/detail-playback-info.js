@@ -113,5 +113,30 @@
     return `${minutes}:${String(remainder).padStart(2, '0')}`;
   }
 
-  return { episodeLabel, formatPosition, numberOf, sameEpisode, sameWork, summarize };
+  function crossProviderResumePosition({ positionSeconds, progress, sourceDurationSeconds, targetDurationSeconds } = {}) {
+    const position = Number(positionSeconds), percent = Number(progress), targetDuration = Number(targetDurationSeconds);
+    if (!Number.isFinite(position) || position <= 0 || !Number.isFinite(percent) || percent <= 0 || percent >= 100
+      || !Number.isFinite(targetDuration) || targetDuration <= 0) return null;
+
+    let sourceDuration = Number(sourceDurationSeconds);
+    if (!Number.isFinite(sourceDuration) || sourceDuration <= 0) {
+      // Legacy history stored rounded progress but no duration. Infer only from
+      // a mid-episode checkpoint, where rounding uncertainty stays bounded.
+      if (percent < 10 || percent > 90) return null;
+      sourceDuration = position / (percent / 100);
+    }
+    if (!Number.isFinite(sourceDuration) || sourceDuration <= position + 30) return null;
+
+    const relativeDifference = Math.abs(targetDuration - sourceDuration) / sourceDuration;
+    if (relativeDifference > 0.12) return null;
+
+    // Similar cuts keep the original absolute point. If runtimes differ more,
+    // use relative progress only within the bounded 12% compatibility window.
+    if (relativeDifference > 0.05 && (percent < 10 || percent > 90)) return null;
+    const target = relativeDifference <= 0.05 ? position : targetDuration * percent / 100;
+    if (!Number.isFinite(target) || target <= 0 || target >= targetDuration - 30) return null;
+    return Math.floor(target);
+  }
+
+  return { crossProviderResumePosition, episodeLabel, formatPosition, numberOf, sameEpisode, sameWork, summarize };
 });
