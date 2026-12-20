@@ -24,8 +24,40 @@ fn fail(message: impl Into<String>) -> Box<dyn Error + Send + Sync> {
 }
 
 fn read_state(root: &Path) -> Result<Value> {
-    let path = transaction::state_root(root)?.join("state.json");
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
+    let directory = transaction::state_root(root)?;
+    let archive_path = root.join("resources/app.asar");
+    let actual_sha = transaction::sha(&archive_path)?;
+    let version = asar::Archive::open(&archive_path)?.version()?;
+    let matches_active = |state: &Value| {
+        state["version"].as_str() == Some(version.as_str())
+            && match state["status"].as_str() {
+                Some("APPLIED") => state["patchedSha256"].as_str() == Some(actual_sha.as_str()),
+                Some("UNPATCHED") => state["originalSha256"].as_str() == Some(actual_sha.as_str()),
+                _ => false,
+            }
+    };
+    let mut matches = Vec::new();
+    if directory.exists() {
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == "state.json"
+                || (name.starts_with("state-")
+                    && !name.starts_with("state-history-")
+                    && name.ends_with(".json"))
+            {
+                let state: Value = serde_json::from_slice(&fs::read(entry.path())?)?;
+                if matches_active(&state) {
+                    matches.push(state);
+                }
+            }
+        }
+    }
+    match matches.len() {
+        1 => Ok(matches.remove(0)),
+        0 => Err(fail("no active state record matches the current ASAR")),
+        _ => Err(fail("multiple state records match the current ASAR")),
+    }
 }
 
 fn backup_for(root: &Path, state: &Value) -> Result<PathBuf> {
@@ -242,6 +274,297 @@ fn restore_and_verify(root: &Path, original_sha: &str) -> Result<Value> {
         "restoredSha256": archive_sha,
         "retainedBackupSha256": backup_sha
     }))
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+fn verify_v067_candidate_applied(root: &Path, set: PatchSet, original_sha: &str) -> Result<Value> {
+    let revision = patch_set::latest_installable_revision_for(
+        set,
+        patch_set::VERIFIED_APP_V067_VERSION,
+        original_sha,
+    )
+    .ok_or_else(|| fail(format!("no exact isolated candidate registration for {}", set.id())))?;
+    if revision.fingerprint.original_sha256 != original_sha {
+        return Err(fail("candidate source fingerprint does not match the isolated original"));
+    }
+    let archive_path = root.join("resources/app.asar");
+    let archive_sha = transaction::sha(&archive_path)?;
+    if archive_sha != revision.fingerprint.result_sha256 {
+        return Err(fail(format!("{} candidate output SHA mismatch", set.id())));
+    }
+    let status = transaction::inspect(root);
+    if status.status != "APPLIED" || status.composition_id.as_deref() != Some(set.id().as_str()) {
+        return Err(fail(format!("{} state/ledger inspect failed: {}", set.id(), status.reason)));
+    }
+    let state = read_state(root)?;
+    if state["version"] != patch_set::VERIFIED_APP_V067_VERSION
+        || state["compositionId"] != set.id()
+        || state["originalSha256"] != original_sha
+        || state["patchedSha256"] != revision.fingerprint.result_sha256
+        || !state["revisionId"].as_str().is_some_and(|id| id.starts_with("structural-v1:"))
+        || state["sourceGenerationSha256"] != original_sha
+    {
+        return Err(fail(format!("{} persisted structural install record does not match candidate", set.id())));
+    }
+    let backup_sha = transaction::sha(&backup_for(root, &state)?)?;
+    if backup_sha != original_sha {
+        return Err(fail(format!("{} retained backup SHA mismatch", set.id())));
+    }
+    let content = inspect_feature_selection(&archive_path, set)?;
+    Ok(json!({
+        "compositionId": set.id(),
+        "revisionId": revision.id,
+        "status": status.status,
+        "installedSha256": archive_sha,
+        "backupSha256": backup_sha,
+        "featureContent": content
+    }))
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+#[test]
+fn official_v067_isolated_candidates_apply_transition_and_restore_through_common_transaction(
+) -> Result<()> {
+    use std::ffi::OsString;
+
+    struct RestoreEnv(Option<OsString>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            if let Some(value) = self.0.take() {
+                std::env::set_var("APPDATA", value);
+            } else {
+                std::env::remove_var("APPDATA");
+            }
+        }
+    }
+
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let evidence_root = repo.join("../../../validation-evidence").canonicalize()?;
+    let run_root = std::env::var_os("DINO_V067_VALIDATION_E2E_ROOT")
+        .map(PathBuf::from)
+        .ok_or_else(|| fail("DINO_V067_VALIDATION_E2E_ROOT is required"))?;
+    let parent = run_root
+        .parent()
+        .ok_or_else(|| fail("candidate test root has no parent"))?
+        .canonicalize()?;
+    if parent != evidence_root || run_root.exists() {
+        return Err(fail(
+            "candidate E2E root must be new and directly under validation-evidence",
+        ));
+    }
+    fs::create_dir(&run_root)?;
+    let run_root = run_root.canonicalize()?;
+
+    let original = std::env::var_os("DINO_V067_VALIDATION_ORIGINAL_ASAR")
+        .map(PathBuf::from)
+        .ok_or_else(|| fail("DINO_V067_VALIDATION_ORIGINAL_ASAR is required"))?;
+    asar::file_only(&original)?;
+    let original_sha = transaction::sha(&original)?;
+    if original_sha != patch_set::OFFICIAL_V067_SHA256 {
+        return Err(fail(
+            "isolated candidate source is not the pinned official v0.5.67 ASAR",
+        ));
+    }
+
+    let preview_root = std::env::var_os("DINO_V067_VALIDATION_PREVIEW_ROOT")
+        .map(PathBuf::from)
+        .ok_or_else(|| fail("DINO_V067_VALIDATION_PREVIEW_ROOT is required"))?;
+    let mut preview_receipts = serde_json::Map::new();
+    for id in ["01", "02", "01+02"] {
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(preview_root.join(id).join("receipt.json"))?)?;
+        let set = PatchSet::parse_id(id).map_err(fail)?;
+        let revision = patch_set::latest_installable_revision_for(
+            set,
+            patch_set::VERIFIED_APP_V067_VERSION,
+            &original_sha,
+        )
+        .ok_or_else(|| fail(format!("candidate registration missing for {id}")))?;
+        let generated_sha = transaction::sha(&preview_root.join(id).join("combined.asar"))?;
+        if receipt["installable"] != false
+            || receipt["originalSha256"] != original_sha
+            || receipt["combinedSha256"] != generated_sha
+            || revision.fingerprint.result_sha256 != generated_sha
+        {
+            return Err(fail(format!(
+                "{id} receipt, registration and generated ASAR do not agree"
+            )));
+        }
+        preview_receipts.insert(
+            id.to_owned(),
+            json!({
+                "receiptInstallable": receipt["installable"],
+                "candidateRevision": revision.id,
+                "resultSha256": generated_sha
+            }),
+        );
+    }
+
+    let appdata = run_root.join("isolated-profile/AppData/Roaming");
+    fs::create_dir_all(&appdata)?;
+    let _restore_env = RestoreEnv(std::env::var_os("APPDATA"));
+    std::env::set_var("APPDATA", &appdata);
+    let sentinel = appdata.join("DinoPatchManager/validation-sentinel.json");
+    fs::create_dir_all(sentinel.parent().unwrap())?;
+    fs::write(&sentinel, br#"{"isolated":true}"#)?;
+    let sentinel_sha = transaction::sha(&sentinel)?;
+
+    let transition = prepare_install(
+        &run_root.join("transition-01-0102-02"),
+        &original,
+        &original_sha,
+    )?;
+    let mut transitions = Vec::new();
+    let mut current = "NONE";
+    for next in ["01", "01+02", "02"] {
+        let set = PatchSet::parse_id(next).map_err(fail)?;
+        let result = transaction::apply_selection(&transition, set, current == "NONE")?;
+        if result.status != "APPLIED" || result.composition_id.as_deref() != Some(next) {
+            return Err(fail(format!(
+                "candidate transition {current} -> {next} failed: {}",
+                result.reason
+            )));
+        }
+        let applied = verify_v067_candidate_applied(&transition, set, &original_sha)?;
+        let repeated = transaction::apply_selection(&transition, set, true)?;
+        if repeated.status != "ALREADY_APPLIED" {
+            return Err(fail(format!("candidate {next} reapply was not idempotent")));
+        }
+        transitions.push(json!({
+            "from": current,
+            "to": next,
+            "status": result.status,
+            "state": applied,
+            "repeat": repeated.status
+        }));
+        current = next;
+    }
+    let restored = restore_and_verify(&transition, &original_sha)?;
+
+    // Verify the 02-only selection directly from the official source as well
+    // as the combined -> 02 transition above.
+    let standalone_02 = prepare_install(&run_root.join("standalone-02"), &original, &original_sha)?;
+    let set02 = PatchSet::parse_id("02").map_err(fail)?;
+    let applied02 = transaction::apply_selection(&standalone_02, set02, true)?;
+    if applied02.status != "APPLIED" || applied02.composition_id.as_deref() != Some("02") {
+        return Err(fail(format!(
+            "standalone 02 candidate apply failed: {}",
+            applied02.reason
+        )));
+    }
+    let standalone_02_evidence =
+        verify_v067_candidate_applied(&standalone_02, set02, &original_sha)?;
+    let standalone_02_restore = restore_and_verify(&standalone_02, &original_sha)?;
+    if transaction::sha(&sentinel)? != sentinel_sha {
+        return Err(fail(
+            "isolated user-profile sentinel changed during patch transitions",
+        ));
+    }
+
+    fs::write(
+        run_root.join("candidate-install-results.json"),
+        serde_json::to_vec_pretty(&json!({
+            "officialOriginalSha256": original_sha,
+            "previewReceipts": preview_receipts,
+            "transitions": transitions,
+            "finalRestore": restored,
+            "standalone02": {"applied": standalone_02_evidence, "restore": standalone_02_restore},
+            "profileSentinelSha256": sentinel_sha,
+            "actualLilacAnimeLaunched": false
+        }))?,
+    )?;
+    Ok(())
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+#[test]
+fn recover_interrupted_v067_candidate_test_attempt_through_common_transaction() -> Result<()> {
+    use std::ffi::OsString;
+
+    struct RestoreEnv(Option<OsString>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            if let Some(value) = self.0.take() {
+                std::env::set_var("APPDATA", value);
+            } else {
+                std::env::remove_var("APPDATA");
+            }
+        }
+    }
+
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let evidence_root = repo.join("../../../validation-evidence").canonicalize()?;
+    let install = std::env::var_os("DINO_V067_VALIDATION_RECOVERY_INSTALL_ROOT")
+        .map(PathBuf::from)
+        .ok_or_else(|| fail("DINO_V067_VALIDATION_RECOVERY_INSTALL_ROOT is required"))?
+        .canonicalize()?;
+    if !install.starts_with(&evidence_root) {
+        return Err(fail("recovery target must stay under validation-evidence"));
+    }
+    let appdata = std::env::var_os("DINO_V067_VALIDATION_RECOVERY_APPDATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| fail("DINO_V067_VALIDATION_RECOVERY_APPDATA is required"))?
+        .canonicalize()?;
+    if !appdata.starts_with(&evidence_root) {
+        return Err(fail("recovery profile must stay under validation-evidence"));
+    }
+    let _restore_env = RestoreEnv(std::env::var_os("APPDATA"));
+    std::env::set_var("APPDATA", &appdata);
+
+    let original_sha = patch_set::OFFICIAL_V067_SHA256;
+    if transaction::sha(&install.join("resources/app.asar"))? == original_sha {
+        return Err(fail(
+            "recovery target is already restored; refusing a redundant transaction",
+        ));
+    }
+    let state = read_state(&install)?;
+    if state["status"] != "APPLIED"
+        || state["compositionId"] != "01"
+        || state["originalSha256"] != original_sha
+    {
+        return Err(fail(
+            "interrupted validation state is not the expected verified 01 candidate",
+        ));
+    }
+    let backup = backup_for(&install, &state)?;
+    if transaction::sha(&backup)? != original_sha {
+        return Err(fail(
+            "recovery backup does not match the pinned official source",
+        ));
+    }
+
+    let backup_id = state["backupId"]
+        .as_str()
+        .ok_or_else(|| fail("interrupted candidate state has no backup ID"))?;
+    let restored = transaction::restore(&install, backup_id)?;
+    let restored_sha = transaction::sha(&install.join("resources/app.asar"))?;
+    if restored.status != "UNPATCHED"
+        || restored_sha != original_sha
+        || transaction::sha(&backup)? != original_sha
+    {
+        return Err(fail(format!(
+            "isolated transaction recovery failed: {}",
+            restored.reason
+        )));
+    }
+    let final_state = read_state(&install)?;
+    if final_state["status"] != "UNPATCHED" || final_state["originalSha256"] != original_sha {
+        return Err(fail(
+            "restored state record does not match the official source",
+        ));
+    }
+    let report = json!({
+        "status": "UNPATCHED",
+        "restoredSha256": restored_sha,
+        "retainedBackupSha256": transaction::sha(&backup)?,
+        "recoveryPath": "common transaction::restore",
+        "actualLilacAnimeLaunched": false
+    });
+    fs::write(
+        install.join("recovery-results.json"),
+        serde_json::to_vec_pretty(&report)?,
+    )?;
+    Ok(())
 }
 
 fn verify_korean_search_module(archive_path: &Path) -> Result<()> {

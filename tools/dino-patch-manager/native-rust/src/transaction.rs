@@ -140,6 +140,26 @@ pub fn installed_root(input: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
+#[cfg(feature = "isolated-validation-candidates")]
+fn candidate_root_is_within_evidence(root: &Path, evidence_root: &Path) -> bool {
+    root != evidence_root && root.starts_with(evidence_root)
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+fn assert_isolated_candidate_write_root(root: &Path) -> Result<()> {
+    let evidence_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../validation-evidence");
+    // Reject a redirected evidence directory before resolving the selected app path.
+    asar::dir_only(&evidence_path)?;
+    let evidence_root = fs::canonicalize(evidence_path)?;
+    let root = fs::canonicalize(root)?;
+    if !candidate_root_is_within_evidence(&root, &evidence_root) {
+        return Err(fail(
+            "격리 검증 후보는 저장소 validation-evidence 아래의 테스트 설치본에만 적용할 수 있습니다.",
+        ));
+    }
+    Ok(())
+}
+
 fn appdata() -> Result<PathBuf> {
     let base = env::var_os("APPDATA").ok_or_else(||fail("APPDATA 사용자 데이터 경로가 없습니다."))?;
     let p=PathBuf::from(base);
@@ -1148,6 +1168,8 @@ fn install_verified_selection_with_modules(
     module_selection: &BTreeSet<String>,
     evidence: &BTreeMap<String, ModuleEvidence>,
 ) -> Result<Status> {
+    #[cfg(feature = "isolated-validation-candidates")]
+    assert_isolated_candidate_write_root(root)?;
     let current = inspect_with_registry(root, registry);
     if matches!(current.status.as_str(), "APPLIED" | "REVISION_UPDATE_AVAILABLE")
         && current.composition_id.as_deref() == Some(set.id().as_str())
@@ -2000,6 +2022,8 @@ pub fn uninstall(root: &Path) -> Result<Status> {
 
 pub fn uninstall_with_registry(root: &Path, registry: &ModuleRegistry<'_>) -> Result<Status> {
     let root=installed_root(root)?;
+    #[cfg(feature = "isolated-validation-candidates")]
+    assert_isolated_candidate_write_root(&root)?;
     let checked=inspect_with_registry(&root, registry);
     if checked.status=="UNPATCHED" {return Ok(Status::new("ALREADY_UNPATCHED",&checked.version,"이미 패치 해제 상태입니다."));}
     if !matches!(checked.status.as_str(), "APPLIED" | "REVISION_UPDATE_AVAILABLE") {
@@ -2154,6 +2178,8 @@ pub fn recover(root: &Path) -> Result<Status> {
 
 pub fn recover_with_registry(root: &Path, registry: &ModuleRegistry<'_>) -> Result<Status> {
     let root=installed_root(root)?;
+    #[cfg(feature = "isolated-validation-candidates")]
+    assert_isolated_candidate_write_root(&root)?;
     assert_not_running(&root)?;
     let verified=review_recovery_with_registry(&root, registry)?;
     if !verified.recovery_available {return Err(fail("복구 가능성이 검증되지 않았습니다."));}
@@ -2407,6 +2433,25 @@ mod versionless_tests {
     use std::sync::Mutex;
 
     static APPDATA_LOCK: Mutex<()> = Mutex::new(());
+
+    #[cfg(feature = "isolated-validation-candidates")]
+    #[test]
+    fn isolated_candidate_write_roots_must_be_strict_children_of_evidence() {
+        let evidence = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../validation-evidence");
+        assert!(candidate_root_is_within_evidence(
+            &evidence.join("candidate-install"),
+            &evidence,
+        ));
+        assert!(!candidate_root_is_within_evidence(&evidence, &evidence));
+        assert!(!candidate_root_is_within_evidence(
+            &evidence.with_file_name("validation-evidence-copy").join("candidate-install"),
+            &evidence,
+        ));
+        assert!(!candidate_root_is_within_evidence(
+            Path::new(r"D:\LilacAnime"),
+            &evidence,
+        ));
+    }
 
     const TX_MODULE_ID: &str = "dino.patch03.module.transaction-fixture";
     const TX_DEPENDENT_MODULE_ID: &str = "dino.patch03.module.transaction-dependent-fixture";
