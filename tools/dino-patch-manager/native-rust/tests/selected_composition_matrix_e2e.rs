@@ -388,10 +388,21 @@ fn official_v067_isolated_candidates_apply_transition_and_restore_through_common
     let preview_root = std::env::var_os("DINO_V067_VALIDATION_PREVIEW_ROOT")
         .map(PathBuf::from)
         .ok_or_else(|| fail("DINO_V067_VALIDATION_PREVIEW_ROOT is required"))?;
+    // Reuse an unchanged 02-only candidate without copying another 118 MB ASAR.
+    let preview_02 = std::env::var_os("DINO_V067_VALIDATION_PREVIEW_02").map(PathBuf::from);
+    if let Some(path) = &preview_02 {
+        if !path.canonicalize()?.starts_with(&evidence_root) {
+            return Err(fail("reused 02 preview must stay under validation-evidence"));
+        }
+    }
     let mut preview_receipts = serde_json::Map::new();
     for id in ["01", "02", "01+02"] {
-        let receipt: Value =
-            serde_json::from_slice(&fs::read(preview_root.join(id).join("receipt.json"))?)?;
+        let candidate_dir = if id == "02" {
+            preview_02.clone().unwrap_or_else(|| preview_root.join(id))
+        } else {
+            preview_root.join(id)
+        };
+        let receipt: Value = serde_json::from_slice(&fs::read(candidate_dir.join("receipt.json"))?)?;
         let set = PatchSet::parse_id(id).map_err(fail)?;
         let revision = patch_set::latest_installable_revision_for(
             set,
@@ -399,7 +410,7 @@ fn official_v067_isolated_candidates_apply_transition_and_restore_through_common
             &original_sha,
         )
         .ok_or_else(|| fail(format!("candidate registration missing for {id}")))?;
-        let generated_sha = transaction::sha(&preview_root.join(id).join("combined.asar"))?;
+        let generated_sha = transaction::sha(&candidate_dir.join("combined.asar"))?;
         if receipt["installable"] != false
             || receipt["originalSha256"] != original_sha
             || receipt["combinedSha256"] != generated_sha
@@ -437,7 +448,8 @@ fn official_v067_isolated_candidates_apply_transition_and_restore_through_common
     let mut current = "NONE";
     for next in ["01", "01+02", "02"] {
         let set = PatchSet::parse_id(next).map_err(fail)?;
-        let result = transaction::apply_selection(&transition, set, current == "NONE")?;
+        let result = transaction::apply_selection(&transition, set, current == "NONE")
+            .map_err(|error| fail(format!("candidate transition {current} -> {next}: {error}")))?;
         if result.status != "APPLIED" || result.composition_id.as_deref() != Some(next) {
             return Err(fail(format!(
                 "candidate transition {current} -> {next} failed: {}",

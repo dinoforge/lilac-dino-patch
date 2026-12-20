@@ -88,6 +88,37 @@
     return true;
   }
 
+  function transferContext(context) {
+    if (!context?.anime || !context?.episode) return null;
+    const anime = context.anime, episode = context.episode;
+    return {
+      anime: {
+        provider: anime.provider, id: anime.id,
+        anilistId: anime.anilistId, anilist_id: anime.anilist_id,
+        malId: anime.malId, mal_id_external: anime.mal_id_external,
+        year: anime.year, season: anime.season, type: anime.type
+      },
+      episode: {
+        provider: episode.provider, id: episode.id, url: episode.url, token: episode.token,
+        number: episode.number, name: episode.name, dub: episode.dub,
+        seasonNumber: episode.seasonNumber, season: episode.season, cour: episode.cour, part: episode.part,
+        playable: episode.playable, special: episode.special, isSpecial: episode.isSpecial,
+        is_special: episode.is_special, isRecap: episode.isRecap, is_recap: episode.is_recap,
+        type: episode.type, kind: episode.kind, category: episode.category
+      }
+    };
+  }
+
+  function sameTransferEpisode(source, target) {
+    if (!source?.anime || !source?.episode || !target?.anime || !target?.episode) return false;
+    if (source.anime.provider === target.anime.provider) {
+      return sameWork(source.anime, { anime: target.anime, episode: target.episode })
+        && sameEpisode(source.episode, target.episode);
+    }
+    return sameCrossProviderWork(source.anime, target.anime)
+      && sameCrossProviderEpisode(source.episode, target.episode, source.anime.provider, target.anime.provider);
+  }
+
   function providerResumeTransfer(sourceContext, targetContext, positionSeconds, sourceDurationSeconds) {
     const sourceAnime = sourceContext?.anime, targetAnime = targetContext?.anime;
     const sourceEpisode = sourceContext?.episode, targetEpisode = targetContext?.episode;
@@ -98,7 +129,20 @@
       || !Number.isFinite(duration) || duration <= position + 30) return null;
     const progress = position / duration * 100;
     if (!Number.isFinite(progress) || progress <= 0 || progress >= 100) return null;
-    return { positionSeconds: Math.floor(position), progress, sourceDurationSeconds: Math.floor(duration) };
+    const source = transferContext(sourceContext), target = transferContext(targetContext);
+    if (!source || !target) return null;
+    return { positionSeconds: Math.floor(position), progress, sourceDurationSeconds: Math.floor(duration), source, target };
+  }
+
+  function retargetProviderResumeTransfer(transfer, currentContext, targetContext) {
+    const current = transferContext(currentContext), target = transferContext(targetContext);
+    if (!transfer || !current || !target || !sameTransferEpisode(transfer.target, current)
+      || !sameTransferEpisode(transfer.source, target)) return null;
+    const position = Number(transfer.positionSeconds), progress = Number(transfer.progress);
+    const duration = Number(transfer.sourceDurationSeconds);
+    if (!Number.isFinite(position) || position <= 0 || !Number.isFinite(progress) || progress <= 0 || progress >= 100
+      || !Number.isFinite(duration) || duration <= position + 30) return null;
+    return { ...transfer, target };
   }
 
   function episodeLabel(episode) {
@@ -207,6 +251,7 @@
     formatPosition,
     numberOf,
     providerResumeTransfer,
+    retargetProviderResumeTransfer,
     sameCrossProviderEpisode,
     sameCrossProviderWork,
     sameEpisode,

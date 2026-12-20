@@ -39,6 +39,12 @@ const PATCH_01_V067_VALIDATION_R12_SHA256: &str =
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_02_V067_VALIDATION_R19_SHA256: &str =
     "320301F28A3C795D028B2A9FEDF47B7CD370A00C7D1D652030A2EA9657D47F2E";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R13_SHA256: &str =
+    "0BE504C6921C4AE4EB64A3DBE729BFFF860F9DB23EE7C1354037EC287361B785";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R20_SHA256: &str =
+    "ED30924DA1E4091B60C9CF94F908348E1F9238B0706F9B2253577E210D7ED8C6";
 
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_V067_VALIDATION_R11_FILES: &[&str] = &[
@@ -1285,7 +1291,7 @@ fn isolated_v067_validation_candidate(set: PatchSet) -> Option<PatchRevision> {
 #[cfg(feature = "isolated-validation-candidates")]
 fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
     let mut revisions = isolated_v067_validation_candidate(set).into_iter().collect::<Vec<_>>();
-    let latest = match set.0 {
+    let previous = match set.0 {
         PatchSet::PATCH_01 => Some((
             "r12",
             12,
@@ -1300,6 +1306,35 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
         )),
         _ => None,
     };
+    if let Some((id, number, result_sha256, changed_files)) = previous {
+        revisions.push(PatchRevision {
+            id,
+            number,
+            installable: true,
+            fingerprint: KnownFingerprint {
+                app_version: VERIFIED_APP_V067_VERSION,
+                original_sha256: OFFICIAL_V067_SHA256,
+                result_sha256,
+                changed_files,
+                evidence: "격리 검증 전용: 이전 공급원 이어보기 helper 결과의 공식 v0.5.67 ASAR 전체 SHA-256 검증",
+            },
+        });
+    }
+    let latest = match set.0 {
+        PatchSet::PATCH_01 => Some((
+            "r13",
+            13,
+            PATCH_01_V067_VALIDATION_R13_SHA256,
+            PATCH_01_V067_VALIDATION_R12_FILES,
+        )),
+        PatchSet::PATCH_01_02 => Some((
+            "r20",
+            20,
+            PATCH_01_02_V067_VALIDATION_R20_SHA256,
+            PATCH_01_02_V067_VALIDATION_R19_FILES,
+        )),
+        _ => None,
+    };
     if let Some((id, number, result_sha256, changed_files)) = latest {
         revisions.push(PatchRevision {
             id,
@@ -1310,7 +1345,7 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
                 original_sha256: OFFICIAL_V067_SHA256,
                 result_sha256,
                 changed_files,
-                evidence: "격리 검증 전용: 공급원 이어보기 helper 포함 결과의 공식 v0.5.67 ASAR 전체 SHA-256 검증",
+                evidence: "격리 검증 전용: 빠른 공급원 재전환 위치 보존 코드를 포함한 v0.5.67 생성 ASAR 전체 SHA-256 검증",
             },
         });
     }
@@ -2009,9 +2044,9 @@ mod tests {
             {
                 let candidate = revisions.last().unwrap();
                 let (candidate_id, candidate_sha) = match id {
-                    "01" => ("r12", PATCH_01_V067_VALIDATION_R12_SHA256),
+                    "01" => ("r13", PATCH_01_V067_VALIDATION_R13_SHA256),
                     "02" => ("r9", PATCH_02_V067_VALIDATION_R9_SHA256),
-                    "01+02" => ("r19", PATCH_01_02_V067_VALIDATION_R19_SHA256),
+                    "01+02" => ("r20", PATCH_01_02_V067_VALIDATION_R20_SHA256),
                     _ => unreachable!(),
                 };
                 assert_eq!(candidate.id, candidate_id, "{id}");

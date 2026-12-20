@@ -113,12 +113,45 @@ test('cross-provider transfer requires matching external work identity and a uni
 
   assert.equal(info.sameCrossProviderWork(sourceAnime, targetAnime), true);
   assert.equal(info.sameCrossProviderEpisode(sourceEpisode, targetEpisode, 'reanime', 'miruro'), true);
-  assert.deepEqual(info.providerResumeTransfer(source, target, 755, 1450), {
-    positionSeconds: 755, progress: 755 / 1450 * 100, sourceDurationSeconds: 1450
-  });
+  const transfer = info.providerResumeTransfer(source, target, 755, 1450);
+  assert.deepEqual({
+    positionSeconds: transfer.positionSeconds,
+    progress: transfer.progress,
+    sourceDurationSeconds: transfer.sourceDurationSeconds
+  }, { positionSeconds: 755, progress: 755 / 1450 * 100, sourceDurationSeconds: 1450 });
+  assert.equal(transfer.source.anime.provider, 'reanime');
+  assert.equal(transfer.target.episode.provider, 'miruro');
   assert.equal(info.providerResumeTransfer(source, { ...target, anime: { ...targetAnime, malId: 303 } }, 755, 1450), null);
   assert.equal(info.providerResumeTransfer(source, { ...target, anime: { ...targetAnime, season: 'SPRING' } }, 755, 1450), null);
   assert.equal(info.providerResumeTransfer(source, { ...target, episode: { ...targetEpisode, number: 3 } }, 755, 1450), null);
   assert.equal(info.providerResumeTransfer(source, { ...target, episode: { ...targetEpisode, special: true } }, 755, 1450), null);
   assert.equal(info.providerResumeTransfer(source, { ...target, anime: { ...targetAnime, anilistId: 999, malId: undefined } }, 755, 1450), null);
+});
+
+test('rapid provider changes preserve a pending position only across the same identified work and episode', () => {
+  const sourceAnime = { provider: 'reanime', id: 'r-42', anilistId: 101, malId: 202, year: 2026, season: 'FALL', type: 'TV' };
+  const firstTargetAnime = { provider: 'miruro', id: 'm-91', anilistId: 101, malId: 202, year: 2026, season: 'FALL', type: 'TV' };
+  const sourceEpisode = { provider: 'reanime', id: 'ep-r-2', number: 2, seasonNumber: 1, playable: true };
+  const firstTargetEpisode = { provider: 'miruro', id: 'ep-m-2', number: 2, seasonNumber: 1, playable: true };
+  const source = { anime: sourceAnime, episode: sourceEpisode };
+  const firstTarget = { anime: firstTargetAnime, episode: firstTargetEpisode };
+  const transfer = info.providerResumeTransfer(source, firstTarget, 755, 1450);
+  const nextTarget = {
+    anime: { provider: 'ohli24', id: 'o-12', anilistId: 101, malId: 202, year: 2026, season: 'FALL', type: 'TV' },
+    episode: { provider: 'ohli24', id: 'ep-o-2', number: 2, seasonNumber: 1, playable: true }
+  };
+
+  const retargeted = info.retargetProviderResumeTransfer(transfer, firstTarget, nextTarget);
+  assert.equal(retargeted.positionSeconds, 755);
+  assert.equal(retargeted.progress, 755 / 1450 * 100);
+  assert.equal(retargeted.target.anime.provider, 'ohli24');
+  assert.equal(info.retargetProviderResumeTransfer(transfer,
+    { ...firstTarget, episode: { ...firstTargetEpisode, id: 'ep-m-3', number: 3 } }, nextTarget), null,
+  'a different current episode cannot inherit the pending position');
+  assert.equal(info.retargetProviderResumeTransfer(transfer, firstTarget,
+    { ...nextTarget, anime: { ...nextTarget.anime, season: 'SPRING' } }), null,
+  'a different season cannot inherit the pending position');
+  assert.equal(info.retargetProviderResumeTransfer(transfer, firstTarget,
+    { ...nextTarget, episode: { ...nextTarget.episode, number: 3 } }), null,
+  'a different episode cannot inherit the pending position');
 });
