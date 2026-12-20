@@ -164,6 +164,7 @@ fn inspect_feature_selection(archive_path: &Path, set: PatchSet) -> Result<Value
     let html = String::from_utf8(archive.read("src/index.html")?)?;
     let integrated_files = [
         "electron/dino-work-db.cjs",
+        "src/detail-playback-info.js",
         "src/dino-sqlite-sync.js",
         "src/integrated-search.css",
         "src/integrated-search.js",
@@ -183,6 +184,23 @@ fn inspect_feature_selection(archive_path: &Path, set: PatchSet) -> Result<Value
             set.id()
         )));
     }
+    if integrated_selected {
+        let helper = String::from_utf8(archive.read("src/detail-playback-info.js")?)?;
+        let helper_position = html.find("detail-playback-info.js");
+        let app_position = html.find("src=\"app.js\"");
+        if !app.contains("providerResumeTransfer(currentPlaybackContext,context")
+            || !app.contains("crossProviderResumePosition({positionSeconds:transfer.positionSeconds")
+            || !app.contains("let pendingProviderResume = null;")
+            || !helper.contains("function providerResumeTransfer")
+            || helper_position.is_none()
+            || app_position.is_none()
+            || helper_position >= app_position
+        {
+            return Err(fail(
+                "01 ASAR is missing the packaged provider-resume helper or its app.js connection",
+            ));
+        }
+    }
     let adult_css = archive.read("src/adult-catalog.css").is_ok();
     let adult_nav = html.contains("data-view=\"adultCatalog\"");
     let adult_stylesheet = html.contains("adult-catalog.css");
@@ -199,6 +217,7 @@ fn inspect_feature_selection(archive_path: &Path, set: PatchSet) -> Result<Value
     }
     Ok(json!({
         "01IntegratedSearch": integrated_selected,
+        "01ProviderResumeHelper": integrated_file_presence[1],
         "01Files": integrated_files.iter().zip(integrated_file_presence).collect::<std::collections::BTreeMap<_, _>>(),
         "02AdultOnlyTab": adult_selected,
         "02AdultCss": adult_css,

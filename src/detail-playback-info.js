@@ -38,6 +38,69 @@
     return Boolean(currentNumber && savedNumber && currentNumber === savedNumber && Boolean(episode.dub) === Boolean(savedEpisode.dub));
   }
 
+  function externalId(item, names) {
+    for (const name of names) {
+      const candidate = value(item?.[name]);
+      if (/^\d{1,12}$/.test(candidate) && Number(candidate) > 0) return String(Number(candidate));
+    }
+    return '';
+  }
+
+  function sameCrossProviderWork(sourceAnime, targetAnime) {
+    if (!sourceAnime?.provider || !targetAnime?.provider || sourceAnime.provider === targetAnime.provider) return false;
+    const sourceIds = {
+      anilist: externalId(sourceAnime, ['anilistId', 'anilist_id']),
+      mal: externalId(sourceAnime, ['malId', 'mal_id_external'])
+    };
+    const targetIds = {
+      anilist: externalId(targetAnime, ['anilistId', 'anilist_id']),
+      mal: externalId(targetAnime, ['malId', 'mal_id_external'])
+    };
+    const shared = ['anilist', 'mal'].some(key => sourceIds[key] && targetIds[key] && sourceIds[key] === targetIds[key]);
+    if (!shared) return false;
+    if (['anilist', 'mal'].some(key => sourceIds[key] && targetIds[key] && sourceIds[key] !== targetIds[key])) return false;
+    for (const field of ['year', 'season', 'type']) {
+      const current = value(sourceAnime[field]), target = value(targetAnime[field]);
+      if (current && target && current.toLocaleLowerCase() !== target.toLocaleLowerCase()) return false;
+    }
+    return true;
+  }
+
+  function episodeSegment(episode) {
+    const raw = episode?.seasonNumber ?? episode?.season ?? episode?.cour ?? episode?.part;
+    if (raw == null || raw === '') return '';
+    return value(raw).normalize('NFKC').toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  }
+
+  function sameCrossProviderEpisode(sourceEpisode, targetEpisode, sourceProvider, targetProvider) {
+    if (!sourceEpisode || !targetEpisode || !sourceProvider || !targetProvider || sourceProvider === targetProvider) return false;
+    if (sourceEpisode.provider && sourceEpisode.provider !== sourceProvider) return false;
+    if (targetEpisode.provider && targetEpisode.provider !== targetProvider) return false;
+    const special = episode => episode.playable === false || episode.special === true || episode.isSpecial === true
+      || episode.is_special === true || episode.isRecap === true || episode.is_recap === true
+      || /^(?:special|sp|ova|oad|movie|film|trailer|preview|recap)$/i.test(value(episode.type || episode.kind || episode.category))
+      || /^(?:ova|oad|sp|special|movie|film|trailer|preview|recap|특별편|총집편|극장판|予告|特別編)(?:\b|\s|\d|[-:：]|$)/i.test(value(episode.name || episode.title));
+    if (special(sourceEpisode) || special(targetEpisode)) return false;
+    const sourceNumber = numberOf(sourceEpisode), targetNumber = numberOf(targetEpisode);
+    if (!sourceNumber || sourceNumber !== targetNumber || Boolean(sourceEpisode.dub) !== Boolean(targetEpisode.dub)) return false;
+    const sourceSegment = episodeSegment(sourceEpisode), targetSegment = episodeSegment(targetEpisode);
+    if (Boolean(sourceSegment) !== Boolean(targetSegment) || sourceSegment !== targetSegment) return false;
+    return true;
+  }
+
+  function providerResumeTransfer(sourceContext, targetContext, positionSeconds, sourceDurationSeconds) {
+    const sourceAnime = sourceContext?.anime, targetAnime = targetContext?.anime;
+    const sourceEpisode = sourceContext?.episode, targetEpisode = targetContext?.episode;
+    const position = Number(positionSeconds), duration = Number(sourceDurationSeconds);
+    if (!sameCrossProviderWork(sourceAnime, targetAnime)
+      || !sameCrossProviderEpisode(sourceEpisode, targetEpisode, sourceAnime.provider, targetAnime.provider)
+      || !Number.isFinite(position) || position <= 0
+      || !Number.isFinite(duration) || duration <= position + 30) return null;
+    const progress = position / duration * 100;
+    if (!Number.isFinite(progress) || progress <= 0 || progress >= 100) return null;
+    return { positionSeconds: Math.floor(position), progress, sourceDurationSeconds: Math.floor(duration) };
+  }
+
   function episodeLabel(episode) {
     const number = numberOf(episode);
     return number > 0 ? `${number}화` : value(episode?.name);
@@ -138,5 +201,16 @@
     return Math.floor(target);
   }
 
-  return { crossProviderResumePosition, episodeLabel, formatPosition, numberOf, sameEpisode, sameWork, summarize };
+  return {
+    crossProviderResumePosition,
+    episodeLabel,
+    formatPosition,
+    numberOf,
+    providerResumeTransfer,
+    sameCrossProviderEpisode,
+    sameCrossProviderWork,
+    sameEpisode,
+    sameWork,
+    summarize
+  };
 });

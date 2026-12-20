@@ -18,6 +18,7 @@ const OFFICIAL_FLIX_PROXY_SHA: &str =
 const COMBINED_FEATURES: [&str; 3] = ["01", "02", "03"];
 const APP: &str = include_str!("../../../../src/app.js");
 const HTML: &str = include_str!("../../../../src/index.html");
+const DETAIL_PLAYBACK_INFO: &str = include_str!("../../../../src/detail-playback-info.js");
 const ADULT_CATALOG_CSS: &str = include_str!("../../../../src/adult-catalog.css");
 const ADULT_METADATA_MODULE: &str = include_str!("../../../../electron/adult-catalog-metadata.cjs");
 const PROVIDER_CATALOG_JOBS_MODULE: &str =
@@ -100,6 +101,25 @@ fn replace_unique(text: &mut String, anchor: &str, replacement: &str) -> Result<
     let index = unique(text, anchor)?;
     text.replace_range(index..index + anchor.len(), replacement);
     Ok(())
+}
+
+fn replace_unique_preserving_line_endings(
+    text: &mut String,
+    anchor: &str,
+    replacement: &str,
+) -> Result<()> {
+    let line_count = text.bytes().filter(|byte| *byte == b'\n').count();
+    let crlf_count = text.matches("\r\n").count();
+    let crlf = line_count > 0 && line_count == crlf_count;
+    if crlf {
+        replace_unique(
+            text,
+            &anchor.replace('\n', "\r\n"),
+            &replacement.replace('\n', "\r\n"),
+        )
+    } else {
+        replace_unique(text, anchor, replacement)
+    }
 }
 
 fn sha256_bytes(bytes: &[u8]) -> String {
@@ -337,6 +357,11 @@ fn add_selected_features(
             .ok_or_else(|| fail("선택 조합 렌더러 누락"))?,
     )?;
 
+    if set.contains(PatchId::IntegratedSearchProviderSwitch) {
+        add_provider_resume_transfer(&mut app)?;
+        install_detail_playback_info(&mut html, &app, &mut changes)?;
+    }
+
     if set.contains(PatchId::AdultOnlyTab) {
         add_adult_catalog(&mut html, &mut app)?;
         add_adult_catalog_stylesheet(&mut html, &mut changes)?;
@@ -366,6 +391,99 @@ fn add_selected_features(
     changes.insert("src/index.html".into(), html.into_bytes());
     changes.insert("src/app.js".into(), app.into_bytes());
     Ok(changes)
+}
+
+fn add_provider_resume_transfer(app: &mut String) -> Result<()> {
+    const RESUME_CALL: &str =
+        "window.LilacDetailPlaybackInfo?.providerResumeTransfer(currentPlaybackContext,context";
+    if app.contains(RESUME_CALL) {
+        if app.contains("let pendingProviderResume = null;")
+            && app.contains("crossProviderResumePosition({positionSeconds:transfer.positionSeconds")
+        {
+            return Ok(());
+        }
+        return Err(fail(
+            "공급원 이어보기 연결이 일부만 존재해 중복 또는 누락 적용을 안전하게 판정할 수 없습니다.",
+        ));
+    }
+
+    replace_unique_preserving_line_endings(
+        app,
+        "let pendingResumeSeconds = null;",
+        "let pendingResumeSeconds = null;\nlet pendingProviderResume = null;",
+    )?;
+    replace_unique_preserving_line_endings(
+        app,
+        "function play(src,name='직접 재생',context={}) {\n  pendingResumeSeconds=Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null;",
+        "function play(src,name='직접 재생',context={}) {\n  const dinoResumeVideo=$('#video'),dinoSourceDuration=playbackDuration();\n  pendingProviderResume=window.LilacDetailPlaybackInfo?.providerResumeTransfer(currentPlaybackContext,context,Number(dinoResumeVideo.currentTime),dinoSourceDuration)||null;\n  pendingResumeSeconds=pendingProviderResume?null:(Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null);",
+    )?;
+    replace_unique(
+        app,
+        "function applyPendingResume(){",
+        "function applyPendingResume(){if(pendingProviderResume){const duration=playbackDuration();if(!duration)return false;const transfer=pendingProviderResume,target=window.LilacDetailPlaybackInfo?.crossProviderResumePosition({positionSeconds:transfer.positionSeconds,progress:transfer.progress,sourceDurationSeconds:transfer.sourceDurationSeconds,targetDurationSeconds:duration});pendingProviderResume=null;pendingResumeSeconds=null;pendingResumeProgress=0;if(!Number.isFinite(target)||target<=0){toast('영상 길이 또는 편집 차이를 확인할 수 없어 이어보기 위치를 복원하지 않았습니다. 처음부터 재생합니다.');return false}$('#video').currentTime=target;return true}",
+    )?;
+    Ok(())
+}
+
+fn install_detail_playback_info(
+    html: &mut String,
+    app: &str,
+    changes: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<()> {
+    const APP_SCRIPT: &str = "<script src=\"app.js\"></script>";
+    const DETAIL_SCRIPT: &str = "<script src=\"detail-playback-info.js\"></script>";
+    const HELPER_PATH: &str = "src/detail-playback-info.js";
+
+    if !app.contains("window.LilacDetailPlaybackInfo") || !app.contains("crossProviderResumePosition") {
+        return Err(fail(
+            "Patch 01 이어보기 연결이 필요한 도우미 API를 참조하지 않습니다.",
+        ));
+    }
+
+    let helper_bytes = changes
+        .get(HELPER_PATH)
+        .cloned()
+        .unwrap_or_else(|| DETAIL_PLAYBACK_INFO.as_bytes().to_vec());
+    let helper = std::str::from_utf8(&helper_bytes)?;
+    if !helper.contains("crossProviderResumePosition")
+        || !helper.contains("sameWork")
+        || !helper.contains("sameEpisode")
+    {
+        return Err(fail(
+            "공급원 이어보기 도우미의 작품·회차 식별 계약이 없습니다.",
+        ));
+    }
+    if html.matches(APP_SCRIPT).count() != 1 {
+        return Err(fail(
+            "Patch 01 ASAR의 app.js script 연결점이 없거나 중복되었습니다.",
+        ));
+    }
+    let detail_script_count = html.matches(DETAIL_SCRIPT).count();
+    if detail_script_count > 1 {
+        return Err(fail(
+            "Patch 01 ASAR의 이어보기 helper script 연결이 중복되었습니다.",
+        ));
+    }
+    if detail_script_count == 1 {
+        if html.find(DETAIL_SCRIPT) >= html.find(APP_SCRIPT) {
+            return Err(fail(
+                "이어보기 helper script가 app.js보다 먼저 실행되지 않습니다.",
+            ));
+        }
+        changes
+            .entry(HELPER_PATH.to_owned())
+            .or_insert(helper_bytes);
+        return Ok(());
+    }
+
+    let app_script_index = html
+        .find(APP_SCRIPT)
+        .ok_or_else(|| fail("Patch 01 ASAR의 app.js script 연결점이 없습니다."))?;
+    html.insert_str(app_script_index, &format!("{DETAIL_SCRIPT}\n  "));
+    changes
+        .entry(HELPER_PATH.to_owned())
+        .or_insert(helper_bytes);
+    Ok(())
 }
 
 fn ensure_noop_main_scroll_is_skipped(app: &mut String) -> Result<()> {
@@ -456,10 +574,24 @@ fn ensure_noop_main_scroll_is_skipped(app: &mut String) -> Result<()> {
             ));
         }
     }
+    // The player-return branch itself contains the guarded scroll fragment.
+    // Remove that complete, already-validated branch before counting the
+    // independent view-change branch, otherwise two legitimate scroll paths
+    // look like an ambiguous duplicate to the structural matcher.
+    let mut view_scroll = app.clone();
+    let player_cached_count = view_scroll.matches(PLAYER_RESTORE_CACHED).count();
+    if player_cached_count > 1 {
+        return Err(fail(
+            "플레이어 복귀 스크롤 연결점이 중복되어 패치 화면을 안전하게 연결할 수 없습니다.",
+        ));
+    }
+    if player_cached_count == 1 {
+        view_scroll = view_scroll.replacen(PLAYER_RESTORE_CACHED, "", 1);
+    }
     match (
-        app.matches(UNGUARDED).count(),
-        app.matches(SCROLL_GUARDED).count(),
-        app.matches(CACHED_SCROLL_GUARDED).count(),
+        view_scroll.matches(UNGUARDED).count(),
+        view_scroll.matches(SCROLL_GUARDED).count(),
+        view_scroll.matches(CACHED_SCROLL_GUARDED).count(),
     ) {
         (1, 0, 0) => replace_unique(
             app,
@@ -468,6 +600,7 @@ fn ensure_noop_main_scroll_is_skipped(app: &mut String) -> Result<()> {
         ),
         (0, 1, 0) => replace_unique(app, SCROLL_GUARDED, CACHED_SCROLL_GUARDED),
         (0, 0, 1) => Ok(()),
+        (0, 0, 0) if player_cached_count == 1 => Ok(()),
         _ => Err(fail(
             "화면 전환 스크롤 연결점이 없거나 중복되어 패치 화면을 안전하게 연결할 수 없습니다.",
         )),
@@ -730,6 +863,14 @@ pub(crate) fn compose_selection(
     if set.contains(PatchId::DoubleSpeedBuffering) {
         let original_proxy = archive.read("electron/flix-proxy.cjs")?;
         add_flix_prefetch_cancellation(&original_proxy, &mut changes)?;
+    }
+    if set.contains(PatchId::IntegratedSearchProviderSwitch)
+        && archive.files().contains(&"src/detail-playback-info.js")
+    {
+        changes.insert(
+            "src/detail-playback-info.js".to_owned(),
+            archive.read("src/detail-playback-info.js")?,
+        );
     }
     compose_selected_features(set, changes)
 }
@@ -1396,7 +1537,7 @@ mod tests {
                 ),
                 (
                     "src/app.js".to_owned(),
-                    b"function toggleLibrary(\n  const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');\n  if(name==='player'&&current&&current!=='player')\n  if (name === 'history') renderHistory();\nelse main.scrollTo({top:0,behavior:'smooth'});\n    $('#detailContent').innerHTML=`<div class=\"detail-hero\"<p class=\"detail-synopsis\"\n    if(art?.banner)applyDetailArtwork(\nfunction play(src,\n    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,\n$('#speed').onchange=".to_vec(),
+                    "let pendingResumeSeconds = null;\nfunction play(src,name='직접 재생',context={}) {\n  pendingResumeSeconds=Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null;\n}\nfunction applyPendingResume(){if(pendingResumeSeconds===null&&!pendingResumeProgress)return false;}\nfunction toggleLibrary(\n  const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');\n  if(name==='player'&&current&&current!=='player')\n  if (name === 'history') renderHistory();\nelse main.scrollTo({top:0,behavior:'smooth'});\n    $('#detailContent').innerHTML=`<div class=\"detail-hero\"<p class=\"detail-synopsis\"\n    if(art?.banner)applyDetailArtwork(\nfunction play(src,\n    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,\n$('#speed').onchange".as_bytes().to_vec(),
                 ),
             ])
         };
@@ -1405,6 +1546,12 @@ mod tests {
             let mut base = base_changes();
             if set.contains(PatchId::IntegratedSearchProviderSwitch) {
                 base.insert("src/integrated-search.js".to_owned(), b"01 module".to_vec());
+                base.get_mut("src/index.html")
+                    .unwrap()
+                    .extend_from_slice(b"\n  <script src=\"app.js\"></script>");
+                base.get_mut("src/app.js")
+                    .unwrap()
+                    .extend_from_slice(b"\nwindow.LilacDetailPlaybackInfo?.crossProviderResumePosition?.();");
             }
             if set.contains(PatchId::AdultOnlyTab)
                 || set.contains(PatchId::IntegratedSearchProviderSwitch)
@@ -1488,7 +1635,47 @@ mod tests {
                 "{}",
                 set.id()
             );
+            assert_eq!(
+                changes.contains_key("src/detail-playback-info.js"),
+                set.contains(PatchId::IntegratedSearchProviderSwitch),
+                "{}",
+                set.id()
+            );
+            assert_eq!(
+                html.contains("detail-playback-info.js"),
+                set.contains(PatchId::IntegratedSearchProviderSwitch),
+                "{}",
+                set.id()
+            );
+            if set.contains(PatchId::IntegratedSearchProviderSwitch) {
+                assert!(app.contains("providerResumeTransfer(currentPlaybackContext,context"));
+                assert!(app.contains("crossProviderResumePosition({positionSeconds:transfer.positionSeconds"));
+                assert!(app.contains("let pendingProviderResume = null;"));
+                assert!(
+                    html.find("detail-playback-info.js").unwrap()
+                        < html.find("src=\"app.js\"").unwrap(),
+                    "the playback helper must be evaluated before app.js"
+                );
+                assert_eq!(
+                    changes["src/detail-playback-info.js"],
+                    DETAIL_PLAYBACK_INFO.as_bytes(),
+                    "{}",
+                    set.id()
+                );
+            }
         }
+    }
+
+    #[test]
+    fn detail_playback_helper_rejects_ambiguous_script_anchors() {
+        let mut html = "<script src=\"app.js\"></script><script src=\"app.js\"></script>".to_owned();
+        let app = "window.LilacDetailPlaybackInfo.crossProviderResumePosition()";
+        let mut changes = BTreeMap::new();
+        assert!(install_detail_playback_info(&mut html, app, &mut changes).is_err());
+        assert!(!changes.contains_key("src/detail-playback-info.js"));
+
+        let mut html = "<script src=\"detail-playback-info.js\"></script><script src=\"detail-playback-info.js\"></script><script src=\"app.js\"></script>".to_owned();
+        assert!(install_detail_playback_info(&mut html, app, &mut changes).is_err());
     }
 
     #[test]
@@ -1518,6 +1705,27 @@ mod tests {
         let once = app.clone();
         ensure_noop_main_scroll_is_skipped(&mut app).unwrap();
         assert_eq!(app, once, "composition is safe to repeat without duplicating listeners or state updates");
+    }
+
+    #[test]
+    fn main_view_scroll_cache_distinguishes_player_restore_from_view_reset() {
+        let mut app = concat!(
+            "function switchView(name){",
+            "const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');",
+            "if(name==='player'&&current&&current!=='player'){viewBeforePlayer=current;scrollBeforePlayer=main.scrollTop}",
+            "if(current==='player'&&name===viewBeforePlayer)main.scrollTop=scrollBeforePlayer;else main.scrollTo({top:0,behavior:'smooth'})",
+            "if (name === 'history') renderHistory();else main.scrollTo({top:0,behavior:'smooth'})",
+            "}"
+        )
+        .to_owned();
+
+        ensure_noop_main_scroll_is_skipped(&mut app).unwrap();
+        assert!(app.contains("main.scrollTop=scrollBeforePlayer;main.__dinoMainScrollTop=scrollBeforePlayer"));
+        assert!(app.contains("else if(Math.abs(scrollTopBeforeViewChange)>0.5){main.scrollTo({top:0,behavior:'smooth'});main.__dinoMainScrollTop=0}"));
+
+        let once = app.clone();
+        ensure_noop_main_scroll_is_skipped(&mut app).unwrap();
+        assert_eq!(app, once, "separate player and view scroll paths remain idempotent");
     }
 
     #[test]

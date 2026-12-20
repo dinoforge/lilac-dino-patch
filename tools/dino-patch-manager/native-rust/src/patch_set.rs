@@ -27,6 +27,18 @@ const PATCH_02_V067_VALIDATION_R9_SHA256: &str =
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_02_V067_VALIDATION_R18_SHA256: &str =
     "9972701BB3CA576CA7A1175DBB4CA9EEEE2454411C84F5829AC8CF76DDC58A99";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V065_VALIDATION_R11_SHA256: &str =
+    "5FDEE72D8A2628A041E937DF17679EB312B093E135760281F457CA4CD78076ED";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V065_VALIDATION_R18_SHA256: &str =
+    "6D6AAD907E5E1AFA79DDA5F8B031F54DA1A6070952196879B0A3F63E0FD69A43";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R12_SHA256: &str =
+    "F1681B0F42448EE8D223F8D689E9BDC12B3ACC4A91355E20CC91352220B56046";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R19_SHA256: &str =
+    "320301F28A3C795D028B2A9FEDF47B7CD370A00C7D1D652030A2EA9657D47F2E";
 
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_V067_VALIDATION_R11_FILES: &[&str] = &[
@@ -69,6 +81,44 @@ const PATCH_01_02_V067_VALIDATION_R18_FILES: &[&str] = &[
     "src/integrated-search.js",
     "src/patch03-bridge.js",
 ];
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V065_VALIDATION_R11_FILES: &[&str] = &[
+    "electron/dino-korean-search.cjs",
+    "electron/dino-work-db.cjs",
+    "electron/main.cjs",
+    "electron/preload.cjs",
+    "electron/provider-catalog-jobs.cjs",
+    "src/app.js",
+    "src/detail-playback-info.js",
+    "src/dino-sqlite-sync.js",
+    "src/index.html",
+    "src/integrated-search.css",
+    "src/integrated-search.js",
+    "src/patch03-bridge.js",
+];
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V065_VALIDATION_R18_FILES: &[&str] = &[
+    "electron/adult-catalog-metadata.cjs",
+    "electron/anilist-client.cjs",
+    "electron/dino-korean-search.cjs",
+    "electron/dino-work-db.cjs",
+    "electron/main.cjs",
+    "electron/preload.cjs",
+    "electron/provider-catalog-jobs.cjs",
+    "src/adult-catalog.css",
+    "src/app.js",
+    "src/detail-playback-info.js",
+    "src/dino-sqlite-sync.js",
+    "src/index.html",
+    "src/integrated-search.css",
+    "src/integrated-search.js",
+    "src/patch03-bridge.js",
+];
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R12_FILES: &[&str] = PATCH_01_V065_VALIDATION_R11_FILES;
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R19_FILES: &[&str] =
+    PATCH_01_02_V065_VALIDATION_R18_FILES;
 
 /// Exact official ASAR identities supported by this manager. A version string
 /// alone never authorizes a patch; the whole archive SHA-256 must match too.
@@ -1147,7 +1197,10 @@ pub fn latest_installable_revision(set: PatchSet) -> Option<PatchRevision> {
 /// `transaction`, not from this version-indexed history.
 pub fn registered_revisions_for(set: PatchSet, app_version: &str) -> Vec<PatchRevision> {
     if app_version == VERIFIED_APP_VERSION {
-        return registered_revisions(set);
+        let mut revisions = registered_revisions(set);
+        #[cfg(feature = "isolated-validation-candidates")]
+        revisions.extend(isolated_v065_validation_candidates(set));
+        return revisions;
     }
     if app_version != VERIFIED_APP_V067_VERSION || !new_install_allowed(set) {
         return Vec::new();
@@ -1171,10 +1224,8 @@ pub fn registered_revisions_for(set: PatchSet, app_version: &str) -> Vec<PatchRe
     };
     let mut revisions = vec![revision];
     #[cfg(feature = "isolated-validation-candidates")]
-    if let Some(candidate) = isolated_v067_validation_candidate(set) {
-        revisions.push(candidate);
-        revisions.sort_by_key(|item| item.number);
-    }
+    revisions.extend(isolated_v067_validation_candidates(set));
+    revisions.sort_by_key(|item| item.number);
     revisions
 }
 
@@ -1229,6 +1280,75 @@ fn isolated_v067_validation_candidate(set: PatchSet) -> Option<PatchRevision> {
             evidence: "격리 검증 전용: 공식 v0.5.67 원본 및 생성 결과 SHA-256이 일치하는 opt-in 후보 등록",
         },
     })
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
+    let mut revisions = isolated_v067_validation_candidate(set).into_iter().collect::<Vec<_>>();
+    let latest = match set.0 {
+        PatchSet::PATCH_01 => Some((
+            "r12",
+            12,
+            PATCH_01_V067_VALIDATION_R12_SHA256,
+            PATCH_01_V067_VALIDATION_R12_FILES,
+        )),
+        PatchSet::PATCH_01_02 => Some((
+            "r19",
+            19,
+            PATCH_01_02_V067_VALIDATION_R19_SHA256,
+            PATCH_01_02_V067_VALIDATION_R19_FILES,
+        )),
+        _ => None,
+    };
+    if let Some((id, number, result_sha256, changed_files)) = latest {
+        revisions.push(PatchRevision {
+            id,
+            number,
+            installable: true,
+            fingerprint: KnownFingerprint {
+                app_version: VERIFIED_APP_V067_VERSION,
+                original_sha256: OFFICIAL_V067_SHA256,
+                result_sha256,
+                changed_files,
+                evidence: "격리 검증 전용: 공급원 이어보기 helper 포함 결과의 공식 v0.5.67 ASAR 전체 SHA-256 검증",
+            },
+        });
+    }
+    revisions
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+fn isolated_v065_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
+    let latest = match set.0 {
+        PatchSet::PATCH_01 => Some((
+            "r11",
+            11,
+            PATCH_01_V065_VALIDATION_R11_SHA256,
+            PATCH_01_V065_VALIDATION_R11_FILES,
+        )),
+        PatchSet::PATCH_01_02 => Some((
+            "r18",
+            18,
+            PATCH_01_02_V065_VALIDATION_R18_SHA256,
+            PATCH_01_02_V065_VALIDATION_R18_FILES,
+        )),
+        _ => None,
+    };
+    latest
+        .map(|(id, number, result_sha256, changed_files)| PatchRevision {
+            id,
+            number,
+            installable: true,
+            fingerprint: KnownFingerprint {
+                app_version: VERIFIED_APP_VERSION,
+                original_sha256: OFFICIAL_V065_SHA256,
+                result_sha256,
+                changed_files,
+                evidence: "격리 검증 전용: 공급원 이어보기 helper 포함 결과의 공식 v0.5.65 ASAR 전체 SHA-256 검증",
+            },
+        })
+        .into_iter()
+        .collect()
 }
 
 /// Latest historical revision for the exact registered source. This is used
@@ -1829,7 +1949,12 @@ mod tests {
         ] {
             let set = PatchSet::parse_id(id).unwrap();
             let revisions = registered_revisions_for(set, VERIFIED_APP_V067_VERSION);
-            assert_eq!(revisions.len(), if cfg!(feature = "isolated-validation-candidates") { 2 } else { 1 }, "{id}");
+            let expected_count = if cfg!(feature = "isolated-validation-candidates") {
+                if id == "02" { 2 } else { 3 }
+            } else {
+                1
+            };
+            assert_eq!(revisions.len(), expected_count, "{id}");
             let revision = revisions[0];
             assert_eq!(revision.id, expected_revision, "{id}");
             assert_eq!(revision.fingerprint.app_version, VERIFIED_APP_V067_VERSION);
@@ -1884,9 +2009,9 @@ mod tests {
             {
                 let candidate = revisions.last().unwrap();
                 let (candidate_id, candidate_sha) = match id {
-                    "01" => ("r11", PATCH_01_V067_VALIDATION_R11_SHA256),
+                    "01" => ("r12", PATCH_01_V067_VALIDATION_R12_SHA256),
                     "02" => ("r9", PATCH_02_V067_VALIDATION_R9_SHA256),
-                    "01+02" => ("r18", PATCH_01_02_V067_VALIDATION_R18_SHA256),
+                    "01+02" => ("r19", PATCH_01_02_V067_VALIDATION_R19_SHA256),
                     _ => unreachable!(),
                 };
                 assert_eq!(candidate.id, candidate_id, "{id}");
@@ -1903,6 +2028,14 @@ mod tests {
                 };
                 assert_eq!(verify_candidate(manifest), CandidateCheck::VerifiedKnownOutput, "{id}");
                 assert!(candidate_manager_install_supported(manifest), "{id}");
+
+                if id != "02" {
+                    let preserved_id = if id == "01" { "r11" } else { "r18" };
+                    assert!(
+                        revisions.iter().any(|revision| revision.id == preserved_id),
+                        "historical isolated candidate {preserved_id} must remain recognizable"
+                    );
+                }
             }
         }
 
@@ -1916,9 +2049,31 @@ mod tests {
         assert!(registered_revisions_for(PatchSet::parse_id("01+03").unwrap(), VERIFIED_APP_V067_VERSION).is_empty());
 
         // v0.5.65 historical revisions remain untouched and version-scoped.
-        assert_eq!(registered_revisions_for(PatchSet::parse_id("01").unwrap(), VERIFIED_APP_VERSION).len(), 10);
+        let expected_v065_01 = if cfg!(feature = "isolated-validation-candidates") { 11 } else { 10 };
+        let expected_v065_0102 = if cfg!(feature = "isolated-validation-candidates") { 18 } else { 17 };
+        assert_eq!(registered_revisions_for(PatchSet::parse_id("01").unwrap(), VERIFIED_APP_VERSION).len(), expected_v065_01);
         assert_eq!(registered_revisions_for(PatchSet::parse_id("02").unwrap(), VERIFIED_APP_VERSION).len(), 8);
-        assert_eq!(registered_revisions_for(PatchSet::parse_id("01+02").unwrap(), VERIFIED_APP_VERSION).len(), 17);
+        assert_eq!(registered_revisions_for(PatchSet::parse_id("01+02").unwrap(), VERIFIED_APP_VERSION).len(), expected_v065_0102);
+        #[cfg(feature = "isolated-validation-candidates")]
+        for (id, expected_revision, expected_sha) in [
+            ("01", "r11", PATCH_01_V065_VALIDATION_R11_SHA256),
+            ("01+02", "r18", PATCH_01_02_V065_VALIDATION_R18_SHA256),
+        ] {
+            let set = PatchSet::parse_id(id).unwrap();
+            let candidate = latest_installable_revision_for(set, VERIFIED_APP_VERSION, OFFICIAL_V065_SHA256).unwrap();
+            assert_eq!(candidate.id, expected_revision);
+            assert_eq!(candidate.fingerprint.result_sha256, expected_sha);
+            let manifest = CandidateManifest {
+                combination_id: id,
+                revision_id: Some(candidate.id),
+                app_version: VERIFIED_APP_VERSION,
+                original_sha256: OFFICIAL_V065_SHA256,
+                result_sha256: expected_sha,
+                changed_files: candidate.fingerprint.changed_files,
+            };
+            assert_eq!(verify_candidate(manifest), CandidateCheck::VerifiedKnownOutput, "{id}");
+            assert!(candidate_manager_install_supported(manifest), "{id}");
+        }
         assert!(resolve_registered_revision(
             PatchSet::parse_id("01").unwrap(),
             Some("r10"),
