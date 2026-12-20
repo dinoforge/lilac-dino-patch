@@ -10,6 +10,9 @@ license = "MIT"
 default = []
 gui = ["dep:eframe", "dep:rfd", "dep:wgpu"]
 updater-test-harness = []
+# Enables exact, isolated v0.5.67 validation fingerprints only in a dedicated
+# development binary. Never enable this feature in formal release builds.
+isolated-validation-candidates = []
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
