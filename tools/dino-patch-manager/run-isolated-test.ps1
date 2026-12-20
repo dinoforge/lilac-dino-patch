@@ -7,7 +7,10 @@ param(
     [string]$ProfileRoot = '',
     [ValidateSet('01', '02', '01+02')]
     [string]$Selection = '01+02',
-    [int]$RemoteDebuggingPort = 19387
+    [int]$RemoteDebuggingPort = 19387,
+    [switch]$StartupDiagnostics,
+    [switch]$OfficialSourceStartupDiagnostic,
+    [switch]$PlainOfficialSourceLaunch
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,15 +60,21 @@ function Assert-NoReparsePoints([string]$Path, [string]$Label) {
 }
 
 function Get-TestEnvironment {
+    $isolatedUserProfile = Join-Path $profileRoot 'UserProfile'
+    $homeDrive = [IO.Path]::GetPathRoot($isolatedUserProfile).TrimEnd('\')
+    $homePath = $isolatedUserProfile.Substring($homeDrive.Length)
     $values = @{
         APPDATA = Join-Path $profileRoot 'AppData\Roaming'
         LOCALAPPDATA = Join-Path $profileRoot 'AppData\Local'
-        USERPROFILE = Join-Path $profileRoot 'UserProfile'
+        USERPROFILE = $isolatedUserProfile
+        HOME = $isolatedUserProfile
+        HOMEDRIVE = $homeDrive
+        HOMEPATH = $homePath
         TEMP = Join-Path $profileRoot 'Temp'
         TMP = Join-Path $profileRoot 'Tmp'
         DINO_ORIGINAL_ROOT = $appRoot
     }
-    foreach ($path in @($values.APPDATA, $values.LOCALAPPDATA, $values.USERPROFILE, $values.TEMP, $values.TMP)) {
+    foreach ($path in @($values.APPDATA, $values.LOCALAPPDATA, $values.USERPROFILE, $values.HOME, $values.TEMP, $values.TMP)) {
         Assert-UnderRoot -Path $path -Root $profileRoot -Label '프로필 환경 변수'
         if (-not (Test-Path -LiteralPath $path -PathType Container)) {
             New-Item -ItemType Directory -Path $path -Force | Out-Null
@@ -176,7 +185,7 @@ try {
     "[PASS] official ASAR source: $sourceVersion / SHA-256 $officialSha256"
     "[PASS] test app ASAR: $currentAsarSha256 / manager state $($inspection.status)"
     "[PASS] dev manager version: $($info.managerVersion); Patch 03 new install: $($info.patch03NewInstall)"
-    "[PASS] APPDATA, LOCALAPPDATA, USERPROFILE, TEMP, TMP and Electron userData are under the test profile"
+    "[PASS] APPDATA, LOCALAPPDATA, USERPROFILE, HOME, HOMEDRIVE/HOMEPATH, TEMP, TMP and Electron userData are under the test profile"
 
     if ($Mode -eq 'Manager') {
         if (Get-Process -Name 'dino-native-manager' -ErrorAction SilentlyContinue) {
@@ -220,23 +229,58 @@ try {
         "[RESTORED] status=$($result.status) / officialAsarSha256=$restoredSha256"
     }
     elseif ($Mode -eq 'LilacAnime') {
-        if ($inspection.status -ne 'APPLIED') {
-            throw "최신 등록 개발 후보가 정상 적용된 상태가 아닙니다: $($inspection.status). 관리자에서 정상 적용 후 다시 검사하세요."
+        $verifiedOfficialSource = $inspection.status -eq 'UNPATCHED' -and $currentAsarSha256 -eq $officialSha256
+        if ($inspection.status -ne 'APPLIED' -and
+            -not ($OfficialSourceStartupDiagnostic -and $StartupDiagnostics -and $verifiedOfficialSource)) {
+            throw "최신 등록 개발 후보가 정상 적용된 상태가 아닙니다: $($inspection.status). 공식 원본 비교 진단은 명시적 옵션과 정확한 원본 SHA가 필요합니다."
+        }
+        if ($OfficialSourceStartupDiagnostic -and -not $verifiedOfficialSource) {
+            throw '공식 원본 비교 진단은 관리자 상태 UNPATCHED와 등록된 원본 SHA-256이 모두 확인된 경우에만 허용됩니다.'
+        }
+        if ($PlainOfficialSourceLaunch -and -not ($OfficialSourceStartupDiagnostic -and $verifiedOfficialSource)) {
+            throw '일반 인수를 생략한 원본 실행은 검증된 공식 원본 비교 진단에서만 허용됩니다.'
         }
         if (Get-Process -Name 'LilacAnime' -ErrorAction SilentlyContinue) {
             throw 'LilacAnime.exe 프로세스가 이미 실행 중입니다. 실제 설치와 격리 실행을 혼동하지 않도록 중단했습니다.'
         }
-        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $RemoteDebuggingPort)
-        try { $listener.Start() } catch { throw "CDP 포트 $RemoteDebuggingPort를 로컬에서 예약할 수 없습니다: $($_.Exception.Message)" }
-        finally { $listener.Stop() }
-        $arguments = @(
-            "--user-data-dir=`"$userData`"",
-            '--no-first-run',
-            '--no-default-browser-check',
-            '--remote-debugging-address=127.0.0.1',
-            "--remote-debugging-port=$RemoteDebuggingPort"
-        )
-        $process = Start-Process -FilePath $appExe -ArgumentList $arguments -WorkingDirectory $appRoot -Environment $testEnvironment -PassThru
+        $arguments = @("--user-data-dir=`"$userData`"")
+        if (-not $PlainOfficialSourceLaunch) {
+            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $RemoteDebuggingPort)
+            try { $listener.Start() } catch { throw "CDP 포트 $RemoteDebuggingPort를 로컬에서 예약할 수 없습니다: $($_.Exception.Message)" }
+            finally { $listener.Stop() }
+            $arguments += @(
+                '--no-first-run',
+                '--no-default-browser-check',
+                '--remote-debugging-address=127.0.0.1',
+                "--remote-debugging-port=$RemoteDebuggingPort"
+            )
+        }
+        $startupLogPath = ''
+        $stdoutLogPath = ''
+        $stderrLogPath = ''
+        if ($StartupDiagnostics) {
+            $startupLogPath = Join-Path $userData ("lilac-startup-{0}.log" -f [Guid]::NewGuid().ToString('N'))
+            $stdoutLogPath = "$startupLogPath.stdout"
+            $stderrLogPath = "$startupLogPath.stderr"
+            Assert-UnderRoot -Path $startupLogPath -Root $profileRoot -Label '시작 진단 로그'
+            Assert-UnderRoot -Path $stdoutLogPath -Root $profileRoot -Label '시작 표준 출력'
+            Assert-UnderRoot -Path $stderrLogPath -Root $profileRoot -Label '시작 오류 출력'
+            if (-not $PlainOfficialSourceLaunch) {
+                $arguments += @('--enable-logging=file', "--log-file=`"$startupLogPath`"", '--v=1')
+            }
+        }
+        $startArguments = @{
+            FilePath = $appExe
+            ArgumentList = $arguments
+            WorkingDirectory = $appRoot
+            Environment = $testEnvironment
+            PassThru = $true
+        }
+        if ($StartupDiagnostics) {
+            $startArguments.RedirectStandardOutput = $stdoutLogPath
+            $startArguments.RedirectStandardError = $stderrLogPath
+        }
+        $process = Start-Process @startArguments
         $processReceipt = [ordered]@{
             schemaVersion = 1
             processId = $process.Id
@@ -244,18 +288,41 @@ try {
             executableSha256 = Get-FullHash $appExe
             userDataPath = [IO.Path]::GetFullPath($userData)
             remoteDebuggingPort = $RemoteDebuggingPort
+            startupLogPath = $startupLogPath
             startedUtc = [DateTime]::UtcNow.ToString('O')
         } | ConvertTo-Json -Compress
         [IO.File]::WriteAllText($processReceiptPath, $processReceipt, [Text.UTF8Encoding]::new($false))
         Assert-UnderRoot -Path $processReceiptPath -Root $profileRoot -Label '테스트 프로세스 영수증'
         Assert-NoReparsePoints -Path $processReceiptPath -Label '테스트 프로세스 영수증'
+        if ($PlainOfficialSourceLaunch) {
+            Start-Sleep -Seconds 3
+            $process.Refresh()
+            if ($process.HasExited) {
+                $stdoutTail = if (Test-Path -LiteralPath $stdoutLogPath -PathType Leaf) { (Get-Content -LiteralPath $stdoutLogPath -Tail 20) -join ' | ' } else { '' }
+                $stderrTail = if (Test-Path -LiteralPath $stderrLogPath -PathType Leaf) { (Get-Content -LiteralPath $stderrLogPath -Tail 20) -join ' | ' } else { '' }
+                Remove-Item -LiteralPath $processReceiptPath -Force
+                throw "공식 원본 앱이 격리 userData만 지정한 실행에서도 종료됐습니다(exit $($process.ExitCode)); stdout=$stdoutTail; stderr=$stderrTail; userData=$userData"
+            }
+            "[STARTED] plain official source in isolated userData; PID=$($process.Id); appRoot=$appRoot; userData=$userData; windowTitle=$($process.MainWindowTitle)"
+            return
+        }
         $deadline = [DateTime]::UtcNow.AddSeconds(15)
         $cdpVersion = $null
         do {
             $process.Refresh()
             if ($process.HasExited) {
+                $logTail = if ($startupLogPath -and (Test-Path -LiteralPath $startupLogPath -PathType Leaf)) {
+                    (Get-Content -LiteralPath $startupLogPath -Tail 40 -ErrorAction SilentlyContinue) -join ' | '
+                } else { 'Electron startup log was not created.' }
+                $stdoutTail = if ($stdoutLogPath -and (Test-Path -LiteralPath $stdoutLogPath -PathType Leaf)) {
+                    (Get-Content -LiteralPath $stdoutLogPath -Tail 20 -ErrorAction SilentlyContinue) -join ' | '
+                } else { 'stdout was not captured.' }
+                $stderrTail = if ($stderrLogPath -and (Test-Path -LiteralPath $stderrLogPath -PathType Leaf)) {
+                    (Get-Content -LiteralPath $stderrLogPath -Tail 20 -ErrorAction SilentlyContinue) -join ' | '
+                } else { 'stderr was not captured.' }
                 Remove-Item -LiteralPath $processReceiptPath -Force
-                throw "격리 LilacAnime가 CDP 준비 전에 종료됐습니다(exit $($process.ExitCode))."
+                $argumentSummary = ($arguments -join ' ')
+                throw "격리 LilacAnime가 CDP 준비 전에 종료됐습니다(exit $($process.ExitCode)). verifiedAsarSha256=$currentAsarSha256; startupLog=$startupLogPath; tail=$logTail; stdout=$stdoutLogPath; stdoutTail=$stdoutTail; stderr=$stderrLogPath; stderrTail=$stderrTail; args=$argumentSummary"
             }
             try {
                 $cdpVersion = Invoke-RestMethod -Uri "http://127.0.0.1:$RemoteDebuggingPort/json/version" -TimeoutSec 1
