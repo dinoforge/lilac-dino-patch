@@ -10,6 +10,10 @@ const asar = runtimeAsar ? require('@electron/asar') : null;
 const readRuntimeFile = relative => runtimeAsar
   ? asar.extractFile(runtimeAsar, relative.replaceAll('\\', '/')).toString('utf8')
   : readFileSync(path.join(__dirname, '..', relative), 'utf8');
+const runtimeApp = readRuntimeFile('src/app.js');
+const runtimeHasManualTitleSnapshot = !runtimeAsar ||
+  (runtimeApp.includes('function adultCatalogSnapshot(item)') &&
+    runtimeApp.includes('const synonyms=Array.isArray(item.synonyms)?'));
 const loadMetadataModule = () => {
   if (!runtimeAsar) return require('../electron/adult-catalog-metadata.cjs');
   const module = { exports: {} };
@@ -87,7 +91,7 @@ test('adult catalog filter matches native and original titles retained in catalo
   assert.deepEqual(filterItems(items, 'short alias').map(item => item.id), ['alias-only']);
 });
 
-test('adult catalog manual inclusion preserves distinct title fields after settings reload', { skip: runtimeAsar ? 'source-tree UI change is newer than registered r10/r22 previews' : false }, () => {
+test('adult catalog manual inclusion preserves sanitized title aliases and work identity after settings reload', { skip: runtimeAsar && !runtimeHasManualTitleSnapshot ? 'candidate ASAR predates manual title snapshot support' : false }, () => {
   const identity = identityFunction();
   const snapshot = extractFunction('adultCatalogSnapshot', 'normalizeAdultCatalogMetadataRecord', {
     adultCatalogIdentity: identity,
@@ -105,24 +109,61 @@ test('adult catalog manual inclusion preserves distinct title fields after setti
     adultCatalogSnapshot: snapshot,
     readAdultCatalogOverrides: read
   });
+  const longAlias = '장'.repeat(300);
   const variants = item({
     title: '로컬 표시 제목', title_native: '日本語ネイティブ題名', title_japanese: '日本語表示題名',
     title_original: 'Original romanized title', title_english: 'English translation',
-    romaji: 'Romaji lookup title', synonyms: ['공식 별칭', 'Short Alias']
+    romaji: 'Romaji lookup title',
+    synonyms: ['공식 별칭', ' 공식 별칭 ', '저장 검색 별칭', '저장\u0000 검색 별칭', 42, null, {}, '', longAlias,
+      ...Array.from({ length: 18 }, (_, index) => `추가 별칭 ${index + 1}`)]
   });
   const values = new Map();
   const storage = { get: (key, fallback) => values.has(key) ? values.get(key) : fallback, set: (key, value) => values.set(key, value) };
 
   assert.equal(write(storage, variants.mal_id, 'include', variants), true);
-  const reloaded = read(storage).get(variants.mal_id);
+  const workB = item({ id: 'series-88', mal_id: 'reanime:series-88', title: '다른 작품', synonyms: ['다른 작품 별칭'] });
+  assert.equal(write(storage, workB.mal_id, 'exclude', workB), true);
+  const workC = item({ id: 'series-99', mal_id: 'reanime:series-99', title: '세 번째 작품', synonyms: ['세 번째 별칭'] });
+  assert.equal(write(storage, workC.mal_id, 'include', workC), true);
+  const persisted = JSON.parse(JSON.stringify(values.get(overrideKey)));
+  const restartedValues = new Map([[overrideKey, persisted]]);
+  const restartedStorage = { get: (key, fallback) => restartedValues.has(key) ? restartedValues.get(key) : fallback,
+    set: (key, value) => restartedValues.set(key, value) };
+  const overrides = read(restartedStorage);
+  const reloaded = overrides.get(variants.mal_id);
+  const excluded = overrides.get(workB.mal_id);
+  const otherIncluded = overrides.get(workC.mal_id);
   assert.equal(reloaded.action, 'include');
+  assert.equal(excluded.action, 'exclude');
+  assert.equal(excluded.item, undefined, 'exclude action does not attach an unverified title snapshot');
+  assert.equal(otherIncluded.action, 'include');
   for (const field of ['title_native', 'title_japanese', 'title_original', 'title_english', 'romaji']) {
     assert.equal(reloaded.item[field], variants[field], `${field} survives settings reload`);
   }
-  assert.deepEqual(JSON.parse(JSON.stringify(reloaded.item.synonyms)), variants.synonyms);
+  const savedAliases = JSON.parse(JSON.stringify(reloaded.item.synonyms));
+  assert.equal(savedAliases[0], '공식 별칭');
+  assert.equal(savedAliases.filter(alias => alias === '공식 별칭').length, 1, 'trimmed duplicate aliases collapse');
+  assert.equal(savedAliases.filter(alias => alias === '저장 검색 별칭').length, 1, 'control-character-normalized duplicate aliases collapse');
+  assert.equal(savedAliases.includes('저장 검색 별칭'), true);
+  assert.equal(savedAliases.some(alias => typeof alias !== 'string' || /[\x00-\x1f\x7f]/.test(alias)), false,
+    'invalid values and control characters do not survive snapshot storage');
+  assert.equal(savedAliases.find(alias => alias.startsWith('장')).length, 240, 'long aliases are length-bounded');
+  assert.equal(savedAliases.length, 16, 'alias count is bounded after sanitization and de-duplication');
+  assert.deepEqual(JSON.parse(JSON.stringify(otherIncluded.item.synonyms)), ['세 번째 별칭']);
+  assert.equal(otherIncluded.item.mal_id, workC.mal_id, 'another included work retains only its own title identity');
+
+  const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+  const filterItems = extractFunction('filterAdultCatalogItems', 'renderAdultCatalog', {
+    titleOf: value => value.title_korean || value.title,
+    normalizeSearchText: normalize
+  });
+  assert.deepEqual(filterItems([reloaded.item, otherIncluded.item], normalize('저장 검색 별칭'), normalize).map(value => value.mal_id),
+    [variants.mal_id], 'saved aliases remain searchable after settings reload without leaking across works');
+  assert.equal(write(restartedStorage, variants.mal_id, 'include', workB), false,
+    'mismatched provider identity cannot overwrite another work snapshot');
 });
 
-test('adult catalog secondary titles stay distinct and are available for the rendered title context', { skip: runtimeAsar ? 'source-tree UI change is newer than registered r10/r22 previews' : false }, () => {
+test('adult catalog secondary titles stay distinct and are available for the rendered title context', { skip: runtimeAsar && !runtimeHasManualTitleSnapshot ? 'candidate ASAR predates manual title snapshot support' : false }, () => {
   const titleDetails = extractFunction('adultCatalogTitleDetails', 'updateAdultCatalogCardTitleDetails', {
     titleOf: value => value.title_korean || value.title
   });
