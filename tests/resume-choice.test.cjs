@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
+const previewPath = process.env.DINO_COMBINED_PREVIEW_ASAR;
 const appSource = fs.readFileSync(path.join(__dirname, '../src/app.js'), 'utf8');
 const start = appSource.indexOf('// Detail "재생"');
 const end = appSource.indexOf('// A story the source gives in English', start);
@@ -20,6 +21,41 @@ function setup(history = []) {
 function episode(provider, number, playable = true) {
   return { provider, number, name: String(number), url: `https://${provider}.invalid/watch/${number}`, playable };
 }
+
+test('combined ASAR wires verified provider resume through the playback lifecycle', { skip: !previewPath }, () => {
+  const asar = require('@electron/asar');
+  const packagedApp = asar.extractFile(previewPath, 'src/app.js').toString('utf8');
+  const packagedHtml = asar.extractFile(previewPath, 'src/index.html').toString('utf8');
+  const helperSource = asar.extractFile(previewPath, 'src/detail-playback-info.js').toString('utf8');
+  const helperContext = vm.createContext({ module: { exports: {} }, exports: {} });
+  vm.runInContext(helperSource, helperContext);
+  const helper = helperContext.module.exports;
+
+  assert.ok(packagedApp.includes('let pendingProviderResume = null;'));
+  assert.ok(packagedApp.includes('retargetProviderResumeTransfer(pendingProviderResume,currentPlaybackContext,context)'));
+  assert.ok(packagedApp.includes('providerResumeTransfer(currentPlaybackContext,context,Number(dinoResumeVideo.currentTime),dinoSourceDuration)'));
+  assert.ok(packagedApp.includes('crossProviderResumePosition({positionSeconds:transfer.positionSeconds'));
+  assert.ok(packagedHtml.indexOf('detail-playback-info.js') < packagedHtml.indexOf('src="app.js"'));
+  assert.equal(typeof helper.providerResumeTransfer, 'function');
+  assert.equal(typeof helper.retargetProviderResumeTransfer, 'function');
+
+  const source = {
+    anime: { provider: 'reanime', id: 're-42', anilistId: 123, malId: 456, year: 2026, season: 'FALL', type: 'TV' },
+    episode: { provider: 'reanime', id: 're-ep-2', number: 2, seasonNumber: 1, playable: true }
+  };
+  const target = {
+    anime: { provider: 'miruro', id: 'mi-42', anilistId: 123, malId: 456, year: 2026, season: 'FALL', type: 'TV' },
+    episode: { provider: 'miruro', id: 'mi-ep-2', number: 2, seasonNumber: 1, playable: true }
+  };
+  const transfer = helper.providerResumeTransfer(source, target, 755, 1450);
+  assert.equal(transfer.positionSeconds, 755);
+  assert.equal(helper.crossProviderResumePosition({
+    positionSeconds: transfer.positionSeconds,
+    progress: transfer.progress,
+    sourceDurationSeconds: transfer.sourceDurationSeconds,
+    targetDurationSeconds: 1480
+  }), 755);
+});
 
 test('resumeEpisode chooses a playable same-provider history episode only', () => {
   const anime = { mal_id: 42, provider: 'reanime' };
@@ -55,7 +91,9 @@ test('resumeEpisode transfers a matching episode only across a verified AniList 
   assert.equal(target.progress, 52);
   assert.equal(target.positionSeconds, 755);
   assert.equal(target.durationSeconds, 1450);
-  assert.deepEqual(JSON.parse(JSON.stringify(context.resumeAction(target).options)), {
+  const action = context.resumeAction(target);
+  assert.equal(action.label, '2화 이어보기');
+  assert.deepEqual(JSON.parse(JSON.stringify(action.options)), {
     resumeMode: 'continue', resumeProgress: 52, resumeTransfer: 'provider', resumeSeconds: 755, resumeSourceDurationSeconds: 1450
   });
 });
