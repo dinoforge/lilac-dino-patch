@@ -15,12 +15,115 @@ use patch_set::{ManagerInstallSupport, PatchId, PatchSet};
 use serde_json::{json, Value};
 use std::error::Error;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 fn fail(message: impl Into<String>) -> Box<dyn Error + Send + Sync> {
     std::io::Error::other(message.into()).into()
+}
+
+fn path_has_reparse_point(path: &Path) -> Result<bool> {
+    if !path.is_absolute() {
+        return Err(fail("isolated validation paths must be absolute"));
+    }
+    let raw_path = path.as_os_str().to_string_lossy();
+    if raw_path
+        .split(['\\', '/'])
+        .any(|part| part == "." || part == "..")
+    {
+        return Err(fail("isolated validation paths cannot contain dot components"));
+    }
+    let components = path.components().collect::<Vec<_>>();
+    let mut current = PathBuf::new();
+    for component in components {
+        if matches!(component, Component::CurDir | Component::ParentDir) {
+            return Err(fail("isolated validation paths cannot contain dot components"));
+        }
+        current.push(component.as_os_str());
+        // A Windows drive prefix such as `D:` is not a filesystem path by
+        // itself; probing it can return ERROR_INVALID_FUNCTION. Wait until the
+        // root separator has been appended, then inspect each real component.
+        if matches!(component, Component::Prefix(_)) {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&current).map_err(|error| {
+            fail(format!(
+                "cannot inspect isolated validation path component {}: {error}",
+                current.display()
+            ))
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Ok(true);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[test]
+fn validation_path_guard_accepts_the_absolute_repository_path() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(!path_has_reparse_point(repo).unwrap());
+}
+
+#[test]
+fn validation_path_guard_rejects_relative_and_lexical_escape_components() {
+    assert!(path_has_reparse_point(Path::new("relative\\candidate"))
+        .unwrap_err()
+        .to_string()
+        .contains("absolute"));
+    assert!(path_has_reparse_point(Path::new("D:\\work\\.\\candidate"))
+        .unwrap_err()
+        .to_string()
+        .contains("dot components"));
+    assert!(path_has_reparse_point(Path::new("D:\\work\\..\\candidate"))
+        .unwrap_err()
+        .to_string()
+        .contains("dot components"));
+}
+
+fn require_regular_file(path: &Path, expected_parent: Option<&Path>) -> Result<()> {
+    if path_has_reparse_point(path)? {
+        return Err(fail(format!(
+            "isolated validation input contains a symlink or reparse point: {}",
+            path.display()
+        )));
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_file() {
+        return Err(fail(format!(
+            "isolated validation input is not a regular file: {}",
+            path.display()
+        )));
+    }
+    if let Some(expected_parent) = expected_parent {
+        if path.canonicalize()?.parent() != Some(expected_parent) {
+            return Err(fail(format!(
+                "isolated validation file escaped its approved candidate directory: {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn approved_candidate_directory(repo: &Path, project_root: &Path, id: &str) -> Result<PathBuf> {
+    let path = match id {
+        "01" => project_root
+            .join("validation-evidence/v0.2.4-current-registered-candidates-20261222/01"),
+        "02" => repo.join("target/preview-adult-catalog-title-r11-final"),
+        "01+02" => repo.join("target/preview-adult-catalog-title-r23-final"),
+        _ => return Err(fail(format!("unsupported isolated candidate id: {id}"))),
+    };
+    Ok(path)
 }
 
 fn read_state(root: &Path) -> Result<Value> {
@@ -358,19 +461,44 @@ fn official_v067_isolated_candidates_apply_transition_and_restore_through_common
     }
 
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if path_has_reparse_point(repo)? {
+        return Err(fail("repository path contains a symlink or reparse point"));
+    }
+    let repo = repo.canonicalize()?;
     let project_root = repo.join("../../..").canonicalize()?;
     let evidence_root = repo.join("../../../validation-evidence").canonicalize()?;
-    let run_root = std::env::var_os("DINO_V067_VALIDATION_E2E_ROOT")
+    let requested_run_root = std::env::var_os("DINO_V067_VALIDATION_E2E_ROOT")
         .map(PathBuf::from)
         .ok_or_else(|| fail("DINO_V067_VALIDATION_E2E_ROOT is required"))?;
-    let parent = run_root
+    if requested_run_root
+        .components()
+        .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+    {
+        return Err(fail("candidate E2E root cannot contain dot components"));
+    }
+    let requested_parent = requested_run_root
         .parent()
-        .ok_or_else(|| fail("candidate test root has no parent"))?
-        .canonicalize()?;
-    if parent != evidence_root || run_root.exists() {
+        .ok_or_else(|| fail("candidate test root has no parent"))?;
+    if !requested_run_root.is_absolute() || path_has_reparse_point(requested_parent)? {
         return Err(fail(
-            "candidate E2E root must be new and directly under validation-evidence",
+            "candidate E2E root must use an absolute non-reparse parent",
         ));
+    }
+    let parent = requested_parent.canonicalize()?;
+    if parent != evidence_root {
+        return Err(fail(
+            "candidate E2E root must be directly under the non-reparse validation-evidence directory",
+        ));
+    }
+    let run_name = requested_run_root
+        .file_name()
+        .ok_or_else(|| fail("candidate E2E root must have one directory name"))?;
+    let run_root = evidence_root.join(run_name);
+    if fs::symlink_metadata(&run_root).is_ok() {
+        return Err(fail(format!(
+            "refusing to overwrite existing candidate E2E output {}",
+            run_root.display()
+        )));
     }
     fs::create_dir(&run_root)?;
     let run_root = run_root.canonicalize()?;
@@ -378,6 +506,7 @@ fn official_v067_isolated_candidates_apply_transition_and_restore_through_common
     let original = std::env::var_os("DINO_V067_VALIDATION_ORIGINAL_ASAR")
         .map(PathBuf::from)
         .ok_or_else(|| fail("DINO_V067_VALIDATION_ORIGINAL_ASAR is required"))?;
+    require_regular_file(&original, None)?;
     asar::file_only(&original)?;
     let original_sha = transaction::sha(&original)?;
     if original_sha != patch_set::OFFICIAL_V067_SHA256 {
@@ -386,9 +515,6 @@ fn official_v067_isolated_candidates_apply_transition_and_restore_through_common
         ));
     }
 
-    let preview_root = std::env::var_os("DINO_V067_VALIDATION_PREVIEW_ROOT")
-        .map(PathBuf::from)
-        .ok_or_else(|| fail("DINO_V067_VALIDATION_PREVIEW_ROOT is required"))?;
     // Permit exact candidate receipts from separate existing preview directories.
     // This avoids copying 100+ MB ASARs solely to assemble a test matrix.
     let mut preview_receipts = serde_json::Map::new();
@@ -399,13 +525,27 @@ fn official_v067_isolated_candidates_apply_transition_and_restore_through_common
             "01+02" => "DINO_V067_VALIDATION_PREVIEW_0102",
             _ => unreachable!(),
         };
-        let candidate_dir = std::env::var_os(override_name)
+        let approved_dir = approved_candidate_directory(&repo, &project_root, id)?;
+        let requested_dir = std::env::var_os(override_name)
             .map(PathBuf::from)
-            .unwrap_or_else(|| preview_root.join(id));
-        if !candidate_dir.canonicalize()?.starts_with(&project_root) {
-            return Err(fail(format!("{id} preview must stay inside the project")));
+            .unwrap_or_else(|| approved_dir.clone());
+        if path_has_reparse_point(&requested_dir)? {
+            return Err(fail(format!(
+                "{id} preview path contains a symlink or reparse point"
+            )));
         }
-        let receipt: Value = serde_json::from_slice(&fs::read(candidate_dir.join("receipt.json"))?)?;
+        let candidate_dir = requested_dir.canonicalize()?;
+        let approved_dir = approved_dir.canonicalize()?;
+        if candidate_dir != approved_dir {
+            return Err(fail(format!(
+                "{id} preview path is not the exact registered candidate directory"
+            )));
+        }
+        let receipt_path = candidate_dir.join("receipt.json");
+        let combined_path = candidate_dir.join("combined.asar");
+        require_regular_file(&receipt_path, Some(&candidate_dir))?;
+        require_regular_file(&combined_path, Some(&candidate_dir))?;
+        let receipt: Value = serde_json::from_slice(&fs::read(&receipt_path)?)?;
         let set = PatchSet::parse_id(id).map_err(fail)?;
         let revision = patch_set::latest_installable_revision_for(
             set,
@@ -413,11 +553,17 @@ fn official_v067_isolated_candidates_apply_transition_and_restore_through_common
             &original_sha,
         )
         .ok_or_else(|| fail(format!("candidate registration missing for {id}")))?;
-        let generated_sha = transaction::sha(&candidate_dir.join("combined.asar"))?;
+        let generated_sha = transaction::sha(&combined_path)?;
         if receipt["installable"] != false
+            || receipt["version"] != patch_set::VERIFIED_APP_V067_VERSION
+            || receipt["compositionId"] != id
             || receipt["originalSha256"] != original_sha
             || receipt["combinedSha256"] != generated_sha
+            || receipt["revision"]["registered"] != true
+            || receipt["revision"]["classification"] != "REGISTERED_VERIFIED"
+            || receipt["revision"]["legacyRevision"] != revision.id
             || revision.fingerprint.result_sha256 != generated_sha
+            || !revision.installable
         {
             return Err(fail(format!(
                 "{id} receipt, registration and generated ASAR do not agree"

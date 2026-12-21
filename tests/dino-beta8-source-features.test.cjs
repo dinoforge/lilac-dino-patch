@@ -26,7 +26,11 @@ function loadAdultCatalogRuntime(vmContext, source = app) {
   const start = source.indexOf('const adultCatalog=');
   const end = source.indexOf('function toggleLibrary(', start);
   assert.ok(start >= 0 && end > start);
-  vm.runInContext(source.slice(start, end), vmContext);
+  const rendererStubs = `
+function adultCatalogTitleDetails(item, primary=titleOf(item)) { return []; }
+function renderAdultCatalogCards(items) { return renderCards('#adultCatalogGrid', items); }
+`;
+  vm.runInContext(`${rendererStubs}\n${source.slice(start, end)}`, vmContext);
 }
 
 function adultCatalogFunctions() {
@@ -88,7 +92,9 @@ test('catalog route reuses app navigation and cards without changing the All vie
   const html = readRenderer('src/index.html');
   assert.match(html, /data-view="all"[\s\S]+data-view="adultCatalog"[\s\S]+data-view="history"/);
   assert.match(app, /const pageItems=items\.slice\(pageStart,pageStart\+pageSize\)/);
-  assert.match(app, /renderCards\('#adultCatalogGrid',pageItems\)/);
+  assert.match(app, /renderAdultCatalogCards\(pageItems\)/);
+  assert.match(app, /function renderAdultCatalogCards\(items\)/,
+    'the patched ASAR must package the function used by the catalog renderer');
   assert.match(readRenderer('src/index.html'), /id="adultCatalogPaging"[^>]+aria-label="분류 작품 목록 페이지 이동"/);
   assert.match(readRenderer('src/adult-catalog.css'), /adult-catalog-retry-paging\{display:flex;flex-direction:row/);
   assert.match(readRenderer('src/adult-catalog.css'), /adult-catalog-list-paging\{display:flex;flex-direction:row/);
@@ -276,6 +282,7 @@ test('detail classification actions persist provider-scoped choices and hydrate 
     }),
     adultCatalogDiagnosticText:loadFunction('adultCatalogDiagnosticText','adultCatalogRetryItemTitle'),
     renderAdultCatalogRetryQueue:()=>{},
+    renderAdultCatalogCards:items=>rendered.splice(0,rendered.length,...items.map(item=>item.mal_id)),
     renderCards:(_,items)=>rendered.splice(0,rendered.length,...items.map(item=>item.mal_id))
   });
   render();
@@ -366,7 +373,7 @@ test('detail panel exposes three persisted actions and keeps source identity in 
   assert.match(app,/data-adult-classification-action="include"[\s\S]*data-adult-classification-action="exclude"[\s\S]*data-adult-classification-action="auto"/);
   assert.match(app,/const sourceItems=\[\.\.\.adultCatalog\.items\.values\(\)\];/);
   assert.match(app,/const items=filterAdultCatalogItems\(sourceItems,query\);/);
-  assert.match(app,/renderCards\('#adultCatalogGrid',pageItems\)/);
+  assert.match(app,/renderAdultCatalogCards\(pageItems\)/);
   const main=read('electron/main.cjs');
   for(const provider of ['reanime','miruro','animenosub','ohli24','linkkf'])assert.match(main,new RegExp(`provider:\\s*['"]${provider}['"]`));
 });
@@ -678,7 +685,7 @@ test('adult catalog retry queue renders bounded selectable entries and retries o
   vm.runInContext("renderAdultCatalogRetryQueue('')",vmContext);
   const list=$('#adultCatalogRetryQueueList');
   assert.equal(list.children.length,80,'the retry panel bounds DOM rows for long queues');
-  assert.equal(list.children[0].children[1].textContent,'장송의 프리렌');
+  assert.equal(list.children[0].children[1].children[0].textContent,'장송의 프리렌');
   assert.match($('#adultCatalogRetryQueueSummary').textContent,/전체 대기 90개 · 검색 결과 90개 · 1\/2페이지 · 1–80 표시 · 0개 선택/);
   assert.equal($('#adultCatalogRetryPaging').hidden,false);
   assert.equal($('#adultCatalogRetryPrevious').disabled,true);

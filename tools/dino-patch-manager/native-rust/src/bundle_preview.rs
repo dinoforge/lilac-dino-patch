@@ -291,6 +291,11 @@ fn add_adult_catalog(html: &mut String, app: &mut String) -> Result<()> {
         "      <section id=\"historyView\"",
     )?);
     insert(html, "      <section id=\"historyView\"", &catalog_view)?;
+    let catalog_title_helpers = canonical_template_line_endings(section(
+        APP,
+        "function adultCatalogTitleDetails(",
+        "const adultCatalog=",
+    )?);
     let catalog = canonical_template_line_endings(section(
         APP,
         "const adultCatalog=",
@@ -300,9 +305,13 @@ fn add_adult_catalog(html: &mut String, app: &mut String) -> Result<()> {
     // present (for example, when Patch 01 is not selected). Remap every
     // reference, including default-parameter identifiers without a call `(`.
     .replace("normalizeSearchText", "normalizeAdultCatalogText");
-    insert(app, "function toggleLibrary(", &format!(
-        "function normalizeAdultCatalogText(value) {{ return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\\s+/g, ' ').trim(); }}\n{catalog}"
-    ))?;
+    insert(
+        app,
+        "function toggleLibrary(",
+        &format!(
+            "function normalizeAdultCatalogText(value) {{ return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\\s+/g, ' ').trim(); }}\n{catalog_title_helpers}\n{catalog}"
+        ),
+    )?;
     connect_adult_detail_controls(app)?;
     insert(
         app,
@@ -1492,6 +1501,10 @@ mod tests {
         assert!(html.contains("data-view=\"adultCatalog\""));
         assert!(html.contains("adult-catalog.css"));
         assert!(app.contains("adultCatalog"));
+        assert!(app.contains("function adultCatalogTitleDetails("));
+        assert!(app.contains("function updateAdultCatalogCardTitleDetails("));
+        assert!(app.contains("function renderAdultCatalogCards("));
+        assert!(app.contains("function adultCatalogRetryTitleDetails("));
         assert!(app.contains("bindAdultClassificationControls"));
         assert!(app.contains("function normalizeAdultCatalogText(value)"));
         assert!(app.contains("replace(/\\s+/g, ' ').trim()"));
