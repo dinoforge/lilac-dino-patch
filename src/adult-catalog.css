@@ -130,10 +130,13 @@
 #adultCatalogView .adult-catalog-list-paging span{min-width:190px;text-align:center;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 #adultCatalogView .adult-catalog-list-paging :focus-visible{outline:2px solid var(--lilac);outline-offset:3px;border-radius:7px}
 #adultCatalogView .adult-catalog-retry-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px;max-height:264px;overflow:auto;overscroll-behavior:contain;padding:3px 2px 8px}
-#adultCatalogView .adult-catalog-retry-item{display:flex;min-width:0;min-height:40px;align-items:center;gap:9px;padding:6px 9px;border:1px solid color-mix(in srgb,var(--line) 80%,transparent);border-radius:8px;background:color-mix(in srgb,var(--panel) 88%,transparent);cursor:pointer}
+#adultCatalogView .adult-catalog-retry-item{display:grid;grid-template-columns:17px minmax(0,1fr);min-width:0;min-height:44px;align-items:center;gap:9px;padding:6px 9px;border:1px solid color-mix(in srgb,var(--line) 80%,transparent);border-radius:8px;background:color-mix(in srgb,var(--panel) 88%,transparent);cursor:pointer}
 #adultCatalogView .adult-catalog-retry-item:hover{border-color:color-mix(in srgb,var(--lilac) 55%,var(--line))}
-#adultCatalogView .adult-catalog-retry-item input{width:17px;height:17px;flex:0 0 auto;accent-color:var(--lilac)}
-#adultCatalogView .adult-catalog-retry-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+#adultCatalogView .adult-catalog-retry-item input{width:17px;height:17px;accent-color:var(--lilac)}
+#adultCatalogView .adult-catalog-retry-copy{display:grid;min-width:0;gap:2px;overflow:hidden}
+#adultCatalogView .adult-catalog-retry-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+#adultCatalogView .adult-catalog-retry-title-details{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:10px;line-height:1.35}
+#adultCatalogView #adultCatalogGrid .adult-catalog-title-details{display:-webkit-box;max-height:2.7em;overflow:hidden;margin:0 1px 4px;color:var(--muted);font-size:10px;line-height:1.35;overflow-wrap:anywhere;white-space:normal;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 #adultCatalogView .adult-catalog-retry-item:focus-within{outline:2px solid var(--lilac);outline-offset:1px}
 @media(max-width:650px){
   #adultCatalogView .adult-catalog-retry-list{grid-template-columns:minmax(0,1fr);max-height:240px}

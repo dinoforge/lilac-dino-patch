@@ -358,6 +358,7 @@ fn official_v067_isolated_candidates_apply_transition_and_restore_through_common
     }
 
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let project_root = repo.join("../../..").canonicalize()?;
     let evidence_root = repo.join("../../../validation-evidence").canonicalize()?;
     let run_root = std::env::var_os("DINO_V067_VALIDATION_E2E_ROOT")
         .map(PathBuf::from)
@@ -388,20 +389,22 @@ fn official_v067_isolated_candidates_apply_transition_and_restore_through_common
     let preview_root = std::env::var_os("DINO_V067_VALIDATION_PREVIEW_ROOT")
         .map(PathBuf::from)
         .ok_or_else(|| fail("DINO_V067_VALIDATION_PREVIEW_ROOT is required"))?;
-    // Reuse an unchanged 02-only candidate without copying another 118 MB ASAR.
-    let preview_02 = std::env::var_os("DINO_V067_VALIDATION_PREVIEW_02").map(PathBuf::from);
-    if let Some(path) = &preview_02 {
-        if !path.canonicalize()?.starts_with(&evidence_root) {
-            return Err(fail("reused 02 preview must stay under validation-evidence"));
-        }
-    }
+    // Permit exact candidate receipts from separate existing preview directories.
+    // This avoids copying 100+ MB ASARs solely to assemble a test matrix.
     let mut preview_receipts = serde_json::Map::new();
     for id in ["01", "02", "01+02"] {
-        let candidate_dir = if id == "02" {
-            preview_02.clone().unwrap_or_else(|| preview_root.join(id))
-        } else {
-            preview_root.join(id)
+        let override_name = match id {
+            "01" => "DINO_V067_VALIDATION_PREVIEW_01",
+            "02" => "DINO_V067_VALIDATION_PREVIEW_02",
+            "01+02" => "DINO_V067_VALIDATION_PREVIEW_0102",
+            _ => unreachable!(),
         };
+        let candidate_dir = std::env::var_os(override_name)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| preview_root.join(id));
+        if !candidate_dir.canonicalize()?.starts_with(&project_root) {
+            return Err(fail(format!("{id} preview must stay inside the project")));
+        }
         let receipt: Value = serde_json::from_slice(&fs::read(candidate_dir.join("receipt.json"))?)?;
         let set = PatchSet::parse_id(id).map_err(fail)?;
         let revision = patch_set::latest_installable_revision_for(

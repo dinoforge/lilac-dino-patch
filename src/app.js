@@ -100,7 +100,7 @@ if(typeof MutationObserver==='function'&&document.body){
 function refreshTitleElements(keys=null){
   $$('[data-title-for]').forEach(el=>{const key=el.dataset.titleFor;if(keys&&!keys.includes(key))return;const a=titleAnime.get(key);if(a)el.textContent=titleOf(a)});
   $$('[data-original-title-for]').forEach(el=>{const key=el.dataset.originalTitleFor;if(keys&&!keys.includes(key))return;const a=titleAnime.get(key);if(a){const title=originalTitleOf(a);el.textContent=title;el.hidden=!title}});
-  $$('.anime-card').forEach(el=>{const key=el.querySelector('[data-title-for]')?.dataset.titleFor;if(!key||keys&&!keys.includes(key))return;const a=titleAnime.get(key);if(!a)return;const latest=Number(a.latestEpisodeNumber)||0,suffix=[latest?`${latest}화 ${a.latestEpisodeKind==='updated'?'최신 업데이트':'최신 방영'} 회차 재생`:'',a.libraryUpdateNew?'새 회차 있음':''].filter(Boolean);el.setAttribute('aria-label',[titleOf(a),originalTitleOf(a),...suffix].filter(Boolean).join(' '))});
+  $$('.anime-card').forEach(el=>{const key=el.querySelector('[data-title-for]')?.dataset.titleFor;if(!key||keys&&!keys.includes(key))return;const a=titleAnime.get(key);if(!a)return;updateAdultCatalogCardTitleDetails(el,a);const latest=Number(a.latestEpisodeNumber)||0,suffix=[latest?`${latest}화 ${a.latestEpisodeKind==='updated'?'최신 업데이트':'최신 방영'} 회차 재생`:'',a.libraryUpdateNew?'새 회차 있음':''].filter(Boolean),titleContext=el.classList.contains('adult-catalog-card')?adultCatalogTitleDetails(a).map(({label,value})=>`${label} ${value}`):[originalTitleOf(a)];el.setAttribute('aria-label',[titleOf(a),...titleContext,...suffix].filter(Boolean).join(' '))});
   $$('#hero .hero-pick').forEach((el,index)=>{const a=heroPicks[index];if(a&&(!keys||keys.includes(animeTitleKey(a))))el.setAttribute('aria-label',titleOf(a))});
   refreshSearchAutocomplete();
   if(!keys||(currentPlaybackContext?.anime&&keys.includes(animeTitleKey(currentPlaybackContext.anime))))updatePlayerTitle();
@@ -184,6 +184,48 @@ function card(a) {
 
 function renderCards(target, items) { const el=$(target); el.classList.remove('loading-cards'); el.replaceChildren(...items.map(card)); }
 
+function adultCatalogTitleDetails(item, primary=titleOf(item)) {
+  const normalize=value=>typeof value==='string'?value.normalize('NFKC').replace(/\s+/g,' ').trim().toLocaleLowerCase():'';
+  const seen=new Set([normalize(primary)].filter(Boolean)),details=[];
+  for(const [label,raw] of [
+    ['원어',item?.title_native],['일본어',item?.title_japanese],['원제',item?.title_original],
+    ['영어',item?.title_english],['로마자',item?.romaji]
+  ]){
+    const value=typeof raw==='string'?raw.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,300):'';
+    const key=normalize(value);
+    if(!key||seen.has(key))continue;
+    seen.add(key);details.push({label,value});
+  }
+  return details;
+}
+
+function updateAdultCatalogCardTitleDetails(element,item) {
+  if(!element?.classList?.contains('adult-catalog-card'))return;
+  const fallback=element.querySelector('.anime-card-native');
+  if(fallback){fallback.hidden=true;fallback.removeAttribute('data-original-title-for')}
+  let line=element.querySelector('.adult-catalog-title-details');
+  if(!line){
+    line=document.createElement('small');line.className='adult-catalog-title-details';
+    const metadata=element.querySelector(':scope > p');
+    element.insertBefore(line,metadata||null);
+  }
+  const details=adultCatalogTitleDetails(item),text=details.map(({label,value})=>`${label} · ${value}`).join('  /  ');
+  line.textContent=text;line.title=text;line.hidden=!text;
+  const base=[titleOf(item),...details.map(({label,value})=>`${label} ${value}`)].filter(Boolean).join(' ');
+  element.setAttribute('aria-label',base);
+}
+
+function renderAdultCatalogCards(items) {
+  const grid=$('#adultCatalogGrid');
+  grid.classList.remove('loading-cards');
+  grid.replaceChildren(...items.map(item=>{
+    const element=card(item);
+    element.classList.add('adult-catalog-card');
+    updateAdultCatalogCardTitleDetails(element,item);
+    return element;
+  }));
+}
+
 const adultCatalog={items:new Map(),classifications:new Map(),dynamicMetadata:new Map(),displayPage:0,displayPageCount:1,displayPageSize:80,displayFilter:'',metadataRetryItems:new Map(),metadataRetrySavedAt:new Map(),metadataRetrySelection:new Set(),metadataRetryVisibleKeys:new Set(),metadataRetryPage:0,metadataRetryPageCount:1,metadataRetryMatchCount:0,metadataRetryFilter:'',metadataDiagnostics:[],metadataRetryDiagnostics:[],metadataRetryQueueLoaded:false,metadataRetryPersistenceFailed:false,metadataRetryOmittedCount:0,metadataRetryOmittedUnrestored:false,metadataRetryExpiredCount:0,metadataCacheLoaded:false,metadataRetryTotal:0,metadataRetryCompleted:0,seen:new Set(),offset:0,scrollTop:0,loading:false,metadataRetrying:false,done:false,started:false,error:false,metadataUnavailable:false,request:0};
 const adultCatalogOverrideKey='dinoAdultCatalogOverrides';
 const adultCatalogMetadataCacheKey='dinoAdultCatalogVerifiedMetadata';
@@ -227,6 +269,7 @@ function adultCatalogSnapshot(item) {
   const url=adultCatalogSnapshotUrl(item,identity);
   if(['animenosub','ohli24'].includes(identity.provider)&&!url)return null;
   const text=(value,limit=500)=>typeof value==='string'?value.trim().slice(0,limit):'';
+  const synonyms=Array.isArray(item.synonyms)?[...new Set(item.synonyms.map(value=>text(value,240).replace(/[\u0000-\u001f\u007f]/g,' ').trim()).filter(Boolean))].slice(0,16):[];
   const genres=Array.isArray(item.genres)?item.genres.map(genre=>text(typeof genre==='string'?genre:genre?.name,120)).filter(Boolean).slice(0,30).map(name=>({name})):[];
   const image=item.images?.webp?.large_image_url||item.images?.jpg?.large_image_url||'';
   let safeImage='';
@@ -239,7 +282,7 @@ function adultCatalogSnapshot(item) {
   return {
     provider:identity.provider,id:identity.id,mal_id:identity.workKey,
     title:text(item.title),title_english:text(item.title_english),title_japanese:text(item.title_japanese),
-    title_native:text(item.title_native),title_original:text(item.title_original),romaji:text(item.romaji),
+    title_native:text(item.title_native),title_original:text(item.title_original),romaji:text(item.romaji),synonyms,
     year:text(String(item.year??''),12),type:text(item.type,80),score:Number.isFinite(score)?score:null,
     genres,anilistId:positiveId(item.anilistId),malId:positiveId(item.malId),url,
     ...(safeImage?{images:{webp:{large_image_url:safeImage}}}:{})
@@ -557,6 +600,10 @@ function adultCatalogRetryItemTitle(item) {
   return '제목 정보 없음';
 }
 
+function adultCatalogRetryTitleDetails(item) {
+  return adultCatalogTitleDetails(item,adultCatalogRetryItemTitle(item));
+}
+
 function filterAdultCatalogRetryEntries(entries,query,normalize=normalizeSearchText) {
   if(!query)return entries;
   return entries.filter(([,item])=>
@@ -626,10 +673,21 @@ function renderAdultCatalogRetryQueue(query='') {
         else adultCatalog.metadataRetrySelection.delete(workKey);
         updateAdultCatalogRetrySelectionControls();
       });
+      const copy=document.createElement('span');
+      copy.className='adult-catalog-retry-copy';
       const title=document.createElement('span');
+      title.className='adult-catalog-retry-title';
       title.textContent=adultCatalogRetryItemTitle(item);
-      title.title=title.textContent;
-      label.append(checkbox,title);
+      const details=adultCatalogRetryTitleDetails(item);
+      const subtitle=document.createElement('small');
+      subtitle.className='adult-catalog-retry-title-details';
+      subtitle.textContent=details.map(({label,value})=>`${label} · ${value}`).join('  /  ');
+      subtitle.title=subtitle.textContent;
+      subtitle.hidden=!subtitle.textContent;
+      copy.title=[title.textContent,subtitle.textContent].filter(Boolean).join(' / ');
+      checkbox.setAttribute('aria-label',`${copy.title} 재확인 선택`);
+      copy.append(title,subtitle);
+      label.append(checkbox,copy);
       return label;
     });
     list.replaceChildren(...rows);
@@ -657,7 +715,7 @@ function renderAdultCatalog() {
   adultCatalog.displayPage=Math.max(0,Math.min(adultCatalog.displayPageCount-1,Number.isInteger(adultCatalog.displayPage)?adultCatalog.displayPage:0));
   const pageStart=adultCatalog.displayPage*pageSize;
   const pageItems=items.slice(pageStart,pageStart+pageSize);
-  renderCards('#adultCatalogGrid',pageItems);
+  renderAdultCatalogCards(pageItems);
   const catalogPaging=$('#adultCatalogPaging');
   const catalogPrevious=$('#adultCatalogPrevious');
   const catalogNext=$('#adultCatalogNext');
