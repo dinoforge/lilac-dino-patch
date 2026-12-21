@@ -65,6 +65,22 @@ test('empty catalog and retry filters avoid title normalization while active fil
   assert.ok(normalizeCalls > 0, 'non-empty filters retain title matching');
 });
 
+test('adult catalog filter matches native and original titles retained in catalogue snapshots', () => {
+  const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+  const filterItems = extractFunction('filterAdultCatalogItems', 'renderAdultCatalog', {
+    titleOf: item => item.title,
+    normalizeSearchText: normalize,
+    normalizeAdultCatalogText: normalize
+  });
+  const items = [
+    { id: 'native-title-only', title: 'Local display title', title_native: '葬送のフリーレン' },
+    { id: 'original-title-only', title: '다른 표시 제목', title_original: 'Sousou no Frieren' }
+  ];
+
+  assert.deepEqual(filterItems(items, '葬送のフリーレン').map(item => item.id), ['native-title-only']);
+  assert.deepEqual(filterItems(items, 'sousou no frieren').map(item => item.id), ['original-title-only']);
+});
+
 function retryStateHelpers() {
   const identity = identityFunction();
   const codes = new Set(['HTTP_REQUEST_FAILED','HTTP_429','NETWORK_TIMEOUT','NETWORK_ERROR','GRAPHQL_ERROR',

@@ -640,7 +640,7 @@ function renderAdultCatalogRetryQueue(query='') {
 function filterAdultCatalogItems(sourceItems,query,normalize=normalizeSearchText) {
   if(!query)return sourceItems;
   return sourceItems.filter(item=>
-    [titleOf(item),item.title,item.title_english,item.title_japanese,item.romaji,...(Array.isArray(item.synonyms)?item.synonyms:[])]
+    [titleOf(item),item.title,item.title_english,item.title_japanese,item.title_native,item.title_original,item.romaji,...(Array.isArray(item.synonyms)?item.synonyms:[])]
       .some(title=>normalize(title).includes(query)));
 }
 
