@@ -202,16 +202,59 @@ function diagnoseMetadataError(error) {
   const code = typeof error?.code === 'string' ? error.code.toUpperCase() : '';
   const name = typeof error?.name === 'string' ? error.name.toLowerCase() : '';
   const lowerMessage = message.toLowerCase();
+  const transportCodes = new Set();
+  const pendingErrors = [{ value: error, depth: 0 }];
+  const seenErrors = new Set();
+  while (pendingErrors.length && seenErrors.size < 12) {
+    const current = pendingErrors.shift();
+    const value = current?.value;
+    if (!value || (typeof value !== 'object' && typeof value !== 'function') || seenErrors.has(value)) continue;
+    seenErrors.add(value);
+    if (typeof value.code === 'string') transportCodes.add(value.code.toUpperCase());
+    if (current.depth >= 4) continue;
+    if (value.cause) pendingErrors.push({ value: value.cause, depth: current.depth + 1 });
+    if (Array.isArray(value.errors)) {
+      for (const nested of value.errors.slice(0, 4)) {
+        pendingErrors.push({ value: nested, depth: current.depth + 1 });
+      }
+    }
+  }
   if (httpStatus === 429 || code === 'ANILIST_RATE_LIMITED' || code === 'HTTP_429') return { code: 'HTTP_429', httpStatus: 429 };
   if (code.includes('GRAPHQL') || /graphql(?: response)? error/.test(lowerMessage)) return { code: 'GRAPHQL_ERROR' };
   if (name === 'syntaxerror' || ['RESPONSE', 'ANILIST_RESPONSE', 'RESPONSE_FORMAT_ERROR'].includes(code)) {
     return { code: 'RESPONSE_FORMAT_ERROR' };
   }
-  if (name === 'timeouterror' || name === 'aborterror' ||
-    ['TIMEOUT', 'ANILIST_TIMEOUT', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ERR_REQUEST_TIMEOUT'].includes(code) || /timed? ?out|timeout/.test(lowerMessage)) {
+  const hasTransportCode = (...codes) => codes.some(item => transportCodes.has(item));
+  if (name === 'timeouterror' || name === 'aborterror' || hasTransportCode(
+    'TIMEOUT', 'ANILIST_TIMEOUT', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT',
+    'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ERR_REQUEST_TIMEOUT',
+    'ERR_SOCKET_TIMEOUT', 'ERR_CONNECTION_TIMED_OUT'
+  ) || /timed? ?out|timeout/.test(lowerMessage)) {
     return { code: 'NETWORK_TIMEOUT' };
   }
   if (httpStatus) return { code: 'HTTP_REQUEST_FAILED', httpStatus };
+  if (hasTransportCode('ERR_PROXY_CONNECTION_FAILED', 'ERR_TUNNEL_CONNECTION_FAILED',
+    'ERR_HTTP_PROXY_TUNNEL_FAILED', 'UND_ERR_PROXY')) {
+    return { code: 'PROXY_CONNECTION_FAILED' };
+  }
+  if ([...transportCodes].some(item =>
+    ['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+      'UNABLE_TO_GET_ISSUER_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+      'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_CERT_AUTHORITY_INVALID'].includes(item) ||
+      item.startsWith('CERT_') || item.startsWith('ERR_CERT_'))) {
+    return { code: 'TLS_CERTIFICATE_ERROR' };
+  }
+  if ([...transportCodes].some(item => item.startsWith('ERR_TLS_') || item.startsWith('ERR_SSL_'))) {
+    return { code: 'TLS_HANDSHAKE_FAILED' };
+  }
+  if (hasTransportCode('ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NONAME', 'EAI_NODATA', 'ERR_NAME_NOT_RESOLVED')) {
+    return { code: 'DNS_LOOKUP_FAILED' };
+  }
+  if (hasTransportCode('ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH',
+    'EHOSTDOWN', 'ENETDOWN', 'EPIPE', 'UND_ERR_SOCKET', 'ERR_CONNECTION_REFUSED',
+    'ERR_CONNECTION_RESET', 'ERR_ADDRESS_UNREACHABLE')) {
+    return { code: 'NETWORK_CONNECTION_FAILED' };
+  }
   return { code: 'NETWORK_ERROR' };
 }
 

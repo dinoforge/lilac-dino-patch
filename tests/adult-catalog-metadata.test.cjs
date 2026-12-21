@@ -184,7 +184,8 @@ test('adult catalog secondary titles stay distinct and are available for the ren
 
 function retryStateHelpers() {
   const identity = identityFunction();
-  const codes = new Set(['HTTP_REQUEST_FAILED','HTTP_429','NETWORK_TIMEOUT','NETWORK_ERROR','GRAPHQL_ERROR',
+  const codes = new Set(['HTTP_REQUEST_FAILED','HTTP_429','NETWORK_TIMEOUT','NETWORK_ERROR','DNS_LOOKUP_FAILED',
+    'TLS_CERTIFICATE_ERROR','TLS_HANDSHAKE_FAILED','PROXY_CONNECTION_FAILED','NETWORK_CONNECTION_FAILED','GRAPHQL_ERROR',
     'RESPONSE_FORMAT_ERROR','REQUEST_INPUT_INVALID','IDENTITY_UNRESOLVED','IDENTITY_AMBIGUOUS',
     'IDENTITY_CONFLICT','IDENTITY_LOOKUP_DEFERRED','METADATA_NOT_REGISTERED','NO_EXPLICIT_HENTAI_EVIDENCE','METADATA_INCOMPLETE']);
   const snapshot = extractFunction('adultCatalogMetadataRetrySnapshot', 'sanitizeAdultCatalogMetadataDiagnostics', {
@@ -533,6 +534,16 @@ test('AniList failures retain a sanitized diagnostic category and never become c
 });
 
 test('AniList transport, GraphQL, timeout, and parse errors are classified without copying their text', async () => {
+  const dnsFailure = new TypeError('fetch failed with a private request URL');
+  dnsFailure.cause = Object.assign(new Error('getaddrinfo ENOTFOUND secret.example'), { code: 'ENOTFOUND' });
+  const tlsFailure = new TypeError('fetch failed with certificate details');
+  tlsFailure.cause = new AggregateError([
+    Object.assign(new Error('private certificate path'), { code: 'CERT_HAS_EXPIRED' })
+  ], 'private TLS text');
+  const proxyFailure = new TypeError('proxy URL contains private credentials');
+  proxyFailure.cause = Object.assign(new Error('private tunnel data'), { code: 'ERR_PROXY_CONNECTION_FAILED' });
+  const connectionFailure = new TypeError('fetch failed with private host');
+  connectionFailure.cause = Object.assign(new Error('socket private address'), { code: 'ECONNRESET' });
   const cases = [
     { error: Object.assign(new Error('server response https://private.example/a?key=x'), { code: 'http', status: 503 }), code: 'HTTP_REQUEST_FAILED', httpStatus: 503 },
     { error: Object.assign(new Error('too many requests'), { code: 'rate-limit', status: 429 }), code: 'HTTP_429', httpStatus: 429 },
@@ -540,6 +551,10 @@ test('AniList transport, GraphQL, timeout, and parse errors are classified witho
     { error: Object.assign(new Error('AniList GraphQL details with private payload'), { code: 'graphql' }), code: 'GRAPHQL_ERROR' },
     { error: Object.assign(new SyntaxError('Unexpected token in private response'), { code: 'ERR_BODY_PARSE_FAILURE' }), code: 'RESPONSE_FORMAT_ERROR' },
     { error: Object.assign(new Error('invalid JSON private payload'), { code: 'response' }), code: 'RESPONSE_FORMAT_ERROR' },
+    { error: dnsFailure, code: 'DNS_LOOKUP_FAILED' },
+    { error: tlsFailure, code: 'TLS_CERTIFICATE_ERROR' },
+    { error: proxyFailure, code: 'PROXY_CONNECTION_FAILED' },
+    { error: connectionFailure, code: 'NETWORK_CONNECTION_FAILED' },
     { error: new Error('socket unavailable https://private.example/token=secret'), code: 'NETWORK_ERROR' }
   ];
   for (const expected of cases) {
@@ -554,6 +569,14 @@ test('AniList transport, GraphQL, timeout, and parse errors are classified witho
     if (expected.httpStatus) assert.equal(result.diagnostics[0].httpStatus, expected.httpStatus);
     assert.doesNotMatch(JSON.stringify(result), /private|secret|payload|graphql\.anilist\.co/);
   }
+});
+
+test('nested transport diagnostics are bounded, cycle-safe, and never expose raw causes', async () => {
+  const cyclic = Object.assign(new Error('private outer message'), { code: 'ERR_NETWORK' });
+  cyclic.cause = cyclic;
+  const result = await lookupAdultCatalogMetadata([item()], async () => { throw cyclic; });
+  assert.equal(result.diagnostics[0].code, 'NETWORK_ERROR');
+  assert.doesNotMatch(JSON.stringify(result), /private|ERR_NETWORK/);
 });
 
 test('GraphQL response errors, malformed shape, missing metadata, and failed identity stay distinct', async () => {
