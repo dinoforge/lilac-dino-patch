@@ -848,3 +848,10 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **관리자/Updater — PARTIAL:** 격리 관리자 GUI 런처는 PID를 반환했으나 Computer Use의 앱·창 목록에 관리자 창이 나타나지 않았고, 이후 프로세스도 종료되어 실제 버튼을 조작하지 않았다. 테스트 프로필 로그는 설치 표식과 개발 EXE가 불일치해 Updater 사용을 거부했고 원본 재확인 요청만 기록했다. 설치 표식이나 안전 검사는 변경하지 않았다. 기존 updater harness 6/6 결과만 재사용하며 배포용 바이너리 교체·롤백은 `NOT_TESTED`다.
 - **Patch 01/02/이어보기 자동 검사:** `node --test tests\adult-catalog-metadata.test.cjs tests\detail-playback-info.test.cjs tests\integrated-search.test.cjs` 82개 중 80 통과, 실패 0, 기존 skip 2. ID 충돌, 429/대기열, 분류 증거, 공급원·회차 식별 및 빠른 전환 위치 계산을 포함한다. 이는 코드/합성 입력 검사이며 실제 AniList, 공급원 영상 또는 앱 UI 경로 검증은 아니다.
 - **보호/범위:** 실제 `D:\LilacAnime`, 실제 사용자 프로필, 정식 `release/current`, Patch 03 registry는 변경하지 않았다. 앱은 실행 중이지 않으며 테스트 복사본은 공식 원본 상태다. 이번 작업에는 제품 기능 수정이 없고, 기존 Patch 02 오프라인 corpus 및 updater harness 수치를 실제 앱 검증으로 승격하지 않았다.
+
+## v0.2.4 기존 Patch 02 ASAR 기반 런타임 회귀 확인 — 2026-12-22
+
+- **Patch 02 ASAR 검사 — COMPLETE (생성 패키지 코드):** 기존 `validation-evidence/v0.2.4-provider-resume-candidates-20261222/02/combined.asar`를 SHA-256으로 확인했다. 결과 `E756E976B74F3C91DF76838B414E95D4F29C63984C3A17C2C73620021D561A6E`는 현재 격리 등록 Patch 02 r9 지문과 일치했다. `PATCH02_SOURCE_ASAR`를 이 파일에만 지정하고 `node --test tests/adult-catalog-metadata.test.cjs`를 실행해 16/16 통과, 실패 0, skip 0을 확인했다. 여기에는 이전에 생성 ASAR 미지정으로 skip되던 패키지 `electron/anilist-client.cjs`의 429 cooldown/재요청 제한 검사가 포함된다. 테스트 후 환경변수를 원래 값으로 복구했다.
+- **최신 Patch 01/조합 프리뷰 — 이번에 실행하지 않음:** 같은 폴더의 01 결과 SHA는 `F1681B0F42448EE8D223F8D689E9BDC12B3ACC4A91355E20CC91352220B56046`, 01+02는 `320301F28A3C795D028B2A9FEDF47B7CD370A00C7D1D652030A2EA9657D47F2E`다. 현재 등록된 01 r14 `BBF6BDA495E6F45FACAA735C397DEF0217C32A41EFEFCCA84E46482AC2D51699` 및 01+02 r21 `75A669107BB9D54CDCA113CD823E3B6AE43CAD5ADCA8DD6A508833282FDC0EA8`와 일치하지 않아 최신 패키지 검사로 취급하지 않았다.
+- **실제 통합 상태 — 변동 없음:** v0.5.67 앱은 공식 원본 ASAR로 복원된 상태다. 이번 테스트는 앱 실행이나 실제 AniList/공급원 요청을 하지 않았다. 이전에 기록된 다섯 차례 `0x80000003` 종료 원인은 여전히 미확정이고, 실제 GUI, Patch 01 이어보기, 라이브 자동 분류 및 관리자/Updater 실제 교체 검증은 `NOT_TESTED`다. 원인 확인을 위한 GUI 재실행이나 로그 범위 확대는 하지 않았다.
+- **Git 범위:** 이 항목은 검증 기록만 추가한다. 제품 코드, 테스트 fixture, 격리 후보 등록, 정식 산출물 및 사용자 데이터는 변경하지 않았다.
