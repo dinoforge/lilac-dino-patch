@@ -35,7 +35,9 @@ test('combined ASAR wires verified provider resume through the playback lifecycl
   assert.ok(packagedApp.includes('retargetProviderResumeTransfer(pendingProviderResume,currentPlaybackContext,context)'));
   assert.ok(packagedApp.includes('providerResumeTransfer(currentPlaybackContext,context,Number(dinoResumeVideo.currentTime),dinoSourceDuration)'));
   assert.ok(packagedApp.includes('crossProviderResumePosition({positionSeconds:transfer.positionSeconds'));
-  assert.ok(packagedHtml.indexOf('detail-playback-info.js') < packagedHtml.indexOf('src="app.js"'));
+  const helperScriptIndex = packagedHtml.indexOf('detail-playback-info.js');
+  const appScriptIndex = packagedHtml.indexOf('src="app.js"');
+  assert.ok(helperScriptIndex >= 0 && appScriptIndex >= 0 && helperScriptIndex < appScriptIndex);
   assert.equal(typeof helper.providerResumeTransfer, 'function');
   assert.equal(typeof helper.retargetProviderResumeTransfer, 'function');
 
