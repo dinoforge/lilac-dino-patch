@@ -76,13 +76,19 @@ test('Adult Catalog shows bounded and sanitized AniList failure reasons', () => 
     { code: 'HTTP_REQUEST_FAILED', httpStatus: 503 },
     { code: 'HTTP_429' },
     { code: 'NETWORK_TIMEOUT' },
+    { code: 'DNS_LOOKUP_FAILED' },
+    { code: 'TLS_CERTIFICATE_ERROR' },
+    { code: 'TLS_HANDSHAKE_FAILED' },
+    { code: 'PROXY_CONNECTION_FAILED' },
+    { code: 'NETWORK_CONNECTION_FAILED' },
     { code: 'GRAPHQL_ERROR' },
     { code: 'RESPONSE_FORMAT_ERROR' },
     { code: 'IDENTITY_UNRESOLVED' },
     { code: 'METADATA_NOT_REGISTERED' }
   ]);
   for (const label of ['식별자 응답 불일치', '자동 분류 보류', 'HTTP 요청 실패 (503)', '요청 제한(429)', '자동 재시도하지 않습니다',
-    '응답 시간 초과', 'GraphQL 오류', '응답 형식 오류', '작품 식별 정보 부족', '작품 정보 미등록']) {
+    '응답 시간 초과', 'DNS 조회 실패', 'TLS 인증서 검증 실패', 'TLS 연결 협상 실패', '프록시 연결 실패', '서버 연결 실패',
+    'GraphQL 오류', '응답 형식 오류', '작품 식별 정보 부족', '작품 정보 미등록']) {
     assert.match(labels, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
   assert.doesNotMatch(labels, /https?:|token|response body/i);
@@ -276,7 +282,8 @@ test('detail classification actions persist provider-scoped choices and hydrate 
     adultCatalog:restored,ADULT_CATALOG_PAGE_SIZE:80,$,normalizeSearchText:value=>String(value||'').toLowerCase(),
     normalizeAdultCatalogText:normalize,filterAdultCatalogItems:filterItems,titleOf:item=>item.title,
     sanitizeAdultCatalogMetadataDiagnostics:loadFunction('sanitizeAdultCatalogMetadataDiagnostics','persistAdultCatalogMetadataRetryState',{
-      ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES:new Set(['HTTP_REQUEST_FAILED','HTTP_429','NETWORK_TIMEOUT','NETWORK_ERROR',
+      ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES:new Set(['HTTP_REQUEST_FAILED','HTTP_429','NETWORK_TIMEOUT','NETWORK_ERROR','DNS_LOOKUP_FAILED',
+        'TLS_CERTIFICATE_ERROR','TLS_HANDSHAKE_FAILED','PROXY_CONNECTION_FAILED','NETWORK_CONNECTION_FAILED',
         'GRAPHQL_ERROR','RESPONSE_FORMAT_ERROR','REQUEST_INPUT_INVALID','IDENTITY_UNRESOLVED','IDENTITY_AMBIGUOUS',
         'IDENTITY_LOOKUP_DEFERRED','METADATA_NOT_REGISTERED','NO_EXPLICIT_HENTAI_EVIDENCE','METADATA_INCOMPLETE'])
     }),

@@ -234,7 +234,7 @@ const ADULT_CATALOG_METADATA_CACHE_MAX=256;
 const ADULT_CATALOG_METADATA_CACHE_TTL=90*24*60*60*1000;
 const ADULT_CATALOG_METADATA_RETRY_MAX=1500;
 const ADULT_CATALOG_METADATA_RETRY_TTL=90*24*60*60*1000;
-const ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES=new Set(['HTTP_REQUEST_FAILED','HTTP_429','NETWORK_TIMEOUT','NETWORK_ERROR','GRAPHQL_ERROR','RESPONSE_FORMAT_ERROR','REQUEST_INPUT_INVALID','IDENTITY_UNRESOLVED','IDENTITY_AMBIGUOUS','IDENTITY_CONFLICT','IDENTITY_LOOKUP_DEFERRED','METADATA_NOT_REGISTERED','NO_EXPLICIT_HENTAI_EVIDENCE','METADATA_INCOMPLETE']);
+const ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES=new Set(['HTTP_REQUEST_FAILED','HTTP_429','NETWORK_TIMEOUT','NETWORK_ERROR','DNS_LOOKUP_FAILED','TLS_CERTIFICATE_ERROR','TLS_HANDSHAKE_FAILED','PROXY_CONNECTION_FAILED','NETWORK_CONNECTION_FAILED','GRAPHQL_ERROR','RESPONSE_FORMAT_ERROR','REQUEST_INPUT_INVALID','IDENTITY_UNRESOLVED','IDENTITY_AMBIGUOUS','IDENTITY_CONFLICT','IDENTITY_LOOKUP_DEFERRED','METADATA_NOT_REGISTERED','NO_EXPLICIT_HENTAI_EVIDENCE','METADATA_INCOMPLETE']);
 const adultCatalogProviderLabels={reanime:'RE:Anime',miruro:'Miruro',animenosub:'Animenosub',ohli24:'Ohli24',linkkf:'Linkkf'};
 const adultCatalogProviderOrigins={reanime:'https://reanime.to',miruro:'https://www.miruro.to',animenosub:'https://animenosub.to',ohli24:'https://www.ohli24.net',linkkf:'https://linkkf.app'};
 
@@ -573,6 +573,11 @@ function adultCatalogDiagnosticText(diagnostics) {
     HTTP_REQUEST_FAILED:diagnostic=>`AniList HTTP 요청 실패${Number.isInteger(diagnostic.httpStatus)?` (${diagnostic.httpStatus})`:''}`,
     HTTP_429:()=> 'AniList 요청 제한(429) · 자동 재시도하지 않습니다',
     NETWORK_TIMEOUT:()=> 'AniList 응답 시간 초과',
+    DNS_LOOKUP_FAILED:()=> 'AniList 주소 DNS 조회 실패',
+    TLS_CERTIFICATE_ERROR:()=> 'AniList TLS 인증서 검증 실패',
+    TLS_HANDSHAKE_FAILED:()=> 'AniList TLS 연결 협상 실패',
+    PROXY_CONNECTION_FAILED:()=> 'AniList 프록시 연결 실패',
+    NETWORK_CONNECTION_FAILED:()=> 'AniList 서버 연결 실패',
     NETWORK_ERROR:()=> 'AniList 네트워크 연결 오류',
     GRAPHQL_ERROR:()=> 'AniList GraphQL 오류',
     RESPONSE_FORMAT_ERROR:()=> 'AniList 응답 형식 오류',

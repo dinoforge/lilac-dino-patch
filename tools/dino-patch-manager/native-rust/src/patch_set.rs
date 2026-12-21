@@ -63,6 +63,12 @@ const PATCH_02_V067_VALIDATION_R11_SHA256: &str =
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_02_V067_VALIDATION_R23_SHA256: &str =
     "D29FB03F41CC1A53211C0800C8009007DD39D908D974E4B50FBEF0473A52578B";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_02_V067_VALIDATION_R12_SHA256: &str =
+    "057CF531CD06410150D748B9EFA1577DC541C8727BE14D0A11A360B13B6673C6";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R24_SHA256: &str =
+    "BE57B8B4CC0527B2AC7D7C36D661078F5F2234A04114BB03184D5DDB8DB0E83A";
 
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_V067_VALIDATION_R11_FILES: &[&str] = &[
@@ -1367,7 +1373,7 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
             },
         });
     }
-    let previous_latest = match set.0 {
+    let previous_provider_resume = match set.0 {
         PatchSet::PATCH_01_02 => Some((
             "r21",
             21,
@@ -1376,7 +1382,7 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
         )),
         _ => None,
     };
-    if let Some((id, number, result_sha256, changed_files)) = previous_latest {
+    if let Some((id, number, result_sha256, changed_files)) = previous_provider_resume {
         revisions.push(PatchRevision {
             id,
             number,
@@ -1387,6 +1393,35 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
                 result_sha256,
                 changed_files,
                 evidence: "격리 검증 전용: 라이브러리 원어·원제 필터 보완 전 01+02 r21 생성 ASAR 지문 보존",
+            },
+        });
+    }
+    let previous_diagnostic_candidate = match set.0 {
+        PatchSet::PATCH_02 => Some((
+            "r11",
+            11,
+            PATCH_02_V067_VALIDATION_R11_SHA256,
+            PATCH_02_V067_VALIDATION_R9_FILES,
+        )),
+        PatchSet::PATCH_01_02 => Some((
+            "r23",
+            23,
+            PATCH_01_02_V067_VALIDATION_R23_SHA256,
+            PATCH_01_02_V067_VALIDATION_R19_FILES,
+        )),
+        _ => None,
+    };
+    if let Some((id, number, result_sha256, changed_files)) = previous_diagnostic_candidate {
+        revisions.push(PatchRevision {
+            id,
+            number,
+            installable: true,
+            fingerprint: KnownFingerprint {
+                app_version: VERIFIED_APP_V067_VERSION,
+                original_sha256: OFFICIAL_V067_SHA256,
+                result_sha256,
+                changed_files,
+                evidence: "격리 검증 전용: 오류 유형 구체화 전 Patch 02 r11/01+02 r23 결과 지문 보존",
             },
         });
     }
@@ -1427,15 +1462,15 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
             PATCH_01_V067_VALIDATION_R12_FILES,
         )),
         PatchSet::PATCH_02 => Some((
-            "r11",
-            11,
-            PATCH_02_V067_VALIDATION_R11_SHA256,
+            "r12",
+            12,
+            PATCH_02_V067_VALIDATION_R12_SHA256,
             PATCH_02_V067_VALIDATION_R9_FILES,
         )),
         PatchSet::PATCH_01_02 => Some((
-            "r23",
-            23,
-            PATCH_01_02_V067_VALIDATION_R23_SHA256,
+            "r24",
+            24,
+            PATCH_01_02_V067_VALIDATION_R24_SHA256,
             PATCH_01_02_V067_VALIDATION_R19_FILES,
         )),
         _ => None,
@@ -2095,8 +2130,8 @@ mod tests {
             let expected_count = if cfg!(feature = "isolated-validation-candidates") {
                 match id {
                     "01" => 5,
-                    "02" => 4,
-                    "01+02" => 7,
+                    "02" => 5,
+                    "01+02" => 8,
                     _ => unreachable!(),
                 }
             } else {
@@ -2158,8 +2193,8 @@ mod tests {
                 let candidate = revisions.last().unwrap();
                 let (candidate_id, candidate_sha) = match id {
                     "01" => ("r14", PATCH_01_V067_VALIDATION_R14_SHA256),
-                    "02" => ("r11", PATCH_02_V067_VALIDATION_R11_SHA256),
-                    "01+02" => ("r23", PATCH_01_02_V067_VALIDATION_R23_SHA256),
+                    "02" => ("r12", PATCH_02_V067_VALIDATION_R12_SHA256),
+                    "01+02" => ("r24", PATCH_01_02_V067_VALIDATION_R24_SHA256),
                     _ => unreachable!(),
                 };
                 assert_eq!(candidate.id, candidate_id, "{id}");
@@ -2181,7 +2216,7 @@ mod tests {
                     let preserved_ids = if id == "01" {
                         &["r11"][..]
                     } else {
-                        &["r18", "r21"][..]
+                        &["r18", "r21", "r23"][..]
                     };
                     assert!(
                         preserved_ids
@@ -2195,11 +2230,17 @@ mod tests {
                     assert!(revisions.iter().any(|revision| revision.id == "r10"
                         && revision.fingerprint.result_sha256 == PATCH_02_V067_VALIDATION_R10_SHA256),
                         "previous Patch 02 candidate r10 and its exact hash must remain recognizable");
+                    assert!(revisions.iter().any(|revision| revision.id == "r11"
+                        && revision.fingerprint.result_sha256 == PATCH_02_V067_VALIDATION_R11_SHA256),
+                        "previous Patch 02 candidate r11 and its exact hash must remain recognizable");
                 }
                 if id == "01+02" {
                     assert!(revisions.iter().any(|revision| revision.id == "r22"
                         && revision.fingerprint.result_sha256 == PATCH_01_02_V067_VALIDATION_R22_SHA256),
                         "previous combined candidate r22 and its exact hash must remain recognizable");
+                    assert!(revisions.iter().any(|revision| revision.id == "r23"
+                        && revision.fingerprint.result_sha256 == PATCH_01_02_V067_VALIDATION_R23_SHA256),
+                        "previous combined candidate r23 and its exact hash must remain recognizable");
                 }
             }
         }
