@@ -51,6 +51,12 @@ const PATCH_01_V067_VALIDATION_R14_SHA256: &str =
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_02_V067_VALIDATION_R21_SHA256: &str =
     "75A669107BB9D54CDCA113CD823E3B6AE43CAD5ADCA8DD6A508833282FDC0EA8";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_02_V067_VALIDATION_R10_SHA256: &str =
+    "385B428DA46E5CD9D4C6BD237B15B5C132BBA559A2F101D6BE05913EE04004E0";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R22_SHA256: &str =
+    "E9B06596686683CC40BFCEA1BC6F54881A11CF26F27670AC47BD2B94B00A10DE";
 
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_V067_VALIDATION_R11_FILES: &[&str] = &[
@@ -1355,6 +1361,29 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
             },
         });
     }
+    let previous_latest = match set.0 {
+        PatchSet::PATCH_01_02 => Some((
+            "r21",
+            21,
+            PATCH_01_02_V067_VALIDATION_R21_SHA256,
+            PATCH_01_02_V067_VALIDATION_R19_FILES,
+        )),
+        _ => None,
+    };
+    if let Some((id, number, result_sha256, changed_files)) = previous_latest {
+        revisions.push(PatchRevision {
+            id,
+            number,
+            installable: true,
+            fingerprint: KnownFingerprint {
+                app_version: VERIFIED_APP_V067_VERSION,
+                original_sha256: OFFICIAL_V067_SHA256,
+                result_sha256,
+                changed_files,
+                evidence: "격리 검증 전용: 라이브러리 원어·원제 필터 보완 전 01+02 r21 생성 ASAR 지문 보존",
+            },
+        });
+    }
     let latest = match set.0 {
         PatchSet::PATCH_01 => Some((
             "r14",
@@ -1362,10 +1391,16 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
             PATCH_01_V067_VALIDATION_R14_SHA256,
             PATCH_01_V067_VALIDATION_R12_FILES,
         )),
+        PatchSet::PATCH_02 => Some((
+            "r10",
+            10,
+            PATCH_02_V067_VALIDATION_R10_SHA256,
+            PATCH_02_V067_VALIDATION_R9_FILES,
+        )),
         PatchSet::PATCH_01_02 => Some((
-            "r21",
-            21,
-            PATCH_01_02_V067_VALIDATION_R21_SHA256,
+            "r22",
+            22,
+            PATCH_01_02_V067_VALIDATION_R22_SHA256,
             PATCH_01_02_V067_VALIDATION_R19_FILES,
         )),
         _ => None,
@@ -1380,7 +1415,7 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
                 original_sha256: OFFICIAL_V067_SHA256,
                 result_sha256,
                 changed_files,
-                evidence: "격리 검증 전용: 공급원 실패 유형 안전 진단과 이어보기 코드를 포함한 v0.5.67 생성 ASAR 전체 SHA-256 검증",
+                evidence: "격리 검증 전용: Adult Catalog 라이브러리 검색에 원어·원제 제목을 포함한 v0.5.67 생성 ASAR 전체 SHA-256 검증",
             },
         });
     }
@@ -2023,7 +2058,12 @@ mod tests {
             let set = PatchSet::parse_id(id).unwrap();
             let revisions = registered_revisions_for(set, VERIFIED_APP_V067_VERSION);
             let expected_count = if cfg!(feature = "isolated-validation-candidates") {
-                if id == "02" { 2 } else { 5 }
+                match id {
+                    "01" => 5,
+                    "02" => 3,
+                    "01+02" => 6,
+                    _ => unreachable!(),
+                }
             } else {
                 1
             };
@@ -2083,8 +2123,8 @@ mod tests {
                 let candidate = revisions.last().unwrap();
                 let (candidate_id, candidate_sha) = match id {
                     "01" => ("r14", PATCH_01_V067_VALIDATION_R14_SHA256),
-                    "02" => ("r9", PATCH_02_V067_VALIDATION_R9_SHA256),
-                    "01+02" => ("r21", PATCH_01_02_V067_VALIDATION_R21_SHA256),
+                    "02" => ("r10", PATCH_02_V067_VALIDATION_R10_SHA256),
+                    "01+02" => ("r22", PATCH_01_02_V067_VALIDATION_R22_SHA256),
                     _ => unreachable!(),
                 };
                 assert_eq!(candidate.id, candidate_id, "{id}");
@@ -2103,11 +2143,20 @@ mod tests {
                 assert!(candidate_manager_install_supported(manifest), "{id}");
 
                 if id != "02" {
-                    let preserved_id = if id == "01" { "r11" } else { "r18" };
+                    let preserved_ids = if id == "01" {
+                        &["r11"][..]
+                    } else {
+                        &["r18", "r21"][..]
+                    };
                     assert!(
-                        revisions.iter().any(|revision| revision.id == preserved_id),
-                        "historical isolated candidate {preserved_id} must remain recognizable"
+                        preserved_ids
+                            .iter()
+                            .all(|preserved_id| revisions.iter().any(|revision| revision.id == *preserved_id)),
+                        "historical isolated candidates {preserved_ids:?} must remain recognizable"
                     );
+                } else {
+                    assert!(revisions.iter().any(|revision| revision.id == "r9"),
+                        "previous Patch 02 candidate r9 must remain recognizable");
                 }
             }
         }
