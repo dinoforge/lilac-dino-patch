@@ -74,11 +74,71 @@ test('adult catalog filter matches native and original titles retained in catalo
   });
   const items = [
     { id: 'native-title-only', title: 'Local display title', title_native: '葬送のフリーレン' },
-    { id: 'original-title-only', title: '다른 표시 제목', title_original: 'Sousou no Frieren' }
+    { id: 'original-title-only', title: '다른 표시 제목', title_original: 'Sousou no Frieren' },
+    { id: 'japanese-title-only', title: '다른 표시 제목', title_japanese: '日本語表示題名' },
+    { id: 'english-title-only', title: '다른 표시 제목', title_english: 'English translation' },
+    { id: 'alias-only', title: '다른 표시 제목', synonyms: ['공식 별칭', 'Short Alias'] }
   ];
 
   assert.deepEqual(filterItems(items, '葬送のフリーレン').map(item => item.id), ['native-title-only']);
   assert.deepEqual(filterItems(items, 'sousou no frieren').map(item => item.id), ['original-title-only']);
+  assert.deepEqual(filterItems(items, '日本語表示題名').map(item => item.id), ['japanese-title-only']);
+  assert.deepEqual(filterItems(items, 'english translation').map(item => item.id), ['english-title-only']);
+  assert.deepEqual(filterItems(items, 'short alias').map(item => item.id), ['alias-only']);
+});
+
+test('adult catalog manual inclusion preserves distinct title fields after settings reload', { skip: runtimeAsar ? 'source-tree UI change is newer than registered r10/r22 previews' : false }, () => {
+  const identity = identityFunction();
+  const snapshot = extractFunction('adultCatalogSnapshot', 'normalizeAdultCatalogMetadataRecord', {
+    adultCatalogIdentity: identity,
+    adultCatalogSnapshotUrl: () => ''
+  });
+  const overrideKey = 'dinoAdultCatalogOverrides';
+  const read = extractFunction('readAdultCatalogOverrides', 'writeAdultCatalogOverride', {
+    adultCatalogOverrideKey: overrideKey,
+    adultCatalogIdentity: identity,
+    adultCatalogSnapshot: snapshot
+  });
+  const write = extractFunction('writeAdultCatalogOverride', 'cancelAdultCatalogPage', {
+    adultCatalogOverrideKey: overrideKey,
+    adultCatalogIdentity: identity,
+    adultCatalogSnapshot: snapshot,
+    readAdultCatalogOverrides: read
+  });
+  const variants = item({
+    title: '로컬 표시 제목', title_native: '日本語ネイティブ題名', title_japanese: '日本語表示題名',
+    title_original: 'Original romanized title', title_english: 'English translation',
+    romaji: 'Romaji lookup title', synonyms: ['공식 별칭', 'Short Alias']
+  });
+  const values = new Map();
+  const storage = { get: (key, fallback) => values.has(key) ? values.get(key) : fallback, set: (key, value) => values.set(key, value) };
+
+  assert.equal(write(storage, variants.mal_id, 'include', variants), true);
+  const reloaded = read(storage).get(variants.mal_id);
+  assert.equal(reloaded.action, 'include');
+  for (const field of ['title_native', 'title_japanese', 'title_original', 'title_english', 'romaji']) {
+    assert.equal(reloaded.item[field], variants[field], `${field} survives settings reload`);
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(reloaded.item.synonyms)), variants.synonyms);
+});
+
+test('adult catalog secondary titles stay distinct and are available for the rendered title context', { skip: runtimeAsar ? 'source-tree UI change is newer than registered r10/r22 previews' : false }, () => {
+  const titleDetails = extractFunction('adultCatalogTitleDetails', 'updateAdultCatalogCardTitleDetails', {
+    titleOf: value => value.title_korean || value.title
+  });
+  const variants = {
+    title_korean: '공식 한국어 번역', title_native: '日本語ネイティブ題名',
+    title_japanese: '日本語表示題名', title_original: 'Original romanized title',
+    title_english: 'English translation', romaji: 'Romaji lookup title'
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(titleDetails(variants))), [
+    { label: '원어', value: '日本語ネイティブ題名' },
+    { label: '일본어', value: '日本語表示題名' },
+    { label: '원제', value: 'Original romanized title' },
+    { label: '영어', value: 'English translation' },
+    { label: '로마자', value: 'Romaji lookup title' }
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(titleDetails({ title_korean: '한국어', title_native: '한국어', title_original: '  한국어  ' }))), []);
 });
 
 function retryStateHelpers() {
@@ -123,6 +183,11 @@ test('adult metadata retry work and sanitized request-limit status survive app r
   const sensitive = item({
     title: '작품 제목',
     title_english: 'English title',
+    title_japanese: '日本語表示題名',
+    title_native: '日本語ネイティブ題名',
+    title_original: 'Original romanized title',
+    romaji: 'Romaji lookup title',
+    synonyms: ['Alias A', '別名 B'],
     url: 'https://reanime.to/anime/series-77?token=do-not-save',
     images: { webp: { large_image_url: 'https://private.invalid/secret' } },
     privateResponseBody: 'do-not-save'
@@ -143,6 +208,12 @@ test('adult metadata retry work and sanitized request-limit status survive app r
   assert.equal(restored.metadataRetryItems.size, 1);
   assert.equal(restored.metadataRetryItems.get('reanime:series-77').title, '작품 제목');
   assert.equal(restored.metadataRetryItems.get('reanime:series-77').season, 'FALL 2021');
+  assert.equal(restored.metadataRetryItems.get('reanime:series-77').title_english, 'English title');
+  assert.equal(restored.metadataRetryItems.get('reanime:series-77').title_japanese, '日本語表示題名');
+  assert.equal(restored.metadataRetryItems.get('reanime:series-77').title_native, '日本語ネイティブ題名');
+  assert.equal(restored.metadataRetryItems.get('reanime:series-77').title_original, 'Original romanized title');
+  assert.equal(restored.metadataRetryItems.get('reanime:series-77').romaji, 'Romaji lookup title');
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.metadataRetryItems.get('reanime:series-77').synonyms)), ['Alias A', '別名 B']);
   assert.equal(restored.metadataRetrySavedAt.get('reanime:series-77'), now - 1000);
   assert.equal(restored.metadataUnavailable, true);
   assert.deepEqual(JSON.parse(JSON.stringify(restored.metadataRetryDiagnostics)), [{ code: 'HTTP_429', phase: 'request', count: 3, httpStatus: 429 }]);
