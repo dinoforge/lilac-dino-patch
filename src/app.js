@@ -652,6 +652,7 @@ function renderAdultCatalogRetryQueue(query='') {
   const panel=$('#adultCatalogRetryQueue');
   const count=$('#adultCatalogRetryQueueCount');
   const list=$('#adultCatalogRetryQueueList');
+  const empty=$('#adultCatalogRetryQueueEmpty');
   if(query!==adultCatalog.metadataRetryFilter){adultCatalog.metadataRetryFilter=query;adultCatalog.metadataRetryPage=0;}
   const queuedEntries=[...adultCatalog.metadataRetryItems.entries()];
   const entries=filterAdultCatalogRetryEntries(queuedEntries,query);
@@ -665,6 +666,11 @@ function renderAdultCatalogRetryQueue(query='') {
   panel?.classList?.toggle?.('hidden',adultCatalog.metadataRetryItems.size===0);
   if(panel)panel.hidden=adultCatalog.metadataRetryItems.size===0;
   if(count)count.textContent=`${adultCatalog.metadataRetryItems.size}개`;
+  if(empty){
+    const noMatches=adultCatalog.metadataRetryItems.size>0&&entries.length===0;
+    empty.hidden=!noMatches;
+    empty.textContent=noMatches?'현재 검색과 일치하는 재확인 대기 항목이 없습니다. 검색어를 바꿔 보세요.':'';
+  }
   if(list&&typeof document!=='undefined'&&typeof list.replaceChildren==='function'){
     const rows=visible.map(([workKey,item])=>{
       const label=document.createElement('label');

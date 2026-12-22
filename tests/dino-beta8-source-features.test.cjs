@@ -689,6 +689,8 @@ test('adult catalog retry queue renders bounded selectable entries and retries o
   const vmContext=vm.createContext(context);
   loadAdultCatalogRuntime(vmContext);
   vm.runInContext(`for(let index=0;index<90;index++){const id=index<3?['a','b','c'][index]:'queued-'+index,title=index<3?['장송의 프리렌','프리렌 2기','다른 작품'][index]:'기타 작품 '+index,item={provider:'reanime',id,mal_id:'reanime:'+id,title};adultCatalog.metadataRetryItems.set(item.mal_id,item);adultCatalog.metadataRetrySavedAt.set(item.mal_id,1);}`,vmContext);
+  assert.match(readRenderer('src/index.html'),/id="adultCatalogRetryQueueEmpty"[^>]*role="status"[^>]*aria-live="polite"/,'the packaged filtered-empty message is exposed as a live status');
+  assert.match(readRenderer('src/adult-catalog.css'),/\.adult-catalog-retry-empty\[hidden\]\{display:none\}/,'the package hides the live status when there are matching results');
   vm.runInContext("renderAdultCatalogRetryQueue('')",vmContext);
   const list=$('#adultCatalogRetryQueueList');
   assert.equal(list.children.length,80,'the retry panel bounds DOM rows for long queues');
@@ -710,8 +712,14 @@ test('adult catalog retry queue renders bounded selectable entries and retries o
   assert.equal($('#adultCatalogRetrySelectionCount').textContent,'0개 선택');
   vm.runInContext("renderAdultCatalogRetryQueue('기타 작품 89')",vmContext);
   assert.equal(list.children.length,1,'title filtering can still narrow the full queue');
+  assert.equal($('#adultCatalogRetryQueueEmpty').hidden,true,'a non-empty filtered result hides the empty-state announcement');
   assert.equal($('#adultCatalogRetryPaging').hidden,true,'paging controls are hidden when all matches fit on one page');
+  vm.runInContext("renderAdultCatalogRetryQueue('검색어와 일치하지 않음')",vmContext);
+  assert.equal(list.children.length,0,'no-match filtering clears stale retry cards');
+  assert.equal($('#adultCatalogRetryQueueEmpty').hidden,false,'a non-empty queue with no filtered matches reveals the live empty state');
+  assert.match($('#adultCatalogRetryQueueEmpty').textContent,/검색과 일치하는 재확인 대기 항목이 없습니다/);
   vm.runInContext("renderAdultCatalogRetryQueue('')",vmContext);
+  assert.equal($('#adultCatalogRetryQueueEmpty').hidden,true,'clearing the filter hides the empty state');
   const firstCheckbox=list.children[0].children[0];
   firstCheckbox.checked=true;firstCheckbox.listeners.change();
   assert.equal($('#adultCatalogRetrySelectionCount').textContent,'1개 선택');

@@ -144,7 +144,8 @@
   #adultCatalogView .adult-catalog-retry-toolbar span{width:100%;margin-left:0}
 }
 #adultCatalogView #adultCatalogMetadataRetrySelected{min-height:40px;margin-top:4px}
-#adultCatalogView #adultCatalogRetryQueueList:empty::after{content:"현재 검색에 맞는 대기 항목이 없습니다.";padding:9px 2px;color:var(--muted);font-size:12px}
+#adultCatalogView .adult-catalog-retry-empty{margin:0;padding:9px 2px;color:var(--muted);font-size:12px;line-height:1.5}
+#adultCatalogView .adult-catalog-retry-empty[hidden]{display:none}
 #adultCatalogView #adultCatalogMore,
 #adultCatalogView #adultCatalogMetadataRetry{
   box-sizing:border-box;
