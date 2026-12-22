@@ -119,8 +119,8 @@ fn approved_candidate_directory(repo: &Path, project_root: &Path, id: &str) -> R
     let path = match id {
         "01" => project_root
             .join("validation-evidence/v0.2.4-current-registered-candidates-20261222/01"),
-        "02" => repo.join("../../../validation-evidence/v0.2.4-network-diagnostics-20261222/02-registered"),
-        "01+02" => repo.join("../../../validation-evidence/v0.2.4-network-diagnostics-20261222/01+02-registered"),
+        "02" => repo.join("../../../validation-evidence/v0.2.4-current-transport-candidates-20261222/02-registered"),
+        "01+02" => repo.join("../../../validation-evidence/v0.2.4-current-transport-candidates-20261222/01+02-registered"),
         _ => return Err(fail(format!("unsupported isolated candidate id: {id}"))),
     };
     Ok(path)
