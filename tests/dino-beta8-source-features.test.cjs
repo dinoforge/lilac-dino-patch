@@ -463,6 +463,64 @@ test('catalog paging retries failures, prevents duplicate requests and filters r
   }
 });
 
+test('adult tab preserves a successful provider page when metadata IPC rejects and leaves it retryable', async () => {
+  const identity=adultCatalogFunctions().identity;
+  const rateLimitEntry=loadFunction('adultCatalogRateLimitEntry','normalizedAdultCatalogRateLimit');
+  const normalizedRateLimit=loadFunction('normalizedAdultCatalogRateLimit','retryAdultCatalogMetadata',{
+    adultCatalogRateLimitEntry:rateLimitEntry
+  });
+  const sourceItem={provider:'reanime',id:'ipc-reject-page',mal_id:'reanime:ipc-reject-page',
+    title:'Verified cached work',anilistId:154587,year:2023,type:'TV'};
+  const cachedMetadata=[{source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:154587}];
+
+  for(const scenario of [
+    {error:Object.assign(new Error('private transport detail'),{code:'ECONNRESET'}),expected:'NETWORK_ERROR'},
+    {error:Object.assign(new Error('private rate-limit detail'),{status:429}),expected:'HTTP_429'}
+  ]){
+    const catalog={items:new Map(),classifications:new Map(),metadataRetryItems:new Map(),metadataRetrySavedAt:new Map(),
+      seen:new Set(),request:0,offset:0,loading:false,metadataRetrying:false,done:false,started:false,error:false,
+      metadataUnavailable:false,metadataDiagnostics:[],metadataRetryDiagnostics:[]};
+    let providerCalls=0,metadataCalls=0,renderCalls=0,classified=null,queued=null;
+    const loadContext={
+      adultCatalog:catalog,
+      ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES:new Set(['NETWORK_ERROR','HTTP_429','HTTP_REQUEST_FAILED']),
+      hydrateAdultCatalogManualEntriesForPage() {},
+      renderAdultCatalog(){renderCalls++;},
+      window:{lilac:{
+        async providerCatalog(provider,query,offset){providerCalls++;assert.equal(provider,'reanime');assert.equal(query,'');assert.equal(offset,0);return {data:[sourceItem],total:1,done:true};},
+        async adultCatalogMetadata(){metadataCalls++;throw scenario.error;}
+      }},
+      normalizedAdultCatalogRateLimit:normalizedRateLimit,
+      sanitizeAdultCatalogMetadataDiagnostics:entries=>entries.map(entry=>({code:entry.code,count:entry.count,phase:entry.phase,httpStatus:entry.httpStatus})),
+      adultCatalogIdentity:identity,
+      rememberAdultCatalogMetadataRetryItems(items,workKeys){queued={items,workKeys};catalog.metadataRetryItems.set(sourceItem.mal_id,sourceItem);catalog.metadataUnavailable=true;},
+      persistAdultCatalogMetadataRetryState(){return true;},
+      readAdultCatalogMetadata(){return cachedMetadata;},
+      classifyAdultCatalogItems(items,metadata){classified={items,metadata};}
+    };
+    const loadStart=app.indexOf('async function loadAdultCatalogPage(');
+    const loadEnd=app.indexOf('\nfunction rememberAdultCatalogMetadataRetryItems(',loadStart);
+    assert.ok(loadStart>=0&&loadEnd>loadStart);
+    const load=vm.runInNewContext(`(${app.slice(loadStart,loadEnd).trim()})`,loadContext);
+
+    await load();
+    assert.equal(providerCalls,1);
+    assert.equal(metadataCalls,1,'a rejected metadata bridge is not retried automatically');
+    assert.equal(catalog.error,false,'metadata transport failure must not be reported as a provider page failure');
+    assert.equal(catalog.offset,1,'the successful provider page is consumed');
+    assert.equal(catalog.done,true);
+    assert.equal(catalog.loading,false);
+    assert.equal(renderCalls,2);
+    assert.deepEqual(queued.items,[sourceItem]);
+    assert.equal(queued.workKeys,null,'the complete provider page remains eligible for explicit metadata retry');
+    assert.deepEqual(classified.items,[sourceItem]);
+    assert.deepEqual(classified.metadata,cachedMetadata,'previously verified metadata is still applied');
+    const diagnostics=JSON.parse(JSON.stringify(catalog.metadataDiagnostics));
+    assert.deepEqual(diagnostics,[{code:scenario.expected,count:1,phase:'request',...(scenario.expected==='HTTP_429'?{httpStatus:429}:{})}]);
+    assert.equal(JSON.stringify(diagnostics).includes('private'),false);
+  }
+});
+
 test('adult tab connects paged RE:Anime IDs to transient trusted metadata before filtering and searching', async () => {
   const elements=new Map(),rendered=[];
   const $=selector=>{
