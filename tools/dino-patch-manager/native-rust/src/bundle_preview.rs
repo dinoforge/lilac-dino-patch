@@ -905,7 +905,7 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
     asar::dir_only(parent)?;
     fs::create_dir(output)?;
     let original = output.join("original.asar");
-    fs::copy(input, &original)?;
+    link_or_copy_original(input, &original)?;
     if transaction::sha(&original)? != original_sha {
         return Err(fail("원본 복사본의 SHA-256이 일치하지 않습니다."));
     }
@@ -951,6 +951,16 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
         serde_json::to_vec_pretty(&receipt)?,
     )?;
     Ok(receipt)
+}
+
+fn link_or_copy_original(input: &Path, output: &Path) -> Result<()> {
+    // Preview folders keep the original.asar path for receipt verification, but
+    // linking the verified source avoids writing another 100+ MiB copy
+    // whenever several revisions are exported on the same volume.
+    if fs::hard_link(input, output).is_err() {
+        fs::copy(input, output)?;
+    }
+    Ok(())
 }
 
 fn receipt_schema(receipt: &Value) -> Result<u64> {
@@ -1237,6 +1247,40 @@ pub fn verify_export(directory: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_preview_uses_hard_link_when_available_and_copy_fallback_otherwise() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "dinopatch-original-link-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.asar");
+        let output = root.join("original.asar");
+        let probe = root.join("hard-link-probe.asar");
+        fs::write(&source, b"immutable test archive").unwrap();
+        let hard_links_supported = fs::hard_link(&source, &probe).is_ok();
+        if probe.exists() {
+            fs::remove_file(&probe).unwrap();
+        }
+
+        link_or_copy_original(&source, &output).unwrap();
+        assert_eq!(fs::read(&output).unwrap(), b"immutable test archive");
+        fs::write(&source, b"changed temporary source").unwrap();
+        assert_eq!(
+            fs::read(&output).unwrap(),
+            if hard_links_supported {
+                b"changed temporary source".as_slice()
+            } else {
+                b"immutable test archive".as_slice()
+            }
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn preview_receipt_accepts_valid_selections_but_never_authorizes_install() {
