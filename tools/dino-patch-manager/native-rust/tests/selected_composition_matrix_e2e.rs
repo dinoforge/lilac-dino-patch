@@ -119,8 +119,8 @@ fn approved_candidate_directory(repo: &Path, project_root: &Path, id: &str) -> R
     let path = match id {
         "01" => project_root
             .join("validation-evidence/v0.2.4-current-registered-candidates-20261222/01"),
-        "02" => repo.join("../../../validation-evidence/v0.2.4-current-transport-candidates-20261222/02-registered"),
-        "01+02" => repo.join("../../../validation-evidence/v0.2.4-current-transport-candidates-20261222/01+02-registered"),
+        "02" => repo.join("../../../validation-evidence/v0.2.4-retry-empty-state-candidates-20261222/02-registered"),
+        "01+02" => repo.join("../../../validation-evidence/v0.2.4-retry-empty-state-candidates-20261222/01+02-registered"),
         _ => return Err(fail(format!("unsupported isolated candidate id: {id}"))),
     };
     Ok(path)
@@ -569,12 +569,23 @@ fn official_v067_isolated_candidates_apply_transition_and_restore_through_common
                 "{id} receipt, registration and generated ASAR do not agree"
             )));
         }
+        let source_verification = crate::bundle_preview::verify_export(&candidate_dir)?;
+        if source_verification["status"] != "PREVIEW_HASHES_MATCH"
+            || source_verification["installable"] != false
+            || source_verification["originalSha256"] != original_sha
+            || source_verification["combinedSha256"] != generated_sha
+        {
+            return Err(fail(format!(
+                "{id} generated ASAR does not match the current source composition"
+            )));
+        }
         preview_receipts.insert(
             id.to_owned(),
             json!({
                 "receiptInstallable": receipt["installable"],
                 "candidateRevision": revision.id,
-                "resultSha256": generated_sha
+                "resultSha256": generated_sha,
+                "sourceAsarVerification": source_verification
             }),
         );
     }
