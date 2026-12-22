@@ -91,6 +91,35 @@ test('adult catalog filter matches native and original titles retained in catalo
   assert.deepEqual(filterItems(items, 'short alias').map(item => item.id), ['alias-only']);
 });
 
+test('adult catalog title normalization is reused until source title data changes', () => {
+  let normalizeCalls = 0;
+  const normalize = value => { normalizeCalls++; return String(value || '').normalize('NFKC').toLocaleLowerCase().trim(); };
+  const filterItems = extractFunction('filterAdultCatalogItems', 'renderAdultCatalog', {
+    titleOf: value => value.title_korean || value.title,
+    normalizeSearchText: normalize
+  });
+  const work = { title: 'Original Display', title_korean: '한국어 표시', title_original: 'Original Work', synonyms: ['First Alias'] };
+
+  assert.deepEqual(filterItems([work], 'first', normalize), [work]);
+  const initialNormalizationCount = normalizeCalls;
+  assert.ok(initialNormalizationCount > 0);
+  assert.deepEqual(filterItems([work], 'original', normalize), [work]);
+  assert.equal(normalizeCalls, initialNormalizationCount,
+    'changing the query reuses normalized title data for an unchanged catalogue item');
+
+  work.title_original = 'Replacement Original';
+  work.synonyms.push('Second Alias');
+  assert.deepEqual(filterItems([work], 'replacement original', normalize), [work]);
+  assert.deepEqual(filterItems([work], 'second alias', normalize), [work]);
+  assert.deepEqual(filterItems([work], 'first alias', normalize), [work]);
+  assert.ok(normalizeCalls > initialNormalizationCount,
+    'in-place title and synonym changes invalidate the cached search terms');
+
+  const alternateNormalizer = value => String(value || '').toLocaleUpperCase();
+  assert.deepEqual(filterItems([work], 'SECOND ALIAS', alternateNormalizer), [work],
+    'changing normalizer identity rebuilds normalized terms');
+});
+
 test('adult catalog manual inclusion preserves sanitized title aliases and work identity after settings reload', { skip: runtimeAsar && !runtimeHasManualTitleSnapshot ? 'candidate ASAR predates manual title snapshot support' : false }, () => {
   const identity = identityFunction();
   const snapshot = extractFunction('adultCatalogSnapshot', 'normalizeAdultCatalogMetadataRecord', {

@@ -188,6 +188,7 @@ function makeBridgeContext(api, options = {}) {
     window,
     document,
     localStorage,
+    AbortController,
     setTimeout(callback, delay) { calls.timers.push({ callback, delay }); return calls.timers.length; }
   });
   vm.runInContext('this.window=window;', context);
@@ -202,7 +203,9 @@ test('pinned official IPC signatures stay the boundary for catalog, detail, and 
   const preload = read('electron/preload.cjs');
   const main = read('electron/main.cjs');
   const bridge = read('src/patch03-bridge.js');
-  for (const [name, channel] of [['providerCatalog', 'provider:catalog'], ['providerDetail', 'provider:detail'], ['providerResolve', 'provider:resolve']]) {
+  assert.match(preload, /(?:function providerCatalog\(provider, query = '', offset = 0, sort = '', options = \{\}\)\s*\{\s*return cancelableSearchInvoke|providerCatalog:\s*\(provider, query = '', offset = 0, sort = '', options = \{\}\)\s*=> dinoSearchInvoke)\('provider:catalog'/,
+    'catalog requests retain their cancellable provider IPC contract');
+  for (const [name, channel] of [['providerDetail', 'provider:detail'], ['providerResolve', 'provider:resolve']]) {
     assert.match(preload, new RegExp(`${name}:[\\s\\S]{0,180}?ipcRenderer\\.invoke\\('${channel}'`));
     assert.ok(main.includes(`ipcMain.handle('${channel}'`), `${channel} remains in official main`);
     assert.ok(bridge.includes(name), `${name} remains in the Patch 03 bridge`);
@@ -336,6 +339,29 @@ test('title variants query ready-empty and skipped providers, avoid failed provi
   assert.ok(!variantCalls.some(call => call.provider === 'ohli24'));
 });
 
+test('leaving integrated search aborts pending title evidence without starting fallback requests', { skip: cleanSourceOnly }, async () => {
+  const api = loadIntegratedSearch();
+  const app = makeBridgeContext(api);
+  let evidenceSignal = null, fallbackLookups = 0;
+  api.searchProviders = async options => ({ items: [], statuses: [{ provider: options.providers[0], state: 'ready', count: 0 }] });
+  api.providersNeedingTitleVariants = () => ['miruro'];
+  app.window.lilac.titleVariantEvidence = (_query, options) => new Promise((_resolve, reject) => {
+    evidenceSignal = options.signal;
+    options.signal.addEventListener('abort', () => {
+      const error = new Error('cancelled title evidence fixture'); error.name = 'AbortError'; reject(error);
+    }, { once: true });
+  });
+  app.window.lilac.titleVariants = async () => { fallbackLookups++; return ['Fallback title']; };
+
+  const searching = app.window.doSearch('cancel title evidence');
+  for (let attempt = 0; attempt < 12 && !evidenceSignal; attempt++) await Promise.resolve();
+  assert.ok(evidenceSignal, 'identity-backed title lookup should receive the active search signal');
+  app.window.switchView('library');
+  assert.equal(evidenceSignal.aborted, true, 'leaving the search screen aborts the pending title lookup');
+  await searching;
+  assert.equal(fallbackLookups, 0, 'cancelled title evidence must not start the legacy fallback request');
+});
+
 test('Korean integrated searches retry providers skipped for the original query with safe title variants', { skip: cleanSourceOnly }, async () => {
   const api = loadIntegratedSearch();
   const app = makeBridgeContext(api);
@@ -395,7 +421,8 @@ test('late integrated results cannot overwrite an original home list', { skip: c
   const api = loadIntegratedSearch();
   const app = makeBridgeContext(api);
   const pending = [];
-  app.window.lilac.providerCatalog = (provider, query) => new Promise(resolve => pending.push({ provider, query, resolve }));
+  app.window.lilac.providerCatalog = (provider, query, _offset, _sort, options) =>
+    new Promise(resolve => pending.push({ provider, query, signal: options?.signal, resolve }));
 
   const searching = app.window.doSearch('slow integrated query');
   for (let attempt = 0; attempt < 10 && pending.length < api.PROVIDERS.length; attempt++) await Promise.resolve();
@@ -403,6 +430,8 @@ test('late integrated results cannot overwrite an original home list', { skip: c
 
   const homeItems = [{ provider: 'reanime', mal_id: 'home:1', title: 'Home item' }];
   app.window.showHomeList(homeItems, 'All titles');
+  assert.ok(pending.every(request => request.signal?.aborted),
+    'returning to a home list aborts the packaged bridge provider requests');
   for (const request of pending) request.resolve([]);
   await searching;
 
