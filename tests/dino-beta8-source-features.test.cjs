@@ -13,6 +13,13 @@ const readRenderer = (file) => previewPath
   : read(file);
 const app = readRenderer('src/app.js');
 
+function adultCatalogMetadataAdapter() {
+  const module = { exports: {} };
+  const source = readRenderer('electron/adult-catalog-metadata.cjs');
+  new Function('module', 'exports', source)(module, module.exports);
+  return module.exports;
+}
+
 function loadFunction(name, next, context = {}) {
   const start = app.indexOf(`function ${name}(`);
   const functionEnd = app.indexOf(`\nfunction ${next}(`, start);
@@ -485,6 +492,100 @@ test('adult tab connects paged RE:Anime IDs to transient trusted metadata before
   $('#adultCatalogSearch').oninput();
   assert.deepEqual(rendered,['reanime:mapped-series']);
   assert.equal(vm.runInContext('adultCatalog.metadataUnavailable',vmContext),false);
+});
+
+test('recorded Frieren identity stays non-Hentai while a synthetic positive survives storage reload into the catalog renderer', async () => {
+  const { lookupAdultCatalogMetadata } = adultCatalogMetadataAdapter();
+  // These provider and AniList identifiers come from the previously observed live Re:Anime result.
+  // The GraphQL response below is a bounded offline fixture, not another live AniList request.
+  const frieren = { provider:'reanime',id:'frieren-beyond-journey-s-end-yw2a3j',
+    mal_id:'reanime:frieren-beyond-journey-s-end-yw2a3j',title:'Sousou no Frieren',
+    year:2023,type:'TV',season:'FALL 2023',anilistId:154587,genres:[] };
+  let frierenRequestedId = null;
+  const frierenResult = await lookupAdultCatalogMetadata([frieren], async (_query, variables) => {
+    frierenRequestedId = variables.media0Id;
+    return { media0:{id:154587,seasonYear:2023,format:'TV',season:'FALL',
+      title:{romaji:'Sousou no Frieren'},synonyms:[],genres:['Drama']} };
+  });
+  assert.equal(frierenRequestedId,154587,'the recorded provider item is sent by exact AniList ID');
+  assert.equal(frierenResult.available,true);
+  assert.deepEqual(frierenResult.records,[]);
+  assert.deepEqual(frierenResult.diagnostics,[{code:'NO_EXPLICIT_HENTAI_EVIDENCE',count:1}]);
+  assert.deepEqual(frierenResult.revalidated.anilistIds,[154587]);
+
+  const unresolved = await lookupAdultCatalogMetadata([
+    {provider:'reanime',id:'unresolved-offline-case',mal_id:'reanime:unresolved-offline-case'}
+  ],async()=>{throw new Error('unresolved identities must not trigger a request');});
+  assert.deepEqual(unresolved.diagnostics,[{code:'IDENTITY_UNRESOLVED',count:1}]);
+
+  function runtime(sourceItem, storage, metadataLookup) {
+    const elements=new Map(),rendered=[];
+    const $=selector=>{
+      if(!elements.has(selector))elements.set(selector,{value:selector==='#adultCatalogSort'?'title':'',textContent:'',
+        disabled:false,hidden:false,attributes:new Map(),setAttribute(name,value){this.attributes.set(name,String(value));},
+        getAttribute(name){return this.attributes.get(name)||null;},classList:{toggle(){}}});
+      return elements.get(selector);
+    };
+    const store={get:(key,fallback)=>storage.has(key)?JSON.parse(JSON.stringify(storage.get(key))):fallback,
+      set:(key,value)=>storage.set(key,JSON.parse(JSON.stringify(value)))};
+    const context={$,store,URL,titleOf:item=>item.title_korean||item.title,
+      normalizeSearchText:value=>String(value||'').normalize('NFKC').trim().toLocaleLowerCase(),
+      normalizeAdultCatalogText:value=>String(value||'').normalize('NFKC').trim().toLocaleLowerCase(),
+      adultCatalogProviderLabels:{reanime:'RE:Anime',miruro:'Miruro',animenosub:'Animenosub',ohli24:'Ohli24',linkkf:'Linkkf'},
+      adultCatalogProviderOrigins:{reanime:'https://reanime.to',miruro:'https://www.miruro.to',
+        animenosub:'https://animenosub.to',ohli24:'https://www.ohli24.net',linkkf:'https://linkkf.app'},
+      renderCards:(_selector,items)=>rendered.splice(0,rendered.length,...items.map(item=>item.mal_id)),
+      window:{lilac:{providerCatalog:async()=>({data:[sourceItem],total:1,done:true}),adultCatalogMetadata:metadataLookup}}};
+    const vmContext=vm.createContext(context);
+    loadAdultCatalogRuntime(vmContext);
+    return {elements,rendered,vmContext,$};
+  }
+
+  const frierenStorage=new Map();
+  const generalRuntime=runtime(frieren,frierenStorage,async()=>frierenResult);
+  await generalRuntime.$('#adultCatalogMore').onclick();
+  assert.equal(generalRuntime.rendered.length,0,'a verified ordinary work is not rendered as Hentai');
+  assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:frieren-beyond-journey-s-end-yw2a3j').status",
+    generalRuntime.vmContext),'UNKNOWN');
+  assert.match(generalRuntime.$('#adultCatalogStatus').textContent,/분류 메타데이터/);
+  assert.equal(frierenStorage.get('dinoAdultCatalogVerifiedMetadata').entries.length,0,
+    'no-explicit-evidence does not enter the positive metadata cache');
+
+  // Separate synthetic positive input exercises the production adapter, storage, restart hydration,
+  // retry preservation, classification, and the Adult Catalog renderer without a live service call.
+  const positive={provider:'reanime',id:'offline-positive-ova',mal_id:'reanime:offline-positive-ova',
+    title:'Offline Positive OVA',title_english:'Offline Positive OVA',title_japanese:'合成 OVA 題名',
+    synonyms:['재로드 검색 별칭'],year:2022,season:'SUMMER 2022',type:'OVA',anilistId:99001,malId:88001,genres:[]};
+  let queriedAnilistId=null;
+  const positiveAdapterResult=await lookupAdultCatalogMetadata([positive],async(_query,variables)=>{
+    queriedAnilistId=variables.media0Id;
+    return {media0:{id:99001,idMal:88001,seasonYear:2022,format:'OVA',season:'SUMMER',
+      title:{romaji:'Offline Positive OVA',english:'Offline Positive OVA',native:'合成 OVA 題名'},
+      synonyms:['재로드 검색 별칭'],genres:['Hentai']}};
+  });
+  assert.equal(queriedAnilistId,99001);
+  assert.equal(positiveAdapterResult.records.length,1);
+  const savedStorage=new Map();
+  const firstRun=runtime(positive,savedStorage,async()=>positiveAdapterResult);
+  await firstRun.$('#adultCatalogMore').onclick();
+  assert.deepEqual(firstRun.rendered,['reanime:offline-positive-ova']);
+  assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:offline-positive-ova').status",firstRun.vmContext),
+    'CONFIRMED_HENTAI');
+  assert.equal(savedStorage.get('dinoAdultCatalogVerifiedMetadata').entries.length,1);
+
+  const restarted=runtime(positive,savedStorage,async()=>({available:false,records:[],
+    diagnostics:[{code:'NETWORK_ERROR',count:1,phase:'request'}],retryWorkKeys:[positive.mal_id]}));
+  await restarted.$('#adultCatalogMore').onclick();
+  assert.deepEqual(restarted.rendered,['reanime:offline-positive-ova'],
+    'cached verified classification remains visible after restart and a metadata outage');
+  assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:offline-positive-ova').status",restarted.vmContext),
+    'CONFIRMED_HENTAI');
+  assert.equal(vm.runInContext("adultCatalog.metadataRetryItems.has('reanime:offline-positive-ova')",restarted.vmContext),true,
+    'failed revalidation stays queued while prior verified metadata remains usable');
+  restarted.$('#adultCatalogSearch').value='재로드 검색 별칭';
+  restarted.$('#adultCatalogSearch').oninput();
+  assert.deepEqual(restarted.rendered,['reanime:offline-positive-ova'],
+    'restored catalogue entry remains discoverable through a provider alias');
 });
 
 test('adult catalog keeps failed metadata retryable after pagination ends and preserves manual decisions', async () => {
