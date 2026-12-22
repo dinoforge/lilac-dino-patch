@@ -4,3 +4,4 @@ dist/
 .idea/
 .vscode/
 src/vendor/
+/tools/dino-patch-manager/native-rust/target/
