@@ -793,8 +793,21 @@ async function loadAdultCatalogPage() {
     const page=await window.lilac.providerCatalog('reanime','',adultCatalog.offset);
     if(request!==adultCatalog.request)return;
     if(!Array.isArray(page?.data))throw new Error('Invalid catalog page');
-    const metadataResult=typeof window.lilac.adultCatalogMetadata==='function'
-      ?await window.lilac.adultCatalogMetadata(page.data):{available:false,records:[],diagnostics:[{code:'HTTP_REQUEST_FAILED',count:1}]};
+    let metadataResult;
+    try{
+      metadataResult=typeof window.lilac.adultCatalogMetadata==='function'
+        ?await window.lilac.adultCatalogMetadata(page.data):{available:false,records:[],diagnostics:[{code:'HTTP_REQUEST_FAILED',count:1}]};
+    }catch(error){
+      const failedCount=Math.max(1,page.data.length);
+      const rateLimit=normalizedAdultCatalogRateLimit(error,failedCount);
+      const reportedCode=typeof error?.code==='string'?error.code.toUpperCase():'';
+      const code=ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES.has(reportedCode)?reportedCode:'NETWORK_ERROR';
+      const rawStatus=Number(error?.httpStatus??error?.status??error?.statusCode);
+      metadataResult={available:false,records:[],diagnostics:[rateLimit||{
+        code,count:failedCount,phase:'request',
+        ...(Number.isInteger(rawStatus)&&rawStatus>=100&&rawStatus<=599?{httpStatus:rawStatus}:{})
+      }]};
+    }
     if(request!==adultCatalog.request)return;
     adultCatalog.metadataDiagnostics=sanitizeAdultCatalogMetadataDiagnostics(metadataResult?.diagnostics);
     if(metadataResult?.available===true){
