@@ -579,6 +579,29 @@ test('nested transport diagnostics are bounded, cycle-safe, and never expose raw
   assert.doesNotMatch(JSON.stringify(result), /private|ERR_NETWORK/);
 });
 
+test('compound transport failures use stable privacy-safe category precedence', async () => {
+  const privateText = 'https://user:password@secret.example/path?token=private';
+  const transport = code => Object.assign(new Error(privateText), { code });
+  const compound = new AggregateError([
+    transport('ENOTFOUND'),
+    transport('CERT_HAS_EXPIRED'),
+    transport('ECONNRESET'),
+    transport('ERR_PROXY_CONNECTION_FAILED')
+  ], privateText);
+  const mixed = await lookupAdultCatalogMetadata([item()], async () => { throw compound; });
+  assert.equal(mixed.diagnostics[0].code, 'PROXY_CONNECTION_FAILED',
+    'proxy transport codes take precedence over TLS, DNS, and socket codes');
+  assert.doesNotMatch(JSON.stringify(mixed), /user:password|secret\.example|token=private/);
+
+  const rateLimit = Object.assign(new Error(privateText), { code: 'HTTP_429', status: 429 });
+  rateLimit.cause = compound;
+  const limited = await lookupAdultCatalogMetadata([item()], async () => { throw rateLimit; });
+  assert.equal(limited.diagnostics[0].code, 'HTTP_429',
+    'an explicit rate limit takes precedence over nested transport failures');
+  assert.equal(limited.diagnostics[0].httpStatus, 429);
+  assert.doesNotMatch(JSON.stringify(limited), /user:password|secret\.example|token=private/);
+});
+
 test('GraphQL response errors, malformed shape, missing metadata, and failed identity stay distinct', async () => {
   const graphql = await lookupAdultCatalogMetadata([item()], async () => ({
     errors: [{ message: 'private GraphQL payload' }]
