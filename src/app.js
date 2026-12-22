@@ -708,9 +708,18 @@ function renderAdultCatalogRetryQueue(query='') {
 
 function filterAdultCatalogItems(sourceItems,query,normalize=normalizeSearchText) {
   if(!query)return sourceItems;
-  return sourceItems.filter(item=>
-    [titleOf(item),item.title,item.title_english,item.title_japanese,item.title_native,item.title_original,item.romaji,...(Array.isArray(item.synonyms)?item.synonyms:[])]
-      .some(title=>normalize(title).includes(query)));
+  const cache=filterAdultCatalogItems.searchTermCache||(filterAdultCatalogItems.searchTermCache=new WeakMap());
+  return sourceItems.filter(item=>{
+    if(!item||typeof item!=='object')return false;
+    const values=[titleOf(item),item.title,item.title_english,item.title_japanese,item.title_native,item.title_original,item.romaji,...(Array.isArray(item.synonyms)?item.synonyms:[])];
+    let cached=cache.get(item);
+    if(!cached||cached.normalize!==normalize||cached.values.length!==values.length||cached.values.some((value,index)=>value!==values[index])){
+      const terms=[...new Set(values.map(value=>normalize(value)).filter(Boolean))];
+      cached={normalize,values,terms};
+      cache.set(item,cached);
+    }
+    return cached.terms.some(title=>title.includes(query));
+  });
 }
 
 function renderAdultCatalog() {

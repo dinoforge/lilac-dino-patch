@@ -368,12 +368,18 @@
 
 
   window.switchView = function (view, ...args) {
-    if (view !== 'search') searchSequence++;
+    if (view !== 'search') {
+      searchSequence++;
+      activeSearchController?.abort();
+      activeSearchController = null;
+    }
     return officialSwitchView.call(this, view, ...args);
   };
   if (typeof officialShowHomeList === 'function') {
     window.showHomeList = function (...args) {
       searchSequence++;
+      activeSearchController?.abort();
+      activeSearchController = null;
       // Original lists may include more entries than the first visible rail.
       // Import only the bounded first slice, without querying any supplier.
       if (integratedMode() && Array.isArray(args[0]))
@@ -1040,6 +1046,7 @@
             };
           } catch { /* Fall back to the legacy title-only API. */ }
         }
+        if (sequence !== searchSequence || searchController.signal.aborted) return;
         if (!variantData.terms.length && typeof window.lilac.titleVariants === 'function') {
           try {
             const received = await window.lilac.titleVariants(query, { signal: searchController.signal });
