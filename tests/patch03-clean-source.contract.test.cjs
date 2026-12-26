@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -199,6 +200,15 @@ function makeBridgeContext(api, options = {}) {
 test('runtime contract suite reads an explicit source tree or packaged ASAR', { skip: cleanSourceOnly }, () => {
   assert.ok(read('package.json').includes('LilacAnime'));
 });
+test('Patch 03 bridge manifest SHA matches the current runtime bridge source', () => {
+  const repoRoot = path.resolve(__dirname, '..');
+  const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'patches', 'patch03', 'manifest.json'), 'utf8'));
+  const bridgeEntry = manifest.runtimeModules.find(item => item.destination === 'src/patch03-bridge.js');
+  assert.ok(bridgeEntry, 'integrated bridge runtime module is registered in the shared manifest');
+  const bridgeBytes = fs.readFileSync(path.join(repoRoot, bridgeEntry.source));
+  const actual = createHash('sha256').update(bridgeBytes).digest('hex').toUpperCase();
+  assert.equal(bridgeEntry.sha256.toUpperCase(), actual, 'manifest must pin exact bridge source bytes');
+});
 test('pinned official IPC signatures stay the boundary for catalog, detail, and resolve', { skip: cleanSourceOnly }, () => {
   const preload = read('electron/preload.cjs');
   const main = read('electron/main.cjs');
@@ -360,6 +370,69 @@ test('leaving integrated search aborts pending title evidence without starting f
   assert.equal(evidenceSignal.aborted, true, 'leaving the search screen aborts the pending title lookup');
   await searching;
   assert.equal(fallbackLookups, 0, 'cancelled title evidence must not start the legacy fallback request');
+});
+
+test('provider switching during title evidence prevents the legacy variant lookup from starting', { skip: cleanSourceOnly }, async () => {
+  const api = loadIntegratedSearch();
+  const app = makeBridgeContext(api);
+  let evidenceSignal = null, fallbackLookups = 0;
+  api.searchProviders = async options => ({ items: [], statuses: [{ provider: options.providers[0], state: 'ready', resultCount: 0 }] });
+  api.providersNeedingTitleVariants = () => ['miruro'];
+  app.window.lilac.titleVariantEvidence = (_query, options) => new Promise((_resolve, reject) => {
+    evidenceSignal = options.signal;
+    options.signal.addEventListener('abort', () => {
+      const error = new Error('cancelled provider switch fixture'); error.name = 'AbortError'; reject(error);
+    }, { once: true });
+  });
+  app.window.lilac.titleVariants = async () => { fallbackLookups++; return ['Fallback title']; };
+
+  const searching = app.window.doSearch('cancel title evidence on provider switch');
+  for (let attempt = 0; attempt < 12 && !evidenceSignal; attempt++) await Promise.resolve();
+  assert.ok(evidenceSignal, 'identity-backed title lookup receives the active signal');
+  app.sourceSelect.onchange({ target: { value: 'miruro' } });
+  assert.equal(evidenceSignal.aborted, true, 'provider switch aborts pending identity-backed title lookup');
+  await searching;
+  assert.equal(fallbackLookups, 0, 'cancelled title evidence cannot start another title lookup');
+});
+
+test('switching source mode aborts an in-flight aggregate before its delayed reload', { skip: cleanSourceOnly }, async () => {
+  const api = loadIntegratedSearch();
+  const app = makeBridgeContext(api);
+  let signal = null, finishSearch = null;
+  api.searchProviders = options => new Promise(resolve => {
+    signal = options.signal;
+    finishSearch = resolve;
+  });
+
+  const searching = app.window.doSearch('slow query before provider switch');
+  for (let attempt = 0; attempt < 8 && !signal; attempt++) await Promise.resolve();
+  assert.ok(signal, 'integrated provider aggregation started');
+  app.sourceSelect.onchange({ target: { value: 'miruro' } });
+  assert.equal(signal.aborted, true, 'changing to a single provider aborts current aggregation before reload');
+  assert.match(app.document.querySelector('#searchStatus').textContent, /공급원 전환을 준비/,
+    'the search status explains why aggregation stopped while the renderer reloads');
+  finishSearch({ items: [], statuses: [{ provider: 'reanime', state: 'ready', resultCount: 0 }] });
+  await searching;
+  assert.equal(app.calls.cards.length, 0, 'the old aggregate cannot repaint the screen after provider switch');
+});
+
+test('opening a source detail aborts an in-flight search before stale results can repaint', { skip: cleanSourceOnly }, async () => {
+  const api = loadIntegratedSearch();
+  const app = makeBridgeContext(api);
+  let signal = null, finishSearch = null;
+  api.searchProviders = options => new Promise(resolve => {
+    signal = options.signal;
+    finishSearch = resolve;
+  });
+
+  const searching = app.window.doSearch('slow query before detail source switch');
+  for (let attempt = 0; attempt < 8 && !signal; attempt++) await Promise.resolve();
+  assert.ok(signal, 'integrated provider aggregation started');
+  const detail = app.window.openDetail('reanime:reanime-frieren-s2', { sourceSelection: true });
+  assert.equal(signal.aborted, true, 'opening the detail/source picker leaves the pending search flow');
+  finishSearch({ items: [], statuses: [{ provider: 'reanime', state: 'ready', resultCount: 0 }] });
+  await Promise.all([searching, detail]);
+  assert.equal(app.calls.cards.length, 0, 'late search results do not repaint the search screen behind detail');
 });
 
 test('Korean integrated searches retry providers skipped for the original query with safe title variants', { skip: cleanSourceOnly }, async () => {

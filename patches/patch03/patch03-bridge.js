@@ -72,6 +72,17 @@
   let currentFilter = 'all';
   let searchSequence = 0;
   let activeSearchController = null;
+  function cancelIntegratedSearch(statusMessage = '') {
+    if (!activeSearchController) return false;
+    searchSequence++;
+    activeSearchController.abort();
+    activeSearchController = null;
+    if (statusMessage) {
+      const status = document.querySelector('#searchStatus');
+      if (status) status.textContent = statusMessage;
+    }
+    return true;
+  }
   let detailSequence = 0;
   let currentQuery = '';
   let filterRoot = document.querySelector('#searchProviderFilters');
@@ -368,18 +379,12 @@
 
 
   window.switchView = function (view, ...args) {
-    if (view !== 'search') {
-      searchSequence++;
-      activeSearchController?.abort();
-      activeSearchController = null;
-    }
+    if (view !== 'search') cancelIntegratedSearch();
     return officialSwitchView.call(this, view, ...args);
   };
   if (typeof officialShowHomeList === 'function') {
     window.showHomeList = function (...args) {
-      searchSequence++;
-      activeSearchController?.abort();
-      activeSearchController = null;
+      cancelIntegratedSearch();
       // Original lists may include more entries than the first visible rail.
       // Import only the bounded first slice, without querying any supplier.
       if (integratedMode() && Array.isArray(args[0]))
@@ -865,6 +870,10 @@
       window.toast?.('공급원 설정을 안전하게 저장하지 못했습니다. 기존 설정을 유지했습니다.');
       return;
     }
+    // The renderer reloads after a source-mode change. Stop the current
+    // aggregate now so it cannot repaint the old search during that delay.
+    if (selected !== 'integrated' || !integratedMode())
+      cancelIntegratedSearch('통합 검색을 멈추고 공급원 전환을 준비하고 있어요.');
     syncSourceSelection();
     window.toast?.(selected === 'integrated' ? '통합 공급원 검색을 사용합니다.' : '콘텐츠 소스를 바꿨어요. 목록을 다시 불러옵니다.');
     setTimeout(() => window.location.reload(), 600);
@@ -1762,6 +1771,9 @@
   window.openDetail = async function (id, options = {}) {
     const isIntegrated = integratedMode();
     const inIntegratedSearch = isIntegrated && document.querySelector('#searchView')?.classList.contains('active');
+    // Opening a detail from search leaves the result flow. Prevent any older
+    // aggregate from repainting the list while a source or episode is open.
+    if (inIntegratedSearch) cancelIntegratedSearch();
     const initialGroup = isIntegrated ? (detailGroupsBySourceId.get(String(id))
       || (inIntegratedSearch ? groupBySourceId.get(String(id)) : null)) : null;
     const anchor = initialKnownSource(id, initialGroup);

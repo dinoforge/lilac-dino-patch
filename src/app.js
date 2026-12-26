@@ -711,11 +711,14 @@ function filterAdultCatalogItems(sourceItems,query,normalize=normalizeSearchText
   const cache=filterAdultCatalogItems.searchTermCache||(filterAdultCatalogItems.searchTermCache=new WeakMap());
   return sourceItems.filter(item=>{
     if(!item||typeof item!=='object')return false;
-    const values=[titleOf(item),item.title,item.title_english,item.title_japanese,item.title_native,item.title_original,item.romaji,...(Array.isArray(item.synonyms)?item.synonyms:[])];
+    const displayTitle=titleOf(item),synonyms=Array.isArray(item.synonyms)?item.synonyms:[];
     let cached=cache.get(item);
-    if(!cached||cached.normalize!==normalize||cached.values.length!==values.length||cached.values.some((value,index)=>value!==values[index])){
+    let unchanged=Boolean(cached&&cached.normalize===normalize&&cached.displayTitle===displayTitle&&cached.title===item.title&&cached.titleEnglish===item.title_english&&cached.titleJapanese===item.title_japanese&&cached.titleNative===item.title_native&&cached.titleOriginal===item.title_original&&cached.romaji===item.romaji&&cached.synonymCount===synonyms.length);
+    if(unchanged)for(let index=0;index<synonyms.length;index++)if(cached.synonyms[index]!==synonyms[index]){unchanged=false;break;}
+    if(!unchanged){
+      const values=[displayTitle,item.title,item.title_english,item.title_japanese,item.title_native,item.title_original,item.romaji,...synonyms];
       const terms=[...new Set(values.map(value=>normalize(value)).filter(Boolean))];
-      cached={normalize,values,terms};
+      cached={normalize,displayTitle,title:item.title,titleEnglish:item.title_english,titleJapanese:item.title_japanese,titleNative:item.title_native,titleOriginal:item.title_original,romaji:item.romaji,synonymCount:synonyms.length,synonyms:synonyms.slice(),terms};
       cache.set(item,cached);
     }
     return cached.terms.some(title=>title.includes(query));

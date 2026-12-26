@@ -905,10 +905,8 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
     asar::dir_only(parent)?;
     fs::create_dir(output)?;
     let original = output.join("original.asar");
-    link_or_copy_original(input, &original)?;
-    if transaction::sha(&original)? != original_sha {
-        return Err(fail("원본 복사본의 SHA-256이 일치하지 않습니다."));
-    }
+    let original_is_hard_link = link_or_copy_original(input, &original)?;
+    verify_preview_original_unchanged(input, &original, &original_sha, original_is_hard_link)?;
     let archive = Archive::open(&original)?;
     transaction::verify_identity(&archive, &version)?;
     let changes = compose_selection(&archive, set)?;
@@ -946,6 +944,11 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
         "changedFiles":changes.keys().collect::<Vec<_>>(),
         "revision": revision
     });
+    // `original.asar` may be a hard link. Recheck the source after the full
+    // archive read/write so an in-place source change cannot be receipted as
+    // a verified preview. A successful hard link shares one file identity, so
+    // one digest check covers both paths; copy fallback checks each path.
+    verify_preview_original_unchanged(input, &original, &original_sha, original_is_hard_link)?;
     fs::write(
         output.join("receipt.json"),
         serde_json::to_vec_pretty(&receipt)?,
@@ -953,12 +956,30 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
     Ok(receipt)
 }
 
-fn link_or_copy_original(input: &Path, output: &Path) -> Result<()> {
+fn link_or_copy_original(input: &Path, output: &Path) -> Result<bool> {
     // Preview folders keep the original.asar path for receipt verification, but
     // linking the verified source avoids writing another 100+ MiB copy
     // whenever several revisions are exported on the same volume.
-    if fs::hard_link(input, output).is_err() {
+    if fs::hard_link(input, output).is_ok() {
+        return Ok(true);
+    } else {
         fs::copy(input, output)?;
+    }
+    Ok(false)
+}
+
+fn verify_preview_original_unchanged(
+    input: &Path,
+    preview: &Path,
+    expected_sha: &str,
+    preview_is_hard_link: bool,
+) -> Result<()> {
+    if transaction::sha(input)? != expected_sha
+        || (!preview_is_hard_link && transaction::sha(preview)? != expected_sha)
+    {
+        return Err(fail(
+            "프리뷰 생성 중 공식 원본 ASAR가 변경되어 결과를 확정하지 않았습니다.",
+        ));
     }
     Ok(())
 }
@@ -1268,7 +1289,11 @@ mod tests {
             fs::remove_file(&probe).unwrap();
         }
 
-        link_or_copy_original(&source, &output).unwrap();
+        let original_sha = transaction::sha(&source).unwrap();
+        let original_is_hard_link = link_or_copy_original(&source, &output).unwrap();
+        assert_eq!(original_is_hard_link, hard_links_supported);
+        verify_preview_original_unchanged(&source, &output, &original_sha, original_is_hard_link)
+            .unwrap();
         assert_eq!(fs::read(&output).unwrap(), b"immutable test archive");
         fs::write(&source, b"changed temporary source").unwrap();
         assert_eq!(
@@ -1279,6 +1304,13 @@ mod tests {
                 b"immutable test archive".as_slice()
             }
         );
+        assert!(verify_preview_original_unchanged(
+            &source,
+            &output,
+            &original_sha,
+            original_is_hard_link
+        )
+        .is_err());
         let _ = fs::remove_dir_all(&root);
     }
 
