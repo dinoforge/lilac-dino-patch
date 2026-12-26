@@ -38,9 +38,22 @@ const HELP_TEXT_SIZE: f32 = 13.0;
 const SECTION_TEXT_SIZE: f32 = 16.0;
 const STATUS_TEXT_SIZE: f32 = 16.0;
 const BUTTON_TEXT_SIZE: f32 = 14.0;
-const PATCH_LIST_COMPACT_MAX_HEIGHT: f32 = 78.0;
+const PATCH_LIST_COMPACT_MAX_HEIGHT: f32 = 64.0;
 const PATCH_LIST_STANDARD_MAX_HEIGHT: f32 = 88.0;
 const BUTTON_HEIGHT: f32 = 38.0;
+const COMPACT_LAYOUT_MAX_HEIGHT: f32 = 440.0;
+
+fn compact_layout(viewport_height: f32) -> bool {
+    viewport_height <= COMPACT_LAYOUT_MAX_HEIGHT
+}
+
+fn card_vertical_overhead(viewport_height: f32) -> f32 {
+    if compact_layout(viewport_height) {
+        8.0
+    } else {
+        14.0
+    }
+}
 
 fn integrated_patch_status(status: &str) -> &'static str {
     match status {
@@ -245,7 +258,7 @@ fn patch_selection_enabled(availability: patch_set::FeatureAvailability, selecte
 }
 
 fn patch_list_max_height(viewport_height: f32) -> f32 {
-    if viewport_height <= 400.0 {
+    if compact_layout(viewport_height) {
         PATCH_LIST_COMPACT_MAX_HEIGHT
     } else {
         PATCH_LIST_STANDARD_MAX_HEIGHT
@@ -299,10 +312,10 @@ fn patch_support_summary_inline(
     let (install_supported, install_paused, preview_only) = patch_support_counts(availability);
     let mut labels = Vec::new();
     if install_supported > 0 {
-        labels.push(format!("설치 {install_supported}"));
+        labels.push(format!("관리자 설치 {install_supported}"));
     }
     if install_paused > 0 {
-        labels.push(format!("보류 {install_paused}"));
+        labels.push(format!("신규 보류 {install_paused}"));
     }
     if preview_only > 0 {
         labels.push(format!("미리보기 {preview_only}"));
@@ -411,15 +424,21 @@ fn card_with_min_height(
     min_height: Option<f32>,
     body: impl FnOnce(&mut Ui),
 ) -> f32 {
+    let vertical_overhead = card_vertical_overhead(ui.ctx().content_rect().height());
+    let vertical_margin = if compact_layout(ui.ctx().content_rect().height()) {
+        3
+    } else {
+        6
+    };
     let response = Frame::new()
         .fill(rgb(CARD))
         .stroke(Stroke::new(0.75_f32, rgb(BORDER)))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(10, 6))
+        .inner_margin(Margin::symmetric(10, vertical_margin))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             if let Some(height) = min_height {
-                ui.set_min_height((height - 14.0).max(0.0));
+                ui.set_min_height((height - vertical_overhead).max(0.0));
             }
             body(ui);
         });
@@ -2080,7 +2099,7 @@ impl DinoUi {
             .wrap(),
         )
         .on_hover_text("Patch 03 요청 모듈이 등록되지 않았습니다. 현재 신규 모듈 설치는 제공하지 않으며 기존 Flix 기록은 별도로 보존합니다.");
-        let compact = ui.ctx().content_rect().height() <= 400.0;
+        let compact = compact_layout(ui.ctx().content_rect().height());
         egui::ScrollArea::vertical()
             .id_salt("native-patch-catalog-list")
             .max_height(patch_list_max_height(ui.ctx().content_rect().height()))
@@ -3229,6 +3248,7 @@ impl DinoUi {
     }
 
     fn render_integrated_content(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let card_overhead = card_vertical_overhead(ctx.content_rect().height());
         self.installation_path_section(ui);
         ui.columns(2, |columns| {
             let patch_card_height = card(&mut columns[0], |panel| self.patch_actions_section(panel));
@@ -3236,7 +3256,7 @@ impl DinoUi {
                 &mut columns[1],
                 Some(patch_card_height),
                 |panel| {
-                    self.backup_restore_section(panel, (patch_card_height - 14.0).max(0.0))
+                    self.backup_restore_section(panel, (patch_card_height - card_overhead).max(0.0))
                 },
             );
         });
@@ -3244,7 +3264,7 @@ impl DinoUi {
     }
 
     fn render_main(&mut self, ctx: &egui::Context) {
-        let compact = ctx.content_rect().height() <= 400.0;
+        let compact = compact_layout(ctx.content_rect().height());
         let vertical_inset = if compact {
             6
         } else {
@@ -3263,7 +3283,7 @@ impl DinoUi {
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing =
-                    Vec2::new(6.0, if compact { 2.0 } else { 6.0 });
+                    Vec2::new(6.0, if compact { 1.0 } else { 6.0 });
                 ui.horizontal(|row| {
                     row.spacing_mut().item_spacing.x = 10.0;
                     row.label(
@@ -3299,7 +3319,13 @@ impl DinoUi {
                     });
                 });
                 self.render_integrated_content(ui, ctx);
-                let footer_reserve = BUTTON_HEIGHT + 12.0 + ui.spacing().item_spacing.y;
+                let compact_footer_clearance = if ctx.content_rect().height() <= 400.0 {
+                    8.0
+                } else {
+                    0.0
+                };
+                let footer_reserve =
+                    BUTTON_HEIGHT + 12.0 + ui.spacing().item_spacing.y + compact_footer_clearance;
                 let flexible_gap = (ui.available_height() - footer_reserve).max(0.0);
                 if flexible_gap > 4.0 {
                     ui.add_space(flexible_gap);
@@ -4402,7 +4428,7 @@ mod backup_list_tests {
             "선택한 폴더에서 resources/app.asar를 찾을 수 없습니다.",
         );
         let rendered = render_text_bounds(&mut ui, 680.0, 420.0, 1.0);
-        for expected in ["자동 적용", "원본 확인 대기", "관리자 설치 지원"] {
+        for expected in ["자동 적용", "원본 확인 대기", "관리자 설치"] {
             assert!(
                 rendered.iter().any(|(text, rect)| text.contains(expected) && rect.is_positive()),
                 "missing-source UI omitted {expected:?}: {rendered:?}"
@@ -4421,7 +4447,7 @@ mod backup_list_tests {
             .any(|(text, rect)| text == "확인 불가" && rect.is_positive()));
         assert!(rendered
             .iter()
-            .any(|(text, rect)| text.contains("관리자 설치 지원") && rect.is_positive()));
+            .any(|(text, rect)| text.contains("관리자 설치") && rect.is_positive()));
         assert!(!rendered.iter().any(|(text, _)| text.contains("목표 01 확정")));
     }
 
@@ -4489,7 +4515,7 @@ mod backup_list_tests {
                     "통합 검색·공급원 전환",
                     "야애니 전용 탭",
                     "스트리밍 요청 최적화",
-                    "관리자 설치 지원",
+                    "관리자 설치",
                     "백업 · 복원",
                     "선택 백업 복원",
                     "자동 적용",
@@ -4651,7 +4677,7 @@ mod backup_list_tests {
                 FeatureAvailability::ManagerSelectable,
                 FeatureAvailability::PreviewOnly,
             ]),
-            "설치 2 · 보류 1 · 미리보기 3"
+            "관리자 설치 2 · 신규 보류 1 · 미리보기 3"
         );
         assert_eq!(
             super::patch_support_summary(std::iter::empty::<FeatureAvailability>()),
@@ -4669,8 +4695,9 @@ mod backup_list_tests {
             ),
             "선택 2개 · 변경 대기"
         );
-        assert_eq!(super::patch_list_max_height(380.0), 78.0);
-        assert_eq!(super::patch_list_max_height(420.0), 88.0);
+        assert_eq!(super::patch_list_max_height(380.0), 64.0);
+        assert_eq!(super::patch_list_max_height(420.0), 64.0);
+        assert_eq!(super::patch_list_max_height(441.0), 88.0);
     }
 
     #[test]
@@ -4840,7 +4867,7 @@ mod backup_list_tests {
             let mut ui = test_ui(root);
             ui.inspection_running = true;
             let texts = render_text_bounds(&mut ui, width, height, scale);
-            for required in ["검사 중", "상태 자동 갱신", "01 · 통합 검색·공급원 전환"] {
+            for required in ["검사 중", "자동 적용", "01 · 통합 검색·공급원 전환"] {
                 let rect = texts
                     .iter()
                     .find(|(text, rect)| text.contains(required) && rect.is_positive())
@@ -5108,7 +5135,7 @@ mod backup_list_tests {
             "LilacAnime v0.5.65",
             "C:/test/LilacAnime",
             "상태 검사",
-            "상태 자동 갱신",
+            "작업 상태",
             "패치 적용",
             "패치 해제",
             "백업 · 복원",
@@ -5117,7 +5144,7 @@ mod backup_list_tests {
             "로그 복사",
             "진단 닫기",
             "적용됨",
-            "관리자 설치 지원",
+            "관리자 설치 2",
             "복원 가능한 백업이 없습니다",
             "DinoPatch 업데이트",
             "최신 버전",
