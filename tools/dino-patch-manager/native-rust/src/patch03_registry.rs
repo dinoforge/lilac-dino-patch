@@ -439,7 +439,7 @@ impl<'a> ModuleRegistry<'a> {
             "newInstallEnabled": false,
             "sharedTransactionPathImplemented": true,
             "managerModuleSelectionAvailable": false,
-            "commandLineModuleSelectionAvailable": !cfg!(feature = "gui"),
+            "commandLineModuleSelectionAvailable": true,
             "storageNamespace": STORAGE_NAMESPACE,
             "legacyFlixRecords": "PRESERVED_SEPARATELY"
         })
@@ -1504,10 +1504,7 @@ mod tests {
         assert_eq!(registry.status_json()["newInstallEnabled"], false);
         assert_eq!(registry.status_json()["sharedTransactionPathImplemented"], true);
         assert_eq!(registry.status_json()["managerModuleSelectionAvailable"], false);
-        assert_eq!(
-            registry.status_json()["commandLineModuleSelectionAvailable"],
-            !cfg!(feature = "gui")
-        );
+        assert_eq!(registry.status_json()["commandLineModuleSelectionAvailable"], true);
         assert_eq!(ModuleLedger::default().to_json(), None);
         assert!(
             ModuleLedger::from_json(&json!({"compositionId":"03","status":"APPLIED"})).is_err()
