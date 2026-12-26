@@ -160,6 +160,15 @@ test('integrated settings apply to home cards and resolve all matching provider 
   await settle();
   assert.equal(app.calls.detail.at(-1),'miruro:miruro-show');
 });
+test('integrated search and its title fallback never call excluded official providers',async()=>{
+  const app=harness();
+  await app.window.doSearch('Unrelated Query');
+  assert.deepEqual([...new Set(app.calls.search.map(call=>call.provider))].sort(),
+    ['animenosub','miruro','reanime']);
+  assert.equal(app.calls.search.length,6,
+    'one initial search and one bounded title-variant retry per supported provider');
+  assert.equal(app.calls.search.some(call=>['ohli24','linkani','linkkf'].includes(call.provider)),false);
+});
 test('a provider with unrelated successful hits is retried by alternate title',async()=>{
   const app=harness({firstReturnsUnrelated:true});
   await app.window.openDetail(app.home.mal_id);
@@ -167,11 +176,11 @@ test('a provider with unrelated successful hits is retried by alternate title',a
   assert.ok(app.calls.search.some(x=>x.provider==='miruro'&&x.query==='Alternate Title'));
   assert.ok(!buttons(app).some(x=>x.dataset.providerSource==='miruro:unrelated'));
 });
-test('Korean search retries a noisy provider with verified title variants when no Korean anchor exists',async()=>{
+test('Korean search retries an integrated provider with verified title variants when no Korean anchor exists',async()=>{
   const app=harness();
-  const unrelated={provider:'ohli24',id:'fallback-noise',mal_id:'ohli24:fallback-noise',
+  const unrelated={provider:'animenosub',id:'fallback-noise',mal_id:'animenosub:fallback-noise',
     anilistId:99001,malId:99002,title:'Unrelated provider fallback',year:2023,type:'TV'};
-  const translated={provider:'ohli24',id:'verified-foreign',mal_id:'ohli24:verified-foreign',
+  const translated={provider:'animenosub',id:'verified-foreign',mal_id:'animenosub:verified-foreign',
     anilistId:99000,malId:99003,title:'Verified Original Title',year:2023,type:'TV'};
   app.window.lilac.catalogKoreanSearch=async()=>[];
   app.window.lilac.titleVariants=async()=>['Verified Original Title'];
@@ -181,14 +190,14 @@ test('Korean search retries a noisy provider with verified title variants when n
   }]});
   app.window.lilac.providerCatalog=async(provider,query,offset=0,sort='')=>{
     app.calls.search.push({provider,query,offset,sort});
-    if(provider==='ohli24'&&query==='한국어 검색어')return {data:[unrelated]};
-    if(provider==='ohli24'&&query==='Verified Original Title')return {data:[translated]};
+    if(provider==='animenosub'&&query==='한국어 검색어')return {data:[unrelated]};
+    if(provider==='animenosub'&&query==='Verified Original Title')return {data:[translated]};
     return {data:[]};
   };
 
   await app.window.doSearch('한국어 검색어');
 
-  assert.ok(app.calls.search.some(call=>call.provider==='ohli24'&&call.query==='Verified Original Title'),
+  assert.ok(app.calls.search.some(call=>call.provider==='animenosub'&&call.query==='Verified Original Title'),
     'a provider with only unrelated fallback rows must still receive the verified foreign title');
   const rendered=app.calls.render.at(-1)?.items||[];
   assert.ok(rendered.some(group=>group.sourceItems?.some(source=>source.id==='verified-foreign')),
@@ -350,8 +359,8 @@ test('integrated search distinguishes verified missing results from provider fai
   await app.window.doSearch('absent work');
   const diagnostics=app.window.__dinoPatch03Bridge.getSearchDiagnostics();
   assert.equal(diagnostics.find(s=>s.provider==='miruro').state,'failed');
-  assert.equal(diagnostics.find(s=>s.provider==='linkani').state,'ready');
-  assert.equal(diagnostics.find(s=>s.provider==='linkani').results,0);
+  assert.equal(diagnostics.find(s=>s.provider==='animenosub').state,'ready');
+  assert.equal(diagnostics.find(s=>s.provider==='animenosub').results,0);
   assert.match(app.status.textContent,/응답 오류/);
   assert.match(app.status.textContent,/미발견/);
 });
@@ -390,7 +399,7 @@ test('terminal playback error offers a verified same-episode alternative and pre
 });
 
 
-test('a verified source mapping survives restart and does not search five sites again',async()=>{
+test('a verified source mapping survives restart and does not search all three providers again',async()=>{
   const persistedStorage=new Map([['contentSource','reanime']]);
   const first=harness({persistedStorage});
   await first.window.openDetail(first.home.mal_id);
@@ -525,7 +534,7 @@ test('source index records missing versus provider outage for separate expiry po
   const failed=harness();
   const original=failed.window.lilac.providerCatalog;
   failed.window.lilac.providerCatalog=(provider,...args)=>
-    provider==='ohli24'?Promise.reject(Error('provider unavailable')):original(provider,...args);
+    provider==='animenosub'?Promise.reject(Error('provider unavailable')):original(provider,...args);
   await failed.window.openDetail(failed.home.mal_id);
   failed.window.__dinoPatch03Bridge.flushWorkIndex();
   const failedStore=JSON.parse(failed.storage.get(api.WORK_INDEX_KEY));
@@ -613,7 +622,7 @@ test('already verified connections are not overwritten by the original catalog s
 });
 
 
-test('visible original cards from all five providers populate one conservative local identity without extra queries',async()=>{
+test('visible cards from the three integrated providers populate one conservative local identity without extra queries',async()=>{
   const app=harness();
   const providers=api.PROVIDERS;
   const cards=providers.map((provider,i)=>({
@@ -630,12 +639,12 @@ test('visible original cards from all five providers populate one conservative l
   assert.equal(app.calls.search.length,before,'observing already fetched cards must not call provider APIs');
   app.window.__dinoPatch03Bridge.flushWorkIndex();
   const saved=JSON.parse(app.storage.get(api.WORK_INDEX_KEY));
-  assert.equal(saved.works[0].sources.length,5);
+  assert.equal(saved.works[0].sources.length,3);
   assert.equal(saved.works[0].checkedAt,0,'mere observation does not count as provider verification');
   assert.equal(saved.works[0].outcome,'');
 });
 
-test('an observed five-source work opens from cached IDs without redundant searches',async()=>{
+test('an observed three-source work opens from cached IDs without redundant searches',async()=>{
   const app=harness();
   const cards=api.PROVIDERS.map((provider,i)=>provider==='reanime'?app.home:({
     ...app.home,provider,id:'cached-'+i,mal_id:provider+':cached-'+i,
@@ -644,8 +653,8 @@ test('an observed five-source work opens from cached IDs without redundant searc
   for(const card of cards)app.window.renderCards('#topRail',[card]);
   assert.equal(app.calls.search.length,0);
   await app.window.openDetail(app.home.mal_id);
-  assert.equal(app.calls.search.length,0,'verified matching cards already provide five supplier IDs');
-  assert.equal(buttons(app).length,5);
+  assert.equal(app.calls.search.length,0,'verified matching cards already provide the supported supplier IDs');
+  assert.equal(buttons(app).length,3);
   assert.equal(app.window.__dinoPatch03Bridge.getWorkIndexStats().works,1);
 });
 
@@ -697,7 +706,7 @@ test('provider mode does not modify the hybrid observed-work cache',async()=>{
 });
 
 
-test('original rememberAnime callback passively indexes sorted catalog cards across all providers',async()=>{
+test('original rememberAnime callback passively indexes sorted catalog cards across integrated providers',async()=>{
   const app=harness();
   const cards=api.PROVIDERS.map((provider,i)=>({
     ...app.home,provider,id:'sorted-'+i,mal_id:provider+':sorted-'+i,
@@ -714,7 +723,7 @@ test('original rememberAnime callback passively indexes sorted catalog cards acr
   assert.ok(api.PROVIDERS.every(provider=>stats.providers[provider]===1));
   app.window.__dinoPatch03Bridge.flushWorkIndex();
   const saved=JSON.parse(app.storage.get(api.WORK_INDEX_KEY));
-  assert.equal(saved.works[0].sources.length,5);
+  assert.equal(saved.works[0].sources.length,3);
   assert.equal(saved.works[0].checkedAt,0);
 });
 
@@ -918,7 +927,7 @@ test('integrated picker highlights the active supplier and shows common title an
   assert.ok(picker);
   const title=picker.querySelector('.dino-source-heading-name');
   assert.match(title.textContent,/일본어 한글 제목/);
-  assert.equal(picker.querySelector('.dino-source-linked-count').textContent,'2/5개 연결');
+  assert.equal(picker.querySelector('.dino-source-linked-count').textContent,'2/3개 연결');
   assert.match(picker.querySelector('.dino-source-hint').textContent,/회차.*화질/);
   const tabs=buttons(app);
   assert.equal(tabs.length,2);
@@ -1358,21 +1367,21 @@ test('manual Korean title edits request an immediate SQLite flush',()=>{
   assert.doesNotMatch(bridge,/localStorage\.clear\(\)/);
 });
 
-test('integrated detail displays five supplier-specific connection reasons',async()=>{
+test('integrated detail displays only the three supported supplier connection reasons',async()=>{
   const app=harness();
   await app.window.openDetail(app.home.mal_id);
   const selector=app.nodes.get('#detailContent').querySelector('.detail-source-picker');
   const diagnostics=selector.querySelectorAll('.dino-provider-diagnostic');
-  assert.equal(diagnostics.length,5);
+  assert.equal(diagnostics.length,3);
   const reasons=Object.fromEntries(diagnostics.map(x=>[x.dataset.provider,x.dataset.reason]));
   assert.equal(reasons.reanime,'linked');
   assert.equal(reasons.miruro,'linked');
   assert.equal(reasons.animenosub,'not-found');
-  assert.equal(reasons.ohli24,'not-found');
-  assert.equal(reasons.linkani,'not-found');
+  assert.equal(reasons.ohli24,undefined);
+  assert.equal(reasons.linkani,undefined);
   const apiRows=app.window.__dinoPatch03Bridge.getDetailConnectionDiagnostics(app.home.mal_id);
-  assert.equal(apiRows.length,5);
-  assert.equal(apiRows.find(x=>x.provider==='linkani').reason,'not-found');
+  assert.equal(apiRows.length,3);
+  assert.equal(apiRows.some(x=>x.provider==='linkani'),false);
 });
 
 test('individual supplier mode shows no connected-supplier diagnosis and does not scan other suppliers',async()=>{
@@ -1415,25 +1424,25 @@ test('integrated SQLite initialization is not run when official individual suppl
   assert.match(bridge,/if \(!integratedMode\(\)\) return \[\]/);
 });
 
-test('per-provider retry queries only the chosen missing supplier and retains all five status cards',async()=>{
+test('per-provider retry queries only a supported missing supplier and retains three status cards',async()=>{
   const app=harness();
   await app.window.openDetail(app.home.mal_id);
   const picker=app.nodes.get('#detailContent').querySelector('.detail-source-picker');
   const missing=picker.querySelectorAll('.dino-provider-diagnostic')
-    .find(item=>item.dataset.provider==='linkani');
+    .find(item=>item.dataset.provider==='animenosub');
   assert.ok(missing);
   assert.equal(missing.dataset.reason,'not-found');
   const retry=missing.querySelector('.dino-provider-retry');
   assert.ok(retry);
-  assert.match(retry.getAttribute('aria-label'),/링크애니/);
+  assert.match(retry.getAttribute('aria-label'),/Animenosub/);
   const count=app.calls.search.length;
   retry.send('click');
   await settle();await settle();await settle();
   const newSearches=app.calls.search.slice(count);
   assert.ok(newSearches.length>0);
-  assert.ok(newSearches.every(x=>x.provider==='linkani'),
-    'per-supplier button must not trigger a full five-source scan');
-  assert.equal(app.nodes.get('#detailContent').querySelectorAll('.dino-provider-diagnostic').length,5);
+  assert.ok(newSearches.every(x=>x.provider==='animenosub'),
+    'per-supplier button must not trigger a full three-source scan');
+  assert.equal(app.nodes.get('#detailContent').querySelectorAll('.dino-provider-diagnostic').length,3);
 });
 
 test('per-work diagnostics include rejection reasons and omit titles, URLs and paths from exported report',async()=>{
@@ -1442,7 +1451,7 @@ test('per-work diagnostics include rejection reasons and omit titles, URLs and p
   const report=app.window.__dinoPatch03Bridge.getDiagnosticReport(app.home.mal_id);
   assert.equal(report.kind,'DinoPatch-integrated-diagnostic');
   assert.equal(report.mode,'integrated');
-  assert.equal(report.suppliers.length,5);
+  assert.equal(report.suppliers.length,3);
   assert.ok(report.suppliers.every(row=>typeof row.candidates==='number'));
   const serialized=JSON.stringify(report);
   assert.doesNotMatch(serialized,/English Work|日本語のタイトル|https?:\/\/|D:\\|file:\/\/|title_english/);
@@ -1488,7 +1497,7 @@ test('supplier retry controls have an individual accessible label and working di
   const app=harness();
   await app.window.openDetail(app.home.mal_id);
   const cards=app.nodes.get('#detailContent').querySelectorAll('.dino-provider-diagnostic');
-  assert.equal(cards.length,5);
+  assert.equal(cards.length,3);
   for(const card of cards){
     const retry=card.querySelector('.dino-provider-retry');
     if(card.dataset.reason==='linked'){assert.equal(retry,null);continue;}

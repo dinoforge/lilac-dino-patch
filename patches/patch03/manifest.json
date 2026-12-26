@@ -28,7 +28,7 @@
       "file": "src/index.html",
       "description": "기존 공급원 설정에 통합 옵션 한 개 연결",
       "before": "<button data-value=\"miruro\">Miruro</button></div><p>선택한 사이트의 애니 목록·제목·회차·영상 소스를 함께 사용합니다.</p>",
-      "after": "<button data-value=\"miruro\">Miruro</button><button data-value=\"integrated\">통합</button></div><p>개별 공급원은 선택한 사이트만 사용하고, 통합은 RE:Anime·Miruro·Animenosub·애니24·링크애니 결과를 작품별로 묶습니다. Linkkf는 개별 모드로 유지됩니다.</p>"
+      "after": "<button data-value=\"miruro\">Miruro</button><button data-value=\"integrated\">통합</button></div><p>개별 공급원은 선택한 사이트만 사용하고, 통합은 RE:Anime·Miruro·Animenosub 결과를 작품별로 묶습니다. 애니24·링크애니·Linkkf는 개별 모드로 유지됩니다.</p>"
     },
     {
       "file": "src/index.html",
@@ -47,7 +47,7 @@
     {
       "source": "src/integrated-search.js",
       "destination": "src/integrated-search.js",
-      "sha256": "8B69F3397C45F4B41025C34283A41AA2B099F5BC1907A40416416C5F38D2ADFE"
+      "sha256": "B498A2D00FC1F208CB01E9A5413033047A1E759810EC7204B1EDF493D5810FE1"
     },
     {
       "source": "electron/dino-korean-search.cjs",
@@ -67,7 +67,7 @@
     {
       "source": "patches/patch03/patch03-bridge.js",
       "destination": "src/patch03-bridge.js",
-      "sha256": "0E2A25F8D4F69522899E226AE0C489DA3320CA806A4637A346905FA90CF47E8D"
+      "sha256": "FEA06E5CC0DF63FFB8C2287F2B931F169754D77E4CB3BA30B67C11FFE28FACF0"
     },
     {
       "source": "src/dino-sqlite-sync.js",
@@ -124,7 +124,7 @@
           "file": "src/index.html",
           "description": "기존 공급원 설정에 통합 옵션 한 개 연결",
           "before": "<button data-value=\"miruro\">Miruro</button></div><p>선택한 사이트의 애니 목록·제목·회차·영상 소스를 함께 사용합니다.</p>",
-          "after": "<button data-value=\"miruro\">Miruro</button><button data-value=\"integrated\">통합</button></div><p>개별 공급원은 선택한 사이트만 사용하고, 통합은 RE:Anime·Miruro·Animenosub·애니24·링크애니 결과를 작품별로 묶습니다. Linkkf는 개별 모드로 유지됩니다.</p>"
+          "after": "<button data-value=\"miruro\">Miruro</button><button data-value=\"integrated\">통합</button></div><p>개별 공급원은 선택한 사이트만 사용하고, 통합은 RE:Anime·Miruro·Animenosub 결과를 작품별로 묶습니다. 애니24·링크애니·Linkkf는 개별 모드로 유지됩니다.</p>"
         },
         {
           "file": "src/index.html",

@@ -354,8 +354,8 @@ async function run() {
       result.providerCalls = providerCatalogIpcCalls.slice(providerCallOffset);
       if (sourceModeTest === 'exercise') {
         const requestedProviders = [...new Set(result.providerCalls.map(call => call.provider))].sort();
-        assert.deepEqual(requestedProviders, ['animenosub', 'linkani', 'miruro', 'ohli24', 'reanime'],
-          'integrated mode must request the five configured Patch 03 providers only');
+        assert.deepEqual(requestedProviders, ['animenosub', 'miruro', 'reanime'],
+          'integrated mode must request the three configured Patch 03 providers only');
         assert.equal(result.providerCalls.some(call => call.provider === 'linkkf'), false,
           'Linkkf must not enter integrated search');
       }
@@ -368,9 +368,9 @@ async function run() {
   const identityChecks = [];
   if (process.env.PATCH03_VERIFY_IDENTITY === '1') {
     for (const search of searches) {
-      const candidate = search.groups.find(group => group.sources.some(item => ['animenosub', 'ohli24'].includes(item.provider)));
+      const candidate = search.groups.find(group => group.sources.some(item => item.provider === 'animenosub'));
       if (!candidate) continue;
-      for (const provider of ['animenosub', 'ohli24']) {
+      for (const provider of ['animenosub']) {
         const item = candidate.sources.find(source => source.provider === provider);
         if (!item) continue;
         const detail = await evaluate(`window.lilac.providerDetail(animeById(${JSON.stringify(item.sourceId)}))`, `${provider} real detail and episodes`);
@@ -503,7 +503,7 @@ async function run() {
       { provider: before.detailCall.provider, sourceId: before.currentSourceId, state: before.detailCall.state, episodeCount: before.episodeHeadingCount, pickerCount: before.pickerCount },
       { provider: targetProvider, sourceId: after.sourceId, state: after.providerDetailCall?.state || 'no-ipc', episodeCount: after.episodeHeadingCount, pickerCount: after.pickerCount }
     ];
-    for (const provider of ['reanime', 'miruro', 'animenosub', 'ohli24']) {
+    for (const provider of ['reanime', 'miruro', 'animenosub']) {
       const candidate = group.sources.find(source => source.provider === provider);
       if (!candidate || provider === before.detailCall.provider || provider === targetProvider) continue;
       const clickAccepted = await evaluate(`(() => {
@@ -973,7 +973,7 @@ async function run() {
       multiSourceGroups: search.groups.filter(group => group.sources.length > 1).map(group => ({
         title: group.title, sources: group.sources.map(item => item.provider)
       })),
-      targetCandidates: search.groups.flatMap(group => group.sources.filter(item => ['animenosub', 'ohli24'].includes(item.provider))
+      targetCandidates: search.groups.flatMap(group => group.sources.filter(item => item.provider === 'animenosub')
         .map(item => ({ title: item.title, provider: item.provider, year: item.year, id: item.sourceId })))
     })),
     identityChecks, detailLinkage, standaloneDetails, sourceModeFlow, seasonRailLoad,

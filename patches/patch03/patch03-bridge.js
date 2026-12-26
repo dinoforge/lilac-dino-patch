@@ -4,7 +4,9 @@
   const api = window.LilacIntegratedSearch;
   const providers = Array.isArray(api?.PROVIDERS) ? api.PROVIDERS.slice() : [];
   const labels = { reanime: 'RE:Anime', miruro: 'Miruro', animenosub: 'Animenosub', ohli24: '애니24', linkani: '링크애니' };
-  const singleSources = ['linkkf', ...providers];
+  const singleSources = Array.isArray(api?.OFFICIAL_SOURCES)
+    ? api.OFFICIAL_SOURCES.slice()
+    : ['reanime', 'miruro', 'animenosub', 'ohli24', 'linkani', 'linkkf'];
   const sourceSelect = document.querySelector('#contentSource');
   const sourceChoices = document.querySelector('#sourceChoices');
   const officialSearch = window.doSearch;
@@ -321,7 +323,7 @@
       const complete = !Array.isArray(onlyProviders)
         && (diagnostics.statuses || []).length === toCheck.length
         && diagnostics.statuses.every(status => status.state === 'ready' && !status.pageLimitReached);
-      // All five verified sources can be reused for 30 days. A successful
+      // All three integrated sources can be reused for 30 days. A successful
       // scan that did not find some sources is rechecked after 7 days.
       // Partial/failed scans are retried after 3 days; known links survive.
       const allMatched = providers.every(provider =>
@@ -401,7 +403,7 @@
 
   // As with LilacAnime's Korean title index, discover mappings in the
   // background as home/season/catalog cards become available. Do not bulk-
-  // scrape all five sites on every launch: persist a daily work budget, run
+  // scrape all three integrated sites on every launch: persist a daily work budget, run
   // one work at a time and reuse the same verified index as detail/search.
   const PREFETCH_BUDGET_KEY = 'lilacDinoPatch.workIndex.prefetchBudget.v1';
   const PREFETCH_SESSION_LIMIT = 8;
@@ -665,7 +667,7 @@
   // Its "popular" providerCatalog paging is fulfilled from the MAIN PROCESS
   // local sorted index. A 36-item page is a batch size, NOT a daily quota.
   // Read one idle batch at a time until 1,000 works are indexed or the
-  // original catalog ends. The other four suppliers retain DB headroom.
+  // original catalog ends. The other two integrated suppliers retain DB headroom.
   const CATALOG_SEED_KEY = 'lilacDinoPatch.workIndex.originalCatalogSeed.v1';
   const CATALOG_SEED_PAGE_SIZE = 36;
   const CATALOG_SEED_TARGET = 1000;
@@ -765,7 +767,7 @@
             existing.provider === 'reanime' && sourceKey(existing) === sourceKey(item));
           if (already) continue;
           // A list entry is an observation, not proof of playback
-          // availability or a completed five-provider search.
+          // availability or a completed three-provider search.
           workIndex.remember({ sourceItems: [item] });
           count++;
           reanimeCount++;
@@ -1183,7 +1185,7 @@
     const oldPicker = content.querySelector('.detail-source-picker');
     const previousScroll = oldPicker?.querySelector('.dino-source-track')?.scrollLeft || 0;
     // Episode counts arrive asynchronously. Preserve an unsaved title draft
-    // and keyboard caret when the five-source rail is re-rendered.
+    // and keyboard caret when the three-source rail is re-rendered.
     const oldInput = oldPicker?.querySelector('.dino-work-title-input');
     const editingDraft = oldInput ? String(oldInput.value || '') : null;
     const editHadFocus = oldInput && document.activeElement === oldInput;
@@ -1570,7 +1572,7 @@
       button.dataset.newEpisodes = String(info?.newEpisodes || 0);
       const displayName = labels[item.provider] || item.provider;
       // One compact two-line tab; the track itself stays on a single
-      // horizontal row even when five providers are available.
+      // horizontal row even when all three integrated providers are available.
       button.textContent = displayName + '\n' + count + comparison + update + ' · ' + resolution;
       button.title = displayName + ' · ' + count + comparison + update + ' · ' + resolution;
       button.setAttribute('aria-label', button.title + (id === String(activeId) ? ' · 선택됨' : ''));
