@@ -72,6 +72,10 @@ pub struct ModuleManifest {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleEvidence {
     pub issue_reproduced: bool,
+    /// The official source file was found and inspected, but its structure is
+    /// neither the reviewed defect nor the accepted official fix. This keeps
+    /// an unfamiliar upstream rewrite from being mistaken for NOT_REQUIRED.
+    pub source_structure_inspected: bool,
     pub official_solution_structure_matches: bool,
     pub official_solution_acceptance_passed: bool,
     pub applied_revision: Option<u32>,
@@ -257,6 +261,11 @@ pub trait PatchModule: Send + Sync {
     fn manifest(&self) -> &ModuleManifest;
     /// Exact regular-file paths the module may add, replace, or remove.
     fn file_scope(&self) -> Vec<String>;
+    /// Inspects the official source before planning. A default module does not
+    /// infer a defect from an unknown structure.
+    fn inspect_source(&self, _source: &ModuleArtifact) -> ModuleEvidence {
+        ModuleEvidence::default()
+    }
     fn preview(&self, source: &ModuleArtifact) -> Result<ModuleArtifact, String>;
     fn verify(&self, candidate: &ModuleArtifact) -> Result<(), String>;
 }
@@ -430,6 +439,7 @@ impl<'a> ModuleRegistry<'a> {
             "newInstallEnabled": false,
             "sharedTransactionPathImplemented": true,
             "managerModuleSelectionAvailable": false,
+            "commandLineModuleSelectionAvailable": !cfg!(feature = "gui"),
             "storageNamespace": STORAGE_NAMESPACE,
             "legacyFlixRecords": "PRESERVED_SEPARATELY"
         })
@@ -445,6 +455,23 @@ impl<'a> ModuleRegistry<'a> {
                     status: inspect_module(module.manifest(), &evidence),
                     reason: inspection_reason(module.manifest(), &evidence),
                 }
+            })
+            .collect()
+    }
+
+    pub fn evidence_for_source(
+        &self,
+        source: &ModuleArtifact,
+        previous_ledger: Option<&ModuleLedger>,
+    ) -> BTreeMap<String, ModuleEvidence> {
+        self.modules
+            .iter()
+            .map(|(id, module)| {
+                let mut evidence = module.inspect_source(source);
+                if let Some(record) = previous_ledger.and_then(|ledger| ledger.records.get(id)) {
+                    evidence.applied_revision = Some(record.revision);
+                }
+                (id.clone(), evidence)
             })
             .collect()
     }
@@ -581,7 +608,20 @@ impl<'a> ModuleRegistry<'a> {
         evidence: &BTreeMap<String, ModuleEvidence>,
         previous_ledger: Option<&ModuleLedger>,
     ) -> Result<PreparedModulePlan, ModuleError> {
-        let mut current_evidence = evidence.clone();
+        let mut current_evidence = self.evidence_for_source(official_source, previous_ledger);
+        for (id, supplied) in evidence {
+            let current = current_evidence.entry(id.clone()).or_default();
+            current.issue_reproduced |= supplied.issue_reproduced;
+            current.source_structure_inspected |= supplied.source_structure_inspected;
+            current.official_solution_structure_matches |=
+                supplied.official_solution_structure_matches;
+            current.official_solution_acceptance_passed |=
+                supplied.official_solution_acceptance_passed;
+            current.applied_revision = supplied.applied_revision.or(current.applied_revision);
+            current
+                .anchor_occurrences
+                .extend(supplied.anchor_occurrences.clone());
+        }
         if let Some(previous) = previous_ledger {
             for (id, record) in &previous.records {
                 let Some(module) = self.modules.get(id) else {
@@ -824,10 +864,281 @@ impl Default for ModuleRegistry<'_> {
     }
 }
 
-/// The verified-fix registry starts empty; this must not create a Patch 03
-/// ASAR, install record, or alter historical Flix PatchId records.
+/// Verified official-app fixes use their own ledger namespace and never
+/// create or alter historical Flix PatchId records.
 pub fn production_registry() -> ModuleRegistry<'static> {
-    ModuleRegistry::empty()
+    static REMOTE_FOCUS_MODULE: std::sync::LazyLock<RemoteFocusBatchModule> =
+        std::sync::LazyLock::new(RemoteFocusBatchModule::new);
+    ModuleRegistry::new(vec![&*REMOTE_FOCUS_MODULE])
+        .expect("built-in Patch 03 module manifest must be valid")
+}
+
+const REMOTE_FOCUS_MODULE_ID: &str = "dino.patch03.module.remote-focus-mutation-scope";
+const REMOTE_FOCUS_FILE: &str = "src/player.js";
+const REMOTE_FOCUS_SETTINGS_FILE: &str = "src/dino-settings.js";
+const REMOTE_FOCUS_HELPER_START: &str = "function makeRemoteFocusable(root = document) {";
+const REMOTE_FOCUS_OLD_SELECTOR_LINE: &str = "  root.querySelectorAll('.anime-card, .continue-card, .history-card, .download-card, .episode-row, .schedule-card, article[data-id]').forEach(el => {";
+const REMOTE_FOCUS_OLD_OBSERVER_LINE: &str = "new MutationObserver(records => { for (const record of records) for (const node of record.addedNodes) if (node.nodeType === 1) makeRemoteFocusable(node.parentElement || node); }).observe(document.body, { childList: true, subtree: true });";
+const REMOTE_FOCUS_FIXED_HELPER_ANCHOR: &str = "if (root.nodeType === 1 && root.matches(selector)) mark(root);";
+const REMOTE_FOCUS_FIXED_OBSERVER_ANCHOR: &str = "makeRemoteFocusable(node);";
+const REMOTE_FOCUS_SETTINGS_ANCHOR: &str = "    const modules = new Map();";
+
+struct RemoteFocusBatchModule {
+    manifest: ModuleManifest,
+}
+
+impl RemoteFocusBatchModule {
+    fn new() -> Self {
+        Self {
+            manifest: ModuleManifest {
+                id: REMOTE_FOCUS_MODULE_ID.into(),
+                title: "대량 화면 접근성 탐색 비용 개선".into(),
+                revision: 1,
+                order: 10,
+                dependencies: Vec::new(),
+                conflicts: Vec::new(),
+                required_anchors: vec![
+                    "src/player.js:makeRemoteFocusable-parent-query".into(),
+                    "src/player.js:observer-parent-rescan".into(),
+                    "src/dino-settings.js:patch03-module-registry".into(),
+                ],
+                review: ModuleReview {
+                    discovery_sources: vec![
+                        ModuleDiscoverySource::CodeReview,
+                        ModuleDiscoverySource::RegressionTest,
+                    ],
+                    discovery_reference: "tests/patch03-remote-focus-observer.test.cjs#official-source-batch-reproduction".into(),
+                    target: "공식 src/player.js의 동적 카드 접근성 MutationObserver".into(),
+                    purpose: "한 MutationRecord에 여러 형제 카드가 추가되면 각 카드마다 부모 목록 전체를 다시 querySelectorAll하여 N개 카드에서 N²개 항목을 훑습니다. 추가된 노드의 하위 트리만 처리하고 대상 루트 자체도 표시해 목록 전체 재탐색을 없앱니다.".into(),
+                    reproduction_conditions: vec![
+                        "공식 v0.5.67 src/player.js에서 makeRemoteFocusable의 부모 목록 검색과 observer의 node.parentElement 호출이 각각 정확히 한 번 존재합니다.".into(),
+                        "동일 MutationRecord에 같은 목록으로 추가된 카드가 100개 이상 들어옵니다.".into(),
+                    ],
+                    changed_files: vec![REMOTE_FOCUS_FILE.into(), REMOTE_FOCUS_SETTINGS_FILE.into()],
+                    applicability_conditions: vec![
+                        "결함 helper 및 observer 연결점이 모두 유일하고 UTF-8 JavaScript여야 합니다.".into(),
+                        "구조가 바뀌었거나 일부만 일치하는 원본은 적용하지 않습니다.".into(),
+                    ],
+                    pre_verification: vec![
+                        "공식 v0.5.67 ASAR SHA-256 5C48586F0DC7A2F00A099315D8915813590DA25533B0E6861B32A6E139A89786의 카드와 회차 행이 각각 한 개씩인 격리 DOM에서 100/500/1000개 배치의 부모 후보 방문 수가 20000/500000/2000000임을 재현합니다.".into(),
+                    ],
+                    post_verification: vec![
+                        "대상 루트와 각 추가 노드를 한 번씩 표시하고 형제 목록 재탐색이 발생하지 않는지 확인합니다.".into(),
+                        "Enter/Space 접근성 표식과 이미 표시된 노드의 idempotence를 유지합니다.".into(),
+                    ],
+                    official_resolution_criteria: vec![
+                        "공식 src/player.js가 이 모듈의 검증된 helper와 observer 구현을 그대로 포함하고, 동일 배치 계측 수용 검사가 통과하면 이 모듈을 제외합니다.".into(),
+                    ],
+                    removal_restore_conditions: vec![
+                        "공식 해결 구조가 검증되면 해당 모듈만 생성 결과에서 빼고 공통 트랜잭션으로 공식 원본을 재생성·복원합니다.".into(),
+                    ],
+                },
+            },
+        }
+    }
+
+    fn old_anchor_counts(source: &str) -> (usize, usize) {
+        (
+            source.matches(REMOTE_FOCUS_OLD_SELECTOR_LINE).count(),
+            source.matches(REMOTE_FOCUS_OLD_OBSERVER_LINE).count(),
+        )
+    }
+
+    fn fixed_anchor_counts(source: &str) -> (usize, usize) {
+        (
+            source.matches(REMOTE_FOCUS_FIXED_HELPER_ANCHOR).count(),
+            source.matches(REMOTE_FOCUS_FIXED_OBSERVER_ANCHOR).count(),
+        )
+    }
+
+    fn fixed_helper_source(eol: &str) -> String {
+        [
+            "function makeRemoteFocusable(root = document) {",
+            "  const selector = '.anime-card, .continue-card, .history-card, .download-card, .episode-row, .schedule-card, article[data-id]';",
+            "  const mark = el => {",
+            "    if (el.hasAttribute('data-remote-card')) return;",
+            "    el.setAttribute('data-remote-card', ''); if (!el.hasAttribute('tabindex')) el.tabIndex = 0;",
+            "  };",
+            "  if (root.nodeType === 1 && root.matches(selector)) mark(root);",
+            "  root.querySelectorAll(selector).forEach(mark);",
+            "}",
+        ]
+        .join(eol)
+    }
+
+    fn fixed_observer_source(eol: &str) -> String {
+        format!(
+            "new MutationObserver(records => {{{eol}  for (const record of records) for (const node of record.addedNodes) if (node.nodeType === 1) makeRemoteFocusable(node);{eol}}}).observe(document.body, {{ childList: true, subtree: true }});"
+        )
+    }
+
+    fn fixed_solution_matches(source: &str) -> bool {
+        let normalized = source.replace("\r\n", "\n");
+        let Some(helper_start) = normalized.find(REMOTE_FOCUS_HELPER_START) else {
+            return false;
+        };
+        let Some(helper_end) = normalized[helper_start..]
+            .find("\n}")
+            .map(|offset| helper_start + offset + 2)
+        else {
+            return false;
+        };
+        normalized[helper_start..helper_end] == Self::fixed_helper_source("\n")
+            && normalized.matches(&Self::fixed_observer_source("\n")).count() == 1
+    }
+
+    fn replace_helper(source: &str) -> Result<String, String> {
+        if source.matches(REMOTE_FOCUS_HELPER_START).count() != 1 {
+            return Err("공식 remote-focus helper 연결점이 없거나 중복됐습니다.".into());
+        }
+        if source.matches(REMOTE_FOCUS_OLD_SELECTOR_LINE).count() != 1 {
+            return Err("공식 remote-focus 목록 검색 연결점이 없거나 중복됐습니다.".into());
+        }
+        let start = source
+            .find(REMOTE_FOCUS_HELPER_START)
+            .ok_or_else(|| "공식 remote-focus helper 연결점을 찾지 못했습니다.".to_owned())?;
+        let close = source[start..]
+            .find("\n}")
+            .map(|offset| start + offset + 2)
+            .ok_or_else(|| "remote-focus helper 종료 구조를 확인하지 못했습니다.".to_owned())?;
+        let eol = if source.contains("\r\n") { "\r\n" } else { "\n" };
+        let replacement = Self::fixed_helper_source(eol);
+        let mut candidate = String::with_capacity(source.len() + replacement.len());
+        candidate.push_str(&source[..start]);
+        candidate.push_str(&replacement);
+        candidate.push_str(&source[close..]);
+        Ok(candidate)
+    }
+}
+
+impl PatchModule for RemoteFocusBatchModule {
+    fn manifest(&self) -> &ModuleManifest {
+        &self.manifest
+    }
+
+    fn file_scope(&self) -> Vec<String> {
+        vec![REMOTE_FOCUS_FILE.into(), REMOTE_FOCUS_SETTINGS_FILE.into()]
+    }
+
+    fn inspect_source(&self, source: &ModuleArtifact) -> ModuleEvidence {
+        let Some(bytes) = source.files.get(REMOTE_FOCUS_FILE) else {
+            return ModuleEvidence {
+                source_structure_inspected: true,
+                ..ModuleEvidence::default()
+            };
+        };
+        let mut evidence = ModuleEvidence {
+            source_structure_inspected: true,
+            ..ModuleEvidence::default()
+        };
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return evidence;
+        };
+        let (helper_count, observer_count) = Self::old_anchor_counts(text);
+        let (fixed_helper_count, fixed_observer_count) = Self::fixed_anchor_counts(text);
+        let settings_count = source
+            .files
+            .get(REMOTE_FOCUS_SETTINGS_FILE)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .map_or(0, |settings| settings.matches(REMOTE_FOCUS_SETTINGS_ANCHOR).count());
+        evidence.anchor_occurrences = BTreeMap::from([
+            (
+                self.manifest.required_anchors[0].clone(),
+                helper_count,
+            ),
+            (
+                self.manifest.required_anchors[1].clone(),
+                observer_count,
+            ),
+            (
+                self.manifest.required_anchors[2].clone(),
+                settings_count,
+            ),
+        ]);
+        evidence.issue_reproduced = helper_count == 1 && observer_count == 1 && settings_count == 1;
+        let solved = helper_count == 0
+            && observer_count == 0
+            && fixed_helper_count == 1
+            && fixed_observer_count == 1
+            && settings_count == 1
+            && Self::fixed_solution_matches(text);
+        evidence.official_solution_structure_matches = solved;
+        // Only the exact helper and observer body emitted by this module can
+        // inherit its regression acceptance. Similar-looking upstream code is
+        // incompatible until separately reviewed and tested.
+        evidence.official_solution_acceptance_passed = solved;
+        evidence
+    }
+
+    fn preview(&self, source: &ModuleArtifact) -> Result<ModuleArtifact, String> {
+        let bytes = source
+            .files
+            .get(REMOTE_FOCUS_FILE)
+            .ok_or_else(|| "공식 player.js가 없습니다.".to_owned())?;
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| "공식 player.js가 UTF-8 JavaScript가 아닙니다.".to_owned())?;
+        if Self::old_anchor_counts(text) != (1, 1) {
+            return Err("검토된 대량 카드 탐색 결함이 구조적으로 재현되지 않아 적용을 중단했습니다.".into());
+        }
+        let mut candidate = Self::replace_helper(text)?;
+        if candidate.matches(REMOTE_FOCUS_OLD_OBSERVER_LINE).count() != 1 {
+            return Err("공식 MutationObserver 연결점이 없거나 중복됐습니다.".into());
+        }
+        let eol = if candidate.contains("\r\n") { "\r\n" } else { "\n" };
+        let replacement = Self::fixed_observer_source(eol);
+        candidate = candidate.replacen(REMOTE_FOCUS_OLD_OBSERVER_LINE, &replacement, 1);
+        let settings_bytes = source
+            .files
+            .get(REMOTE_FOCUS_SETTINGS_FILE)
+            .ok_or_else(|| "Patch 01·02 내부 설정 파일이 없어 모듈 상태를 연결할 수 없습니다.".to_owned())?;
+        let settings = std::str::from_utf8(settings_bytes)
+            .map_err(|_| "DinoPatch 설정 파일이 UTF-8이 아닙니다.".to_owned())?;
+        if settings.matches(REMOTE_FOCUS_SETTINGS_ANCHOR).count() != 1
+            || settings.contains(REMOTE_FOCUS_MODULE_ID)
+        {
+            return Err("DinoPatch 설정 모듈 연결점이 없거나 이미 등록돼 있습니다.".into());
+        }
+        let registration = format!(
+            "{REMOTE_FOCUS_SETTINGS_ANCHOR}\n    registerPatch03Module({{\n      id: '{REMOTE_FOCUS_MODULE_ID}',\n      title: '대량 화면 접근성 탐색 비용 개선',\n      summary: '대량 카드 추가 때 전체 목록을 반복 탐색하지 않고 새 노드만 처리합니다.',\n      discovery: '공식 v0.5.67 MutationObserver 배치 재현 및 방문 수 계측',\n      target: 'src/player.js의 동적 카드 접근성 탐색',\n      state: 'APPLIED',\n      compatibility: '검토한 player.js 연결점과 DinoPatch 설정 구조가 각각 한 번 존재',\n      reason: '',\n      officialResolution: 'NOT_SOLVED',\n      restartRequired: true\n    }});"
+        );
+        let settings_candidate = settings.replacen(REMOTE_FOCUS_SETTINGS_ANCHOR, &registration, 1);
+        let mut artifact = source.clone();
+        artifact
+            .files
+            .insert(REMOTE_FOCUS_FILE.into(), candidate.into_bytes());
+        artifact
+            .files
+            .insert(REMOTE_FOCUS_SETTINGS_FILE.into(), settings_candidate.into_bytes());
+        Ok(artifact)
+    }
+
+    fn verify(&self, candidate: &ModuleArtifact) -> Result<(), String> {
+        let text = candidate
+            .files
+            .get(REMOTE_FOCUS_FILE)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .ok_or_else(|| "수정된 player.js가 없거나 UTF-8이 아닙니다.".to_owned())?;
+        let (helper, observer) = Self::fixed_anchor_counts(text);
+        if helper != 1
+            || observer != 1
+            || text.contains("makeRemoteFocusable(node.parentElement || node)")
+            || !Self::fixed_solution_matches(text)
+        {
+            return Err("수정 후 노드 범위 또는 MutationObserver 연결을 검증하지 못했습니다.".into());
+        }
+        let settings = candidate
+            .files
+            .get(REMOTE_FOCUS_SETTINGS_FILE)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .ok_or_else(|| "DinoPatch 설정 파일이 없거나 UTF-8이 아닙니다.".to_owned())?;
+        if settings.matches(REMOTE_FOCUS_MODULE_ID).count() != 1
+            || !settings.contains("state: 'APPLIED'")
+            || !settings.contains("restartRequired: true")
+        {
+            return Err("내부 DinoPatch 설정에 실제 적용 모듈 상태가 연결되지 않았습니다.".into());
+        }
+        Ok(())
+    }
 }
 
 fn inspect_module(manifest: &ModuleManifest, evidence: &ModuleEvidence) -> ModuleStatus {
@@ -836,6 +1147,9 @@ fn inspect_module(manifest: &ModuleManifest, evidence: &ModuleEvidence) -> Modul
         && !evidence.issue_reproduced
     {
         return ModuleStatus::OfficiallySolved;
+    }
+    if evidence.source_structure_inspected && !evidence.issue_reproduced {
+        return ModuleStatus::Incompatible;
     }
     if let Some(applied) = evidence.applied_revision {
         return if applied == manifest.revision {
@@ -1169,26 +1483,109 @@ mod tests {
     }
 
     #[test]
-    fn production_registry_is_not_required_and_has_separate_legacy_storage() {
+    fn production_registry_contains_only_reviewed_official_fix_modules_and_separates_legacy_storage() {
         let registry = production_registry();
-        assert_eq!(registry.module_count(), 0);
+        assert_eq!(registry.module_count(), 1);
         assert_eq!(
             registry.status_label(),
-            "03 검증 모듈 없음 · 기존 Flix 기록 보존"
+            "03 검증 모듈 등록됨 · 설치 상태 검사 필요"
         );
-        assert_eq!(registry.status_json()["status"], "NOT_REQUIRED");
+        assert_eq!(registry.status_json()["status"], "VERIFIED_FIX_MODULES_REGISTERED");
         assert_eq!(
             registry.status_json()["registrationScope"],
             "USER_REQUESTS_AND_REPRODUCED_OFFICIAL_DEFECTS"
         );
-        assert_eq!(registry.status_json()["registeredModules"], json!([]));
+        assert_eq!(registry.status_json()["registeredModules"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            registry.status_json()["registeredModules"][0]["id"],
+            REMOTE_FOCUS_MODULE_ID
+        );
+        assert_eq!(registry.status_json()["registeredModules"][0]["changedFiles"], json!([REMOTE_FOCUS_FILE, REMOTE_FOCUS_SETTINGS_FILE]));
         assert_eq!(registry.status_json()["newInstallEnabled"], false);
         assert_eq!(registry.status_json()["sharedTransactionPathImplemented"], true);
         assert_eq!(registry.status_json()["managerModuleSelectionAvailable"], false);
+        assert_eq!(
+            registry.status_json()["commandLineModuleSelectionAvailable"],
+            !cfg!(feature = "gui")
+        );
         assert_eq!(ModuleLedger::default().to_json(), None);
         assert!(
             ModuleLedger::from_json(&json!({"compositionId":"03","status":"APPLIED"})).is_err()
         );
+    }
+
+    fn remote_focus_source(source: &str) -> ModuleArtifact {
+        ModuleArtifact {
+            files: BTreeMap::from([
+                (REMOTE_FOCUS_FILE.into(), source.as_bytes().to_vec()),
+                (
+                    REMOTE_FOCUS_SETTINGS_FILE.into(),
+                    REMOTE_FOCUS_SETTINGS_ANCHOR.as_bytes().to_vec(),
+                ),
+            ]),
+        }
+    }
+
+    fn official_remote_focus_fixture() -> &'static str {
+        "function makeRemoteFocusable(root = document) {\n  root.querySelectorAll('.anime-card, .continue-card, .history-card, .download-card, .episode-row, .schedule-card, article[data-id]').forEach(el => {\n    if (el.hasAttribute('data-remote-card')) return;\n    el.setAttribute('data-remote-card', ''); if (!el.hasAttribute('tabindex')) el.tabIndex = 0;\n  });\n}\nnew MutationObserver(records => { for (const record of records) for (const node of record.addedNodes) if (node.nodeType === 1) makeRemoteFocusable(node.parentElement || node); }).observe(document.body, { childList: true, subtree: true });"
+    }
+
+    #[test]
+    fn official_remote_focus_batch_defect_is_structurally_detected_and_module_reduces_scope() {
+        let registry = production_registry();
+        let source = remote_focus_source(official_remote_focus_fixture());
+        let evidence = registry.evidence_for_source(&source, None);
+        let inspection = registry.inspect(&evidence);
+        assert_eq!(inspection.len(), 1);
+        assert_eq!(inspection[0].status, ModuleStatus::Needed);
+
+        let selection = BTreeSet::from([REMOTE_FOCUS_MODULE_ID.to_owned()]);
+        let prepared = registry
+            .prepare(&source, &selection, &BTreeMap::new(), None)
+            .expect("reviewed upstream anchors should produce the module");
+        let candidate = std::str::from_utf8(&prepared.artifact.files[REMOTE_FOCUS_FILE]).unwrap();
+        assert!(candidate.contains(REMOTE_FOCUS_FIXED_HELPER_ANCHOR));
+        assert!(candidate.contains(REMOTE_FOCUS_FIXED_OBSERVER_ANCHOR));
+        assert!(!candidate.contains("makeRemoteFocusable(node.parentElement || node)"));
+        assert_eq!(prepared.ledger.records[REMOTE_FOCUS_MODULE_ID].revision, 1);
+        assert_eq!(
+            prepared.ledger.records[REMOTE_FOCUS_MODULE_ID].file_paths,
+            vec![REMOTE_FOCUS_SETTINGS_FILE, REMOTE_FOCUS_FILE]
+        );
+    }
+
+    #[test]
+    fn official_remote_focus_module_blocks_unknown_structure_and_omits_verified_official_fix() {
+        let registry = production_registry();
+        let module_id = REMOTE_FOCUS_MODULE_ID.to_owned();
+        let selection = BTreeSet::from([module_id.clone()]);
+
+        let unknown = remote_focus_source("function makeRemoteFocusable(root) { /* upstream rewrite */ }\n");
+        let unknown_evidence = registry.evidence_for_source(&unknown, None);
+        assert_eq!(registry.inspect(&unknown_evidence)[0].status, ModuleStatus::Incompatible);
+        assert!(registry.prepare(&unknown, &selection, &BTreeMap::new(), None).is_err());
+
+        let missing_target = ModuleArtifact { files: BTreeMap::new() };
+        let missing_evidence = registry.evidence_for_source(&missing_target, None);
+        assert_eq!(registry.inspect(&missing_evidence)[0].status, ModuleStatus::Incompatible);
+        assert!(registry.prepare(&missing_target, &selection, &BTreeMap::new(), None).is_err());
+
+        let old = remote_focus_source(official_remote_focus_fixture());
+        let fixed = registry
+            .prepare(&old, &selection, &BTreeMap::new(), None)
+            .expect("source fix should prepare");
+        let accepted_official = remote_focus_source(
+            std::str::from_utf8(&fixed.artifact.files[REMOTE_FOCUS_FILE]).unwrap(),
+        );
+        let solved_evidence = registry.evidence_for_source(&accepted_official, None);
+        assert_eq!(registry.inspect(&solved_evidence)[0].status, ModuleStatus::OfficiallySolved);
+        let omitted = registry
+            .prepare(&accepted_official, &selection, &BTreeMap::new(), None)
+            .expect("an accepted official fix must omit the module");
+        assert!(omitted.ordered_ids.is_empty());
+        assert_eq!(omitted.excluded_ids, vec![module_id]);
+        assert!(omitted.ledger.is_empty());
+        assert_eq!(omitted.artifact, accepted_official);
     }
 
     #[test]

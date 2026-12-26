@@ -2738,6 +2738,96 @@ mod versionless_tests {
     }
 
     #[test]
+    #[ignore = "requires the locally preserved official v0.5.67 ASAR; run explicitly for the production module smoke"]
+    fn production_patch03_module_applies_and_restores_through_shared_transaction_on_official_copy() -> Result<()> {
+        let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
+        let official = std::env::var_os("DINO_PATCH03_OFFICIAL_ASAR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../validation-evidence/lilacanime-v0.5.67-official-source/app.asar")
+            });
+        if !official.is_file() {
+            return Err(fail(format!("공식 v0.5.67 검증 ASAR를 찾지 못했습니다: {}", official.display())));
+        }
+
+        let base = env::temp_dir().join(format!(
+            "dino-patch03-production-module-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let root = base.join("isolated-install-copy");
+        let resources = root.join("resources");
+        let profile = base.join("isolated-appdata");
+        fs::create_dir_all(&resources)?;
+        fs::create_dir_all(&profile)?;
+        fs::write(root.join("LilacAnime.exe"), b"isolated transaction fixture only")?;
+        let archive = resources.join("app.asar");
+        let sentinel = profile.join("profile-sentinel.json");
+        fs::write(&sentinel, br#"{"keep":"patch03-production-module-test"}"#)?;
+        let result = (|| -> Result<()> {
+            fs::copy(&official, &archive)?;
+            let original_sha = sha(&archive)?;
+            if original_sha != crate::patch_set::OFFICIAL_V067_SHA256 {
+                return Err(fail("공식 v0.5.67 입력 ASAR SHA-256이 기준값과 다릅니다."));
+            }
+            let previous_appdata = RestoreAppData(env::var_os("APPDATA"));
+            env::set_var("APPDATA", &profile);
+            let outcome = (|| -> Result<()> {
+                let install = installed_root(&root)?;
+                let registry = patch03_registry::production_registry();
+                let module_id = registry.status_json()["registeredModules"][0]["id"]
+                    .as_str()
+                    .ok_or_else(|| fail("운영 모듈 ID가 없습니다."))?
+                    .to_owned();
+                let applied = apply_selection_with_request_modules(
+                    &install,
+                    PatchSet::parse_id("01+02").map_err(fail)?,
+                    true,
+                    &registry,
+                    &BTreeSet::from([module_id.clone()]),
+                    &BTreeMap::new(),
+                )?;
+                assert_eq!(applied.status, "APPLIED", "{}", applied.reason);
+                let patched = Archive::open(&archive)?;
+                let player = String::from_utf8(patched.read("src/player.js")?)
+                    .map_err(|error| fail(error.to_string()))?;
+                assert!(player.contains("if (root.nodeType === 1 && root.matches(selector)) mark(root);"));
+                assert!(player.contains("makeRemoteFocusable(node);"));
+                assert!(!player.contains("makeRemoteFocusable(node.parentElement || node)"));
+                assert!(patched.contains("electron/adult-catalog-metadata.cjs"));
+                assert!(patched.contains("src/integrated-search.js"));
+                let installed_sha = sha(&archive)?;
+                assert_ne!(installed_sha, original_sha);
+                let settings = String::from_utf8(patched.read("src/dino-settings.js")?)
+                    .map_err(|error| fail(error.to_string()))?;
+                assert_eq!(settings.matches(&module_id).count(), 1);
+
+                let state = read_state(&install)?.ok_or_else(|| fail("적용 상태 기록이 없습니다."))?;
+                assert_eq!(state["originalSha256"].as_str(), Some(original_sha.as_str()));
+                assert_eq!(state["patchedSha256"].as_str(), Some(installed_sha.as_str()));
+                let ledger = ModuleLedger::from_json(&state["moduleLedger"])
+                    .map_err(|error| fail(error.to_string()))?;
+                assert_eq!(ledger.records.len(), 1);
+                assert_eq!(ledger.records[&module_id].revision, 1);
+                assert_eq!(ledger.records[&module_id].file_paths.len(), 2);
+                assert_eq!(fs::read(&sentinel)?, br#"{"keep":"patch03-production-module-test"}"#);
+                println!("Patch 03 isolated 01+02 ASAR SHA-256: {installed_sha}");
+
+                assert_eq!(uninstall_with_registry(&install, &registry)?.status, "UNPATCHED");
+                assert_eq!(sha(&archive)?, original_sha);
+                assert_eq!(fs::read(&sentinel)?, br#"{"keep":"patch03-production-module-test"}"#);
+                assert!(!read_state(&install)?.is_some_and(|state| state["status"] == "APPLIED"));
+                Ok(())
+            })();
+            drop(previous_appdata);
+            outcome
+        })();
+        let _ = fs::remove_dir_all(&base);
+        result
+    }
+
+    #[test]
     fn officially_solved_request_module_is_recorded_as_excluded_not_executed() -> Result<()> {
         let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
         let base = env::temp_dir().join(format!("dino-patch03-solved-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap_or_default()));
