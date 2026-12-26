@@ -83,7 +83,7 @@ fn status_json(value: transaction::Status) -> Value {
             "reason":item.reason,
             "changedFiles":item.changed_files
         })).collect::<Vec<_>>(),
-        "requestModuleCliSelectionAvailable": !cfg!(feature = "gui")
+        "requestModuleCliSelectionAvailable": true
     })
 }
 
@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(status["requestModules"]["status"], "VERIFIED_FIX_MODULES_REGISTERED");
         assert_eq!(status["requestModules"]["registeredModuleCount"], 1);
         assert_eq!(status["requestModules"]["newInstallEnabled"], false);
-        assert_eq!(status["requestModuleCliSelectionAvailable"], !cfg!(feature = "gui"));
+        assert_eq!(status["requestModuleCliSelectionAvailable"], true);
         assert_eq!(status["requestModules"]["managerModuleSelectionAvailable"], false);
         assert_eq!(status["requestModules"]["legacyFlixRecords"], "PRESERVED_SEPARATELY");
     }
