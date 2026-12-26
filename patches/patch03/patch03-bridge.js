@@ -972,6 +972,7 @@
   function applyResults(result) {
     const items = Array.isArray(result?.items) ? result.items : [];
     resultStatuses = Array.isArray(result?.statuses) ? result.statuses : [];
+    window.DinoPatchSettings?.recordProviderStatuses?.(resultStatuses);
     for (const item of items) {
       if (typeof window.rememberAnime === 'function') window.rememberAnime(item);
     }
@@ -1047,7 +1048,8 @@
     try {
       let result = await api.searchProviders({ ...options, query });
       if (sequence !== searchSequence || searchController.signal.aborted) return;
-      const missing = api.providersNeedingTitleVariants(result, providers, query);
+      const titleVariantSearch = window.DinoPatchSettings?.get('patch01.titleVariantSearch') !== false;
+      const missing = titleVariantSearch ? api.providersNeedingTitleVariants(result, providers, query) : [];
       const groups = api.groupResults(result.items, selectedProvider());
       const relevantGroups = api.rankGroups(groups, query);
       const reference = relevantGroups.find(group => group.sourceItems.some(item => item.provider === selectedProvider())) || relevantGroups[0];
@@ -2023,6 +2025,12 @@
     getMode: () => integratedMode() ? 'integrated' : 'provider',
     getSelectedProvider: selectedProvider,
     getWorkIndexStats: () => workIndex.stats(),
+    clearSearchCache: () => {
+      const result = workIndex.clearSearchResults?.();
+      if (!result) return { ok: false, reason: '검색 캐시 연결을 사용할 수 없습니다.' };
+      return { ok: result.saved === true, cleared: result.cleared,
+        reason: result.saved ? '' : '검색 결과 스냅샷을 저장소에서 제거하지 못했습니다.' };
+    },
     getEpisodeRefreshStatus: () => ({ paused:episodePaused,busy:episodeBusy,queued:episodeQueue.length,
       attempted:episodeAttempted,updated:episodeSucceeded,newEpisodes:episodeFoundNew,
       failed:episodeFailed,daily:episodeBudgetCount(),

@@ -973,6 +973,10 @@ test('Dino work index behaves like the original local Korean title cache without
   assert.equal(second.find(anchor).sources.length,2);
   assert.equal(second.find(anchor).names.includes('원본에서 가져온 한글 제목'),true);
   assert.equal(second.readSearch('한국 제목').items.length,2);
+  const cleared=second.clearSearchResults();
+  assert.deepEqual(cleared,{cleared:1,saved:true});
+  assert.equal(second.readSearch('한국 제목'),null,'settings cache clear removes only reusable search snapshots');
+  assert.equal(second.find(anchor).sources.length,2,'verified work/provider links survive search snapshot cleanup');
   now+=7*60*60*1000;
   assert.equal(second.readSearch('한국 제목'),null,'successful query cache expires');
   assert.equal(second.find(anchor).fresh,true,'verified source mapping lives longer than query results');

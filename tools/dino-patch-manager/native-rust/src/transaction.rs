@@ -76,7 +76,7 @@ const PATCH_RUNTIME_MARKERS: &[&str] = &[
     "src/integrated-search.js", "src/integrated-search.css", "src/patch03-bridge.js",
     "src/dino-sqlite-sync.js", "electron/dino-work-db.cjs", "electron/dino-korean-search.cjs",
     "electron/provider-catalog-jobs.cjs",
-    "electron/adult-catalog-metadata.cjs", "src/adult-catalog.css",
+    "electron/adult-catalog-metadata.cjs", "src/adult-catalog.css", "src/dino-settings.js",
 ];
 
 fn has_patch_runtime_markers(archive: &Archive) -> bool {
@@ -407,6 +407,7 @@ fn dynamic_record_composition(state: &Value) -> Result<PatchSet> {
         "electron/dino-korean-search.cjs", "electron/provider-catalog-jobs.cjs",
         "src/integrated-search.js", "src/integrated-search.css",
         "src/adult-catalog.css", "src/patch03-bridge.js", "src/dino-sqlite-sync.js",
+        "src/dino-settings.js",
         "electron/dino-work-db.cjs",
     ].into_iter().collect::<BTreeSet<_>>();
     if set.contains(PatchId::IntegratedSearchProviderSwitch) {

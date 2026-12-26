@@ -20,6 +20,8 @@ const APP: &str = include_str!("../../../../src/app.js");
 const HTML: &str = include_str!("../../../../src/index.html");
 const DETAIL_PLAYBACK_INFO: &str = include_str!("../../../../src/detail-playback-info.js");
 const ADULT_CATALOG_CSS: &str = include_str!("../../../../src/adult-catalog.css");
+const DINO_SETTINGS_TEMPLATE: &str = include_str!("../../../../src/dino-settings.html");
+const DINO_SETTINGS_MODULE: &str = include_str!("../../../../src/dino-settings.js");
 const ADULT_METADATA_MODULE: &str = include_str!("../../../../electron/adult-catalog-metadata.cjs");
 const PROVIDER_CATALOG_JOBS_MODULE: &str =
     include_str!("../../../../electron/provider-catalog-jobs.cjs");
@@ -397,9 +399,89 @@ fn add_selected_features(
             anilist_client.into_bytes(),
         );
     }
+    add_dino_settings(&mut html, &mut changes, set)?;
     changes.insert("src/index.html".into(), html.into_bytes());
     changes.insert("src/app.js".into(), app.into_bytes());
     Ok(changes)
+}
+
+fn add_dino_settings(
+    html: &mut String,
+    changes: &mut BTreeMap<String, Vec<u8>>,
+    set: PatchSet,
+) -> Result<()> {
+    if !set.contains(PatchId::IntegratedSearchProviderSwitch)
+        && !set.contains(PatchId::AdultOnlyTab)
+        && !set.contains(PatchId::DoubleSpeedBuffering)
+    {
+        return Ok(());
+    }
+    const NAV_MARKER: &str = "data-settings-tab=\"dino\"";
+    const PANE_MARKER: &str = "id=\"dinoPatchSettings\"";
+    const SCRIPT_MARKER: &str = "<script src=\"dino-settings.js\"></script>";
+    if html.contains(NAV_MARKER) || html.contains(PANE_MARKER) || html.contains(SCRIPT_MARKER)
+        || changes.contains_key("src/dino-settings.js")
+    {
+        return Err(fail("DinoPatch 설정 탭 또는 모듈이 이미 연결되어 있습니다."));
+    }
+    if DINO_SETTINGS_MODULE.trim().is_empty() || !DINO_SETTINGS_MODULE.contains("createController") {
+        return Err(fail("DinoPatch 설정 저장 모듈이 비어 있거나 계약이 없습니다."));
+    }
+    let template = canonical_template_line_endings(DINO_SETTINGS_TEMPLATE);
+    let (nav, pane) = template.split_once('\n')
+        .ok_or_else(|| fail("DinoPatch 설정 템플릿이 올바르지 않습니다."))?;
+    if !nav.contains(NAV_MARKER) || !pane.contains(PANE_MARKER)
+        || pane.matches("data-dino-settings-feature=\"01\"").count() != 1
+        || pane.matches("data-dino-settings-feature=\"02\"").count() != 1
+        || pane.matches("data-dino-settings-feature=\"03\"").count() != 1
+    {
+        return Err(fail("DinoPatch 설정 템플릿의 기능 영역을 확인할 수 없습니다."));
+    }
+    let mut pane = pane.to_owned();
+    replace_unique(
+        &mut pane,
+        "data-patch01=\"true\"",
+        if set.contains(PatchId::IntegratedSearchProviderSwitch) {
+            "data-patch01=\"true\""
+        } else {
+            "data-patch01=\"false\""
+        },
+    )?;
+    replace_unique(
+        &mut pane,
+        "data-patch02=\"true\"",
+        if set.contains(PatchId::AdultOnlyTab) {
+            "data-patch02=\"true\""
+        } else {
+            "data-patch02=\"false\""
+        },
+    )?;
+    replace_unique(
+        &mut pane,
+        "data-patch03=\"true\"",
+        if set.contains(PatchId::DoubleSpeedBuffering) {
+            "data-patch03=\"true\""
+        } else {
+            "data-patch03=\"false\""
+        },
+    )?;
+    insert(
+        html,
+        "<button type=\"button\" role=\"tab\" data-settings-tab=\"about\"",
+        &format!("{nav}\n          "),
+    )?;
+    insert(
+        html,
+        "<section class=\"settings-group update-group\" data-settings-pane=\"about\"",
+        &format!("{pane}\n          "),
+    )?;
+    replace_unique(
+        html,
+        "<script src=\"app.js\"></script>",
+        "<script src=\"dino-settings.js\"></script>\n  <script src=\"app.js\"></script>",
+    )?;
+    changes.insert("src/dino-settings.js".into(), DINO_SETTINGS_MODULE.as_bytes().to_vec());
+    Ok(())
 }
 
 fn add_provider_resume_transfer(app: &mut String) -> Result<()> {
@@ -425,7 +507,7 @@ fn add_provider_resume_transfer(app: &mut String) -> Result<()> {
     replace_unique_preserving_line_endings(
         app,
         "function play(src,name='직접 재생',context={}) {\n  pendingResumeSeconds=Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null;",
-        "function play(src,name='직접 재생',context={}) {\n  const dinoResumeVideo=$('#video'),dinoSourceDuration=playbackDuration();\n  const dinoRetarget=window.LilacDetailPlaybackInfo?.retargetProviderResumeTransfer(pendingProviderResume,currentPlaybackContext,context);\n  pendingProviderResume=dinoRetarget||window.LilacDetailPlaybackInfo?.providerResumeTransfer(currentPlaybackContext,context,Number(dinoResumeVideo.currentTime),dinoSourceDuration)||null;\n  pendingResumeSeconds=pendingProviderResume?null:(Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null);",
+        "function play(src,name='직접 재생',context={}) {\n  const dinoResumeEnabled=window.DinoPatchSettings?.get('patch01.crossProviderResume')!==false,dinoResumeVideo=$('#video'),dinoSourceDuration=playbackDuration();\n  const dinoRetarget=dinoResumeEnabled?window.LilacDetailPlaybackInfo?.retargetProviderResumeTransfer(pendingProviderResume,currentPlaybackContext,context):null;\n  pendingProviderResume=dinoResumeEnabled?(dinoRetarget||window.LilacDetailPlaybackInfo?.providerResumeTransfer(currentPlaybackContext,context,Number(dinoResumeVideo.currentTime),dinoSourceDuration)||null):null;\n  pendingResumeSeconds=pendingProviderResume?null:(Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null);",
     )?;
     replace_unique(
         app,
@@ -1702,7 +1784,7 @@ mod tests {
             BTreeMap::from([
                 (
                     "src/index.html".to_owned(),
-                    b"        <button class=\"nav\" data-view=\"search\"\n      <section id=\"historyView\"\n</head>".to_vec(),
+                    b"<head></head>\n        <button class=\"nav\" data-view=\"search\"\n      <section id=\"historyView\"\n        <button type=\"button\" role=\"tab\" data-settings-tab=\"about\" aria-selected=\"false\">about</button>\n          <section class=\"settings-group update-group\" data-settings-pane=\"about\" role=\"tabpanel\">about pane</section>\n  <script src=\"app.js\"></script>".to_vec(),
                 ),
                 (
                     "src/app.js".to_owned(),
@@ -1715,9 +1797,6 @@ mod tests {
             let mut base = base_changes();
             if set.contains(PatchId::IntegratedSearchProviderSwitch) {
                 base.insert("src/integrated-search.js".to_owned(), b"01 module".to_vec());
-                base.get_mut("src/index.html")
-                    .unwrap()
-                    .extend_from_slice(b"\n  <script src=\"app.js\"></script>");
                 base.get_mut("src/app.js")
                     .unwrap()
                     .extend_from_slice(b"\nwindow.LilacDetailPlaybackInfo?.crossProviderResumePosition?.();");
@@ -1738,9 +1817,25 @@ mod tests {
             let html = String::from_utf8(changes["src/index.html"].clone()).unwrap();
             let app = String::from_utf8(changes["src/app.js"].clone()).unwrap();
             let adult = set.contains(PatchId::AdultOnlyTab);
-            let has_ui_patch = adult || set.contains(PatchId::IntegratedSearchProviderSwitch);
+            let patch01 = set.contains(PatchId::IntegratedSearchProviderSwitch);
+            let patch03 = set.contains(PatchId::DoubleSpeedBuffering);
+            let has_dino_settings = adult || patch01 || patch03;
+            let has_ui_patch = adult || patch01;
             assert_eq!(html.contains("adult-catalog.css"), adult, "{}", set.id());
             assert_eq!(app.contains("adultCatalog"), adult, "{}", set.id());
+            assert_eq!(changes.contains_key("src/dino-settings.js"), has_dino_settings, "{}", set.id());
+            assert_eq!(html.contains("data-settings-tab=\"dino\""), has_dino_settings, "{}", set.id());
+            assert_eq!(html.contains("id=\"dinoPatchSettings\""), has_dino_settings, "{}", set.id());
+            assert_eq!(html.contains("<script src=\"dino-settings.js\"></script>"), has_dino_settings, "{}", set.id());
+            if has_dino_settings {
+                let pane = html.split("id=\"dinoPatchSettings\"").nth(1).unwrap();
+                assert_eq!(pane.contains("data-patch01=\"true\""), set.contains(PatchId::IntegratedSearchProviderSwitch), "{}", set.id());
+                assert_eq!(pane.contains("data-patch02=\"true\""), adult, "{}", set.id());
+                assert_eq!(pane.contains("data-patch03=\"true\""), patch03, "{}", set.id());
+                assert!(html.contains("aria-controls=\"dinoPatchSettings\""), "{}", set.id());
+                assert!(pane.contains("aria-labelledby=\"dinoPatchSettingsTab\""), "{}", set.id());
+                assert!(String::from_utf8(changes["src/dino-settings.js"].clone()).unwrap().contains("SETTINGS_KEY"));
+            }
             assert_eq!(
                 app.contains("main.__dinoMainScrollTracking=true;"),
                 has_ui_patch,
@@ -1751,6 +1846,12 @@ mod tests {
                 app.contains("main.__dinoMainScrollTop=0}"),
                 has_ui_patch,
                 "cached no-op scroll guard must be included only with Patch 01 or 02: {}",
+                set.id()
+            );
+            assert_eq!(
+                app.contains("dinoResumeEnabled=window.DinoPatchSettings"),
+                set.contains(PatchId::IntegratedSearchProviderSwitch),
+                "Patch 01 resume control must be wired only where the transfer code exists: {}",
                 set.id()
             );
             assert!(

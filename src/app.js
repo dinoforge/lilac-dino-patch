@@ -768,10 +768,12 @@ function renderAdultCatalog() {
   const manualCount=items.filter(item=>item.adultCatalogManual).length,automaticCount=items.length-manualCount;
   const allDiagnostics=sanitizeAdultCatalogMetadataDiagnostics([...adultCatalog.metadataDiagnostics,...adultCatalog.metadataRetryDiagnostics]);
   const diagnosticText=adultCatalogDiagnosticText(allDiagnostics);
+  const autoMetadataLookup=window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false;
   const metadataNotice=[adultCatalog.metadataRetryItems.size?`분류 정보 재확인 필요 ${adultCatalog.metadataRetryItems.size}개`:'',
     adultCatalog.metadataRetryOmittedCount?`저장 한도 밖 미저장 ${adultCatalog.metadataRetryOmittedCount}개`:'',
     adultCatalog.metadataRetryExpiredCount?`오래된 재확인 항목 ${adultCatalog.metadataRetryExpiredCount}개 제외`:'',
-    adultCatalog.metadataRetryPersistenceFailed?'재확인 목록 저장 실패 · 현재 실행 중에만 유지':'',diagnosticText].filter(Boolean).join(' · ');
+    adultCatalog.metadataRetryPersistenceFailed?'재확인 목록 저장 실패 · 현재 실행 중에만 유지':'',
+    autoMetadataLookup?'':'자동 조회 꺼짐 · 저장된 결과와 수동 재확인은 유지',diagnosticText].filter(Boolean).join(' · ');
   const status=$('#adultCatalogStatus');
   const busy=adultCatalog.loading||adultCatalog.metadataRetrying;
   status.setAttribute?.('aria-busy',String(busy));
@@ -820,34 +822,39 @@ async function loadAdultCatalogPage() {
     const page=await window.lilac.providerCatalog('reanime','',adultCatalog.offset);
     if(request!==adultCatalog.request)return;
     if(!Array.isArray(page?.data))throw new Error('Invalid catalog page');
-    let metadataResult;
-    try{
-      metadataResult=typeof window.lilac.adultCatalogMetadata==='function'
-        ?await window.lilac.adultCatalogMetadata(page.data):{available:false,records:[],diagnostics:[{code:'HTTP_REQUEST_FAILED',count:1}]};
-    }catch(error){
-      const failedCount=Math.max(1,page.data.length);
-      const rateLimit=normalizedAdultCatalogRateLimit(error,failedCount);
-      const reportedCode=typeof error?.code==='string'?error.code.toUpperCase():'';
-      const code=ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES.has(reportedCode)?reportedCode:'NETWORK_ERROR';
-      const rawStatus=Number(error?.httpStatus??error?.status??error?.statusCode);
-      metadataResult={available:false,records:[],diagnostics:[rateLimit||{
-        code,count:failedCount,phase:'request',
-        ...(Number.isInteger(rawStatus)&&rawStatus>=100&&rawStatus<=599?{httpStatus:rawStatus}:{})
-      }]};
+    const autoMetadataLookup=window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false;
+    let metadataResult={available:false,records:[],diagnostics:[]};
+    if(autoMetadataLookup){
+      try{
+        metadataResult=typeof window.lilac.adultCatalogMetadata==='function'
+          ?await window.lilac.adultCatalogMetadata(page.data):{available:false,records:[],diagnostics:[{code:'HTTP_REQUEST_FAILED',count:1}]};
+      }catch(error){
+        const failedCount=Math.max(1,page.data.length);
+        const rateLimit=normalizedAdultCatalogRateLimit(error,failedCount);
+        const reportedCode=typeof error?.code==='string'?error.code.toUpperCase():'';
+        const code=ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES.has(reportedCode)?reportedCode:'NETWORK_ERROR';
+        const rawStatus=Number(error?.httpStatus??error?.status??error?.statusCode);
+        metadataResult={available:false,records:[],diagnostics:[rateLimit||{
+          code,count:failedCount,phase:'request',
+          ...(Number.isInteger(rawStatus)&&rawStatus>=100&&rawStatus<=599?{httpStatus:rawStatus}:{})
+        }]};
+      }
     }
     if(request!==adultCatalog.request)return;
-    adultCatalog.metadataDiagnostics=sanitizeAdultCatalogMetadataDiagnostics(metadataResult?.diagnostics);
-    if(metadataResult?.available===true){
-      cacheAdultCatalogMetadata(metadataResult.records,{revalidated:metadataResult.revalidated});
-      if(Array.isArray(metadataResult.retryWorkKeys))rememberAdultCatalogMetadataRetryItems(page.data,metadataResult.retryWorkKeys);
-    }else rememberAdultCatalogMetadataRetryItems(page.data,
-      Array.isArray(metadataResult?.retryWorkKeys)?metadataResult.retryWorkKeys:null);
-    if(adultCatalog.metadataRetryItems.size===0)adultCatalog.metadataRetryDiagnostics=[];
-    else if(adultCatalog.metadataDiagnostics.length){
-      const diagnostics=previousRetryCount===0?[]:adultCatalog.metadataRetryDiagnostics;
-      adultCatalog.metadataRetryDiagnostics=sanitizeAdultCatalogMetadataDiagnostics([...diagnostics,...adultCatalog.metadataDiagnostics]);
+    if(autoMetadataLookup&&window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false){
+      adultCatalog.metadataDiagnostics=sanitizeAdultCatalogMetadataDiagnostics(metadataResult?.diagnostics);
+      if(metadataResult?.available===true){
+        cacheAdultCatalogMetadata(metadataResult.records,{revalidated:metadataResult.revalidated});
+        if(Array.isArray(metadataResult.retryWorkKeys))rememberAdultCatalogMetadataRetryItems(page.data,metadataResult.retryWorkKeys);
+      }else rememberAdultCatalogMetadataRetryItems(page.data,
+        Array.isArray(metadataResult?.retryWorkKeys)?metadataResult.retryWorkKeys:null);
+      if(adultCatalog.metadataRetryItems.size===0)adultCatalog.metadataRetryDiagnostics=[];
+      else if(adultCatalog.metadataDiagnostics.length){
+        const diagnostics=previousRetryCount===0?[]:adultCatalog.metadataRetryDiagnostics;
+        adultCatalog.metadataRetryDiagnostics=sanitizeAdultCatalogMetadataDiagnostics([...diagnostics,...adultCatalog.metadataDiagnostics]);
+      }
+      persistAdultCatalogMetadataRetryState();
     }
-    persistAdultCatalogMetadataRetryState();
     const verifiedMetadata=readAdultCatalogMetadata();
     let newIds=0;
     for(const item of page.data){
@@ -1031,6 +1038,23 @@ $('#adultCatalogRetryNext').onclick=()=>{
 $('#adultCatalogMetadataRetrySelected').onclick=()=>retryAdultCatalogMetadata([...adultCatalog.metadataRetrySelection]);
 $('#adultCatalogSearch').oninput=renderAdultCatalog;
 $('#adultCatalogSort').onchange=renderAdultCatalog;
+
+const dinoSettingsRuntimeState={autoMetadataLookupEnabled:window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false};
+function handleDinoSettingsChange(snapshot){
+  const enabled=snapshot?.patch02?.autoMetadataLookup!==false;
+  if(enabled===dinoSettingsRuntimeState.autoMetadataLookupEnabled)return false;
+  dinoSettingsRuntimeState.autoMetadataLookupEnabled=enabled;
+  if(!$('#adultCatalogView')?.classList?.contains('active'))return true;
+  if(enabled){
+    adultCatalog.offset=0;
+    adultCatalog.done=false;
+    adultCatalog.started=false;
+    adultCatalog.seen.clear();
+    void loadAdultCatalogPage();
+  }else renderAdultCatalog();
+  return true;
+}
+window.DinoPatchSettings?.subscribe?.(handleDinoSettingsChange);
 
 function adultCatalogMetadataRetrySnapshot(item) {
   const identity=adultCatalogIdentity(item);
@@ -1663,6 +1687,7 @@ function applyIntegratedSearchResult(result){
   const items=Array.isArray(result?.items)?result.items:[];
   for(const item of items)rememberAnime(item);
   currentSearchStatuses=Array.isArray(result?.statuses)?result.statuses:[];searchGroupsByKey.clear();
+  window.DinoPatchSettings?.recordProviderStatuses?.(currentSearchStatuses);
   if(state.contentSourceMode!=='integrated'){
     currentSearchGroups=[];hideIntegratedSearchFilters();renderCards('#searchGrid',items);
     const status=currentSearchStatuses.find(value=>value.provider===state.source),issue=status?.state==='failed'?' · 검색 실패':status?.state==='partial'?' · 일부 검색 실패':status?.state==='skipped'?' · 검색 생략':'';
@@ -1744,7 +1769,8 @@ async function doSearch(query) {
       localSearch:searchKoreanCatalog
     };
     const first=await LilacIntegratedSearch.searchProviders({...searchOptions,query});if(token!==doSearch.token)return;
-    const missingProviders=LilacIntegratedSearch.providersNeedingTitleVariants(first,searchOptions.providers,query);
+    const titleVariantSearch=window.DinoPatchSettings?.get('patch01.titleVariantSearch')!==false;
+    const missingProviders=titleVariantSearch?LilacIntegratedSearch.providersNeedingTitleVariants(first,searchOptions.providers,query):[];
     if(!missingProviders.length){applyIntegratedSearchResult(first);return}
     $('#searchStatus').textContent+=' · 다른 제목 표기 준비 중';
     const variantData=typeof window.lilac.titleVariantEvidence==='function'

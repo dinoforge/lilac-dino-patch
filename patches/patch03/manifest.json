@@ -47,7 +47,7 @@
     {
       "source": "src/integrated-search.js",
       "destination": "src/integrated-search.js",
-      "sha256": "B498A2D00FC1F208CB01E9A5413033047A1E759810EC7204B1EDF493D5810FE1"
+      "sha256": "339891B265513A5B0C6BC7A61078CD38113F50853FB48D5B450335EC44138674"
     },
     {
       "source": "electron/dino-korean-search.cjs",
@@ -67,7 +67,7 @@
     {
       "source": "patches/patch03/patch03-bridge.js",
       "destination": "src/patch03-bridge.js",
-      "sha256": "9EC305E5C28664051F4333B59C33F74A28482E4B0F620EC78F74B9092C71D634"
+      "sha256": "20C9CE642D954A56BDFF7C6AE6B816047AB00DC4C6B3C1A7AC9AB770323F7960"
     },
     {
       "source": "src/dino-sqlite-sync.js",
