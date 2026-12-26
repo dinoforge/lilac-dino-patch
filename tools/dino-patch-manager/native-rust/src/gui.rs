@@ -2111,6 +2111,7 @@ impl DinoUi {
             details.label("등록 기준: 사용자 요청 또는 공식 LilacAnime 원본에서 재현된 결함");
             details.label("등록 전 확인: 적용 구조, 의존성·충돌, 수정 전후 검사, 공식 해결 기준 및 복원 조건");
             details.label("ASAR 수정은 관리자 공통 트랜잭션으로 적용·제거해야 합니다. 런타임 토글은 제공하지 않습니다.");
+            details.label("현재 관리자 GUI에는 Patch 03 모듈 선택·적용 버튼이 없습니다.");
             details.label("설치 호환 및 실제 활성 상태는 선택한 설치본의 구조·ledger 검사에서 판정합니다.");
             let modules = module_details["registeredModules"]
                 .as_array()

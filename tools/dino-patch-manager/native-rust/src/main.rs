@@ -18,6 +18,7 @@ mod updater_engine;
 mod gui;
 
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::io;
 use std::path::PathBuf;
@@ -81,13 +82,35 @@ fn status_json(value: transaction::Status) -> Value {
             "state":item.state,
             "reason":item.reason,
             "changedFiles":item.changed_files
-        })).collect::<Vec<_>>()
+        })).collect::<Vec<_>>(),
+        "requestModuleCliSelectionAvailable": !cfg!(feature = "gui")
     })
+}
+
+fn parse_request_module_ids(value: &str) -> std::result::Result<BTreeSet<String>, &'static str> {
+    let mut ids = BTreeSet::new();
+    for id in value.split(',').map(str::trim) {
+        if !id.starts_with("dino.patch03.module.")
+            || id.len() > 96
+            || !id.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'.' || byte == b'-'
+            })
+        {
+            return Err("Patch 03 모듈 ID 목록이 올바르지 않습니다.");
+        }
+        if !ids.insert(id.to_owned()) {
+            return Err("Patch 03 모듈 ID가 중복됐습니다.");
+        }
+    }
+    if ids.is_empty() {
+        return Err("선택할 Patch 03 모듈 ID를 지정하세요.");
+    }
+    Ok(ids)
 }
 
 fn execute(args: &[String]) -> Result<Value> {
     if args.is_empty() {
-        return Err(fail("Usage: dino-native-manager <info|inspect|startup|apply|apply-selection|uninstall|review|recover|backups|restore|discover|diagnostics|inspect-update-metadata|export-combined-preview|verify-combined-preview|export-selection-preview> ..."));
+        return Err(fail("Usage: dino-native-manager <info|inspect|startup|apply|apply-selection|apply-selection-modules|uninstall|review|recover|backups|restore|discover|diagnostics|inspect-update-metadata|export-combined-preview|verify-combined-preview|export-selection-preview> ..."));
     }
     let command=args[0].as_str();
     if command == "verify-combined-preview" {
@@ -199,6 +222,22 @@ fn execute(args: &[String]) -> Result<Value> {
             let set = patch_set::PatchSet::parse_id(&args[2]).map_err(fail)?;
             Ok(status_json(transaction::apply_selection(&path, set, true)?))
         },
+        "apply-selection-modules" => {
+            if args.len() != 4 {
+                return Err(fail("Usage: dino-native-manager apply-selection-modules <install-root> <01|02|01+02> <module-id[,module-id...]>"));
+            }
+            let set = patch_set::PatchSet::parse_id(&args[2]).map_err(fail)?;
+            let module_selection = parse_request_module_ids(&args[3]).map_err(fail)?;
+            let registry = patch03_registry::production_registry();
+            Ok(status_json(transaction::apply_selection_with_request_modules(
+                &path,
+                set,
+                true,
+                &registry,
+                &module_selection,
+                &std::collections::BTreeMap::new(),
+            )?))
+        },
         "uninstall" => Ok(status_json(transaction::uninstall(&path)?)),
         "review" => Ok(status_json(transaction::review_recovery(&path)?)),
         "recover" => Ok(status_json(transaction::recover(&path)?)),
@@ -305,10 +344,10 @@ fn main() {
 mod tests {
     use super::{
         flatten_manager_probe_result, has_unexpected_gui_arguments, is_gui_invocation,
-        status_json,
-        run_bounded_worker,
+        parse_request_module_ids, run_bounded_worker, status_json,
     };
     use crate::transaction;
+    use std::collections::BTreeSet;
 
     #[test]
     fn bounded_worker_runs_task_on_named_thread() {
@@ -346,12 +385,23 @@ mod tests {
     }
 
     #[test]
-    fn manager_status_reports_empty_patch03_request_registry_separately_from_legacy_flix() {
+    fn manager_status_reports_verified_patch03_modules_separately_from_legacy_flix() {
         let status = status_json(transaction::Status::new("UNPATCHED", "0.5.67", "read-only"));
-        assert_eq!(status["requestModules"]["status"], "NOT_REQUIRED");
-        assert_eq!(status["requestModules"]["registeredModuleCount"], 0);
+        assert_eq!(status["requestModules"]["status"], "VERIFIED_FIX_MODULES_REGISTERED");
+        assert_eq!(status["requestModules"]["registeredModuleCount"], 1);
         assert_eq!(status["requestModules"]["newInstallEnabled"], false);
+        assert_eq!(status["requestModuleCliSelectionAvailable"], !cfg!(feature = "gui"));
+        assert_eq!(status["requestModules"]["managerModuleSelectionAvailable"], false);
         assert_eq!(status["requestModules"]["legacyFlixRecords"], "PRESERVED_SEPARATELY");
+    }
+
+    #[test]
+    fn request_module_cli_selection_parser_rejects_duplicates_and_non_module_ids() {
+        let id = "dino.patch03.module.remote-focus-mutation-scope";
+        assert_eq!(parse_request_module_ids(id).unwrap(), BTreeSet::from([id.into()]));
+        assert!(parse_request_module_ids("").is_err());
+        assert!(parse_request_module_ids(&format!("{id},{id}")).is_err());
+        assert!(parse_request_module_ids("src/player.js").is_err());
     }
 
     #[test]
