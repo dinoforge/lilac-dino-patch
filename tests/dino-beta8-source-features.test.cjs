@@ -850,6 +850,11 @@ test('adult catalog retry queue renders bounded selectable entries and retries o
   vm.runInContext(`for(let index=0;index<90;index++){const id=index<3?['a','b','c'][index]:'queued-'+index,title=index<3?['장송의 프리렌','프리렌 2기','다른 작품'][index]:'기타 작품 '+index,item={provider:'reanime',id,mal_id:'reanime:'+id,title};adultCatalog.metadataRetryItems.set(item.mal_id,item);adultCatalog.metadataRetrySavedAt.set(item.mal_id,1);}`,vmContext);
   assert.match(readRenderer('src/index.html'),/id="adultCatalogRetryQueueEmpty"[^>]*role="status"[^>]*aria-live="polite"/,'the packaged filtered-empty message is exposed as a live status');
   assert.match(readRenderer('src/adult-catalog.css'),/\.adult-catalog-retry-empty\[hidden\]\{display:none\}/,'the package hides the live status when there are matching results');
+  const retryMarkup=readRenderer('src/index.html');
+  const retryToolbar=retryMarkup.match(/<div class="adult-catalog-retry-toolbar">([\s\S]*?)<\/div>/)?.[1]||'';
+  assert.match(retryToolbar,/id="adultCatalogMetadataRetrySelected"/,'selected retry stays beside selection controls instead of below the paged list');
+  assert.match(retryMarkup,/id="adultCatalogMetadataRetrySelected"[^>]*aria-describedby="adultCatalogRetrySelectionCount adultCatalogRetryQueueSummary"/,'the action is associated with the current selection count and queue context');
+  assert.match(readRenderer('src/adult-catalog.css'),/\.adult-catalog-retry-toolbar span\{width:100%;margin-left:0\}[\s\S]*?#adultCatalogView #adultCatalogMetadataRetrySelected\{width:100%\}/,'the selected retry action remains reachable as a full-width control on narrow windows');
   vm.runInContext("renderAdultCatalogRetryQueue('')",vmContext);
   const list=$('#adultCatalogRetryQueueList');
   assert.equal(list.children.length,80,'the retry panel bounds DOM rows for long queues');

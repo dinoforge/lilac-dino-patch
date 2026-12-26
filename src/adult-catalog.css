@@ -142,8 +142,9 @@
   #adultCatalogView .adult-catalog-retry-list{grid-template-columns:minmax(0,1fr);max-height:240px}
   #adultCatalogView .adult-catalog-retry-toolbar{gap:6px}
   #adultCatalogView .adult-catalog-retry-toolbar span{width:100%;margin-left:0}
+  #adultCatalogView #adultCatalogMetadataRetrySelected{width:100%}
 }
-#adultCatalogView #adultCatalogMetadataRetrySelected{min-height:40px;margin-top:4px}
+#adultCatalogView #adultCatalogMetadataRetrySelected{box-sizing:border-box;min-height:36px;margin:0;padding:6px 12px;font-size:12px;white-space:nowrap}
 #adultCatalogView .adult-catalog-retry-empty{margin:0;padding:9px 2px;color:var(--muted);font-size:12px;line-height:1.5}
 #adultCatalogView .adult-catalog-retry-empty[hidden]{display:none}
 #adultCatalogView #adultCatalogMore,
