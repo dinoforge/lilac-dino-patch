@@ -115,12 +115,14 @@ fn require_regular_file(path: &Path, expected_parent: Option<&Path>) -> Result<(
     Ok(())
 }
 
-fn approved_candidate_directory(repo: &Path, project_root: &Path, id: &str) -> Result<PathBuf> {
+fn approved_candidate_directory(project_root: &Path, id: &str) -> Result<PathBuf> {
     let path = match id {
         "01" => project_root
-            .join("validation-evidence/v0.2.4-current-registered-candidates-20261222/01"),
-        "02" => repo.join("../../../validation-evidence/v0.2.4-retry-empty-state-candidates-20261222/02-registered"),
-        "01+02" => repo.join("../../../validation-evidence/v0.2.4-retry-empty-state-candidates-20261222/01+02-registered"),
+            .join("validation-evidence/v0.2.4-adult-retry-44-registered-candidates-20261226/01"),
+        "02" => project_root
+            .join("validation-evidence/v0.2.4-adult-retry-44-registered-candidates-20261226/02"),
+        "01+02" => project_root
+            .join("validation-evidence/v0.2.4-adult-retry-44-registered-candidates-20261226/01+02"),
         _ => return Err(fail(format!("unsupported isolated candidate id: {id}"))),
     };
     Ok(path)
@@ -525,7 +527,7 @@ fn official_v067_isolated_candidates_apply_transition_and_restore_through_common
             "01+02" => "DINO_V067_VALIDATION_PREVIEW_0102",
             _ => unreachable!(),
         };
-        let approved_dir = approved_candidate_directory(&repo, &project_root, id)?;
+        let approved_dir = approved_candidate_directory(&project_root, id)?;
         let requested_dir = std::env::var_os(override_name)
             .map(PathBuf::from)
             .unwrap_or_else(|| approved_dir.clone());

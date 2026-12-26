@@ -115,11 +115,11 @@
 #adultCatalogView .adult-catalog-retry-content{padding:0 14px 14px}
 #adultCatalogView .adult-catalog-retry-summary{margin:0 0 9px;color:var(--muted);font-size:12px;line-height:1.5}
 #adultCatalogView .adult-catalog-retry-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:5px 12px;margin-bottom:9px}
-#adultCatalogView .adult-catalog-retry-toolbar button{min-height:36px;padding:6px 9px;font:inherit;font-size:12px}
+#adultCatalogView .adult-catalog-retry-toolbar button{min-height:44px;padding:8px 9px;font:inherit;font-size:12px}
 #adultCatalogView .adult-catalog-retry-toolbar span{margin-left:auto;color:var(--muted);font-size:12px}
 #adultCatalogView .adult-catalog-retry-paging{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px 12px;margin:8px 0 12px}
 #adultCatalogView .adult-catalog-retry-paging[hidden]{display:none}
-#adultCatalogView .adult-catalog-retry-paging button{min-width:72px;min-height:38px;padding:6px 12px;font:inherit;font-size:12px}
+#adultCatalogView .adult-catalog-retry-paging button{min-width:72px;min-height:44px;padding:8px 12px;font:inherit;font-size:12px}
 #adultCatalogView .adult-catalog-retry-paging button:disabled{opacity:.48;cursor:not-allowed}
 #adultCatalogView .adult-catalog-retry-paging span{min-width:84px;text-align:center;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 #adultCatalogView .adult-catalog-retry-paging :focus-visible{outline:2px solid var(--lilac);outline-offset:2px;border-radius:7px}
@@ -144,7 +144,7 @@
   #adultCatalogView .adult-catalog-retry-toolbar span{width:100%;margin-left:0}
   #adultCatalogView #adultCatalogMetadataRetrySelected{width:100%}
 }
-#adultCatalogView #adultCatalogMetadataRetrySelected{box-sizing:border-box;min-height:36px;margin:0;padding:6px 12px;font-size:12px;white-space:nowrap}
+#adultCatalogView #adultCatalogMetadataRetrySelected{box-sizing:border-box;min-height:44px;margin:0;padding:8px 12px;font-size:12px;white-space:nowrap}
 #adultCatalogView .adult-catalog-retry-empty{margin:0;padding:9px 2px;color:var(--muted);font-size:12px;line-height:1.5}
 #adultCatalogView .adult-catalog-retry-empty[hidden]{display:none}
 #adultCatalogView #adultCatalogMore,
