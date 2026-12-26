@@ -116,6 +116,28 @@ fn require_regular_file(path: &Path, expected_parent: Option<&Path>) -> Result<(
 }
 
 fn approved_candidate_directory(project_root: &Path, id: &str) -> Result<PathBuf> {
+    if let Some(root) = std::env::var_os("DINO_V067_VALIDATION_CANDIDATES_ROOT") {
+        let root = PathBuf::from(root);
+        if !root.is_absolute()
+            || root
+                .components()
+                .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+            || path_has_reparse_point(&root)?
+        {
+            return Err(fail(
+                "registered candidate root must be an absolute non-reparse path without dot components",
+            ));
+        }
+        let evidence_root = project_root.join("validation-evidence").canonicalize()?;
+        let canonical = root.canonicalize()?;
+        if canonical == evidence_root || !canonical.starts_with(&evidence_root) {
+            return Err(fail("registered candidate root must stay below validation-evidence"));
+        }
+        return match id {
+            "01" | "02" | "01+02" => Ok(canonical.join(id)),
+            _ => Err(fail(format!("unsupported isolated candidate id: {id}"))),
+        };
+    }
     let path = match id {
         "01" => project_root
             .join("validation-evidence/v0.2.4-adult-retry-44-registered-candidates-20261226/01"),

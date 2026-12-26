@@ -1061,41 +1061,64 @@
         }
       }
       if (missing.length) {
-        let variantData = { terms: [], evidence: [] };
-        if (typeof window.lilac.titleVariantEvidence === 'function') {
-          try {
-            const received = await window.lilac.titleVariantEvidence(query, { signal: searchController.signal });
-            if (received && typeof received === 'object') variantData = {
-              terms: Array.isArray(received.terms) ? received.terms : [],
-              evidence: Array.isArray(received.evidence) ? received.evidence : []
-            };
-          } catch { /* Fall back to the legacy title-only API. */ }
-        }
-        if (sequence !== searchSequence || searchController.signal.aborted) return;
-        if (!variantData.terms.length && typeof window.lilac.titleVariants === 'function') {
-          try {
-            const received = await window.lilac.titleVariants(query, { signal: searchController.signal });
-            if (Array.isArray(received)) variantData.terms = received;
-          } catch { /* Original aliases remain usable. */ }
-        }
-        if (sequence !== searchSequence || searchController.signal.aborted) return;
-        const nativeTitles = reference?.sourceItems?.flatMap(item => {
-          const stored = workIndex.find(item);
-          return [item.title, item.title_english, item.title_japanese, item.title_native,
-            item.title_romaji, item.romaji, ...(Array.isArray(item.synonyms) ? item.synonyms : []),
-            stored?.titles?.ko, stored?.titles?.en, stored?.titles?.ja,
-            ...(stored?.names || [])];
-        }) || [];
-        const terms = api.titleVariantTerms({ query, displayTitles: nativeTitles,
-          variants: variantData.terms, limit: 3 });
-        const sourceEvidence = api.sourceTitleVariantEvidence?.(
-          reference?.sourceItems || [], terms, nativeTitles
-        ) || [];
-        if (terms.length) {
-          const extra = await api.searchProviders({ ...options, providers: missing, query: '', terms,
-            titleVariantEvidence: [...variantData.evidence, ...sourceEvidence] });
+        const settingPath = 'patch01.titleVariantSearch';
+        const settingRevision = window.DinoPatchSettings?.revision?.(settingPath) || 0;
+        const fallbackController = new AbortController();
+        const abortFallback = () => fallbackController.abort();
+        const unsubscribe = window.DinoPatchSettings?.subscribe?.(() => {
+          if ((window.DinoPatchSettings?.revision?.(settingPath) || 0) !== settingRevision) abortFallback();
+        });
+        searchController.signal.addEventListener('abort', abortFallback, { once: true });
+        try {
+          let variantData = { terms: [], evidence: [] };
+          if (typeof window.lilac.titleVariantEvidence === 'function') {
+            try {
+              const received = await window.lilac.titleVariantEvidence(query, { signal: fallbackController.signal });
+              if (received && typeof received === 'object') variantData = {
+                terms: Array.isArray(received.terms) ? received.terms : [],
+                evidence: Array.isArray(received.evidence) ? received.evidence : []
+              };
+            } catch { /* Keep the primary provider results if title evidence is unavailable. */ }
+          }
           if (sequence !== searchSequence || searchController.signal.aborted) return;
-          result = api.mergeSearchResults(result, extra);
+          const settingStillCurrent = () => !fallbackController.signal.aborted
+            && (window.DinoPatchSettings?.revision?.(settingPath) || 0) === settingRevision
+            && window.DinoPatchSettings?.get(settingPath) !== false;
+          if (settingStillCurrent() && !variantData.terms.length && typeof window.lilac.titleVariants === 'function') {
+            try {
+              const received = await window.lilac.titleVariants(query, { signal: fallbackController.signal });
+              if (Array.isArray(received)) variantData.terms = received;
+            } catch { /* Original provider results remain usable. */ }
+          }
+          if (sequence !== searchSequence || searchController.signal.aborted) return;
+          if (settingStillCurrent()) {
+            const nativeTitles = reference?.sourceItems?.flatMap(item => {
+              const stored = workIndex.find(item);
+              return [item.title, item.title_english, item.title_japanese, item.title_native,
+                item.title_romaji, item.romaji, ...(Array.isArray(item.synonyms) ? item.synonyms : []),
+                stored?.titles?.ko, stored?.titles?.en, stored?.titles?.ja,
+                ...(stored?.names || [])];
+            }) || [];
+            const terms = api.titleVariantTerms({ query, displayTitles: nativeTitles,
+              variants: variantData.terms, limit: 3 });
+            const sourceEvidence = api.sourceTitleVariantEvidence?.(
+              reference?.sourceItems || [], terms, nativeTitles
+            ) || [];
+            if (terms.length && settingStillCurrent()) {
+              try {
+                const extra = await api.searchProviders({ ...options, signal: fallbackController.signal,
+                  providers: missing, query: '', terms, titleVariantEvidence: [...variantData.evidence, ...sourceEvidence] });
+                if (sequence !== searchSequence || searchController.signal.aborted) return;
+                if (settingStillCurrent()) result = api.mergeSearchResults(result, extra);
+              } catch {
+                if (sequence !== searchSequence || searchController.signal.aborted) return;
+                // A failed or cancelled title fallback must not discard the primary search results.
+              }
+            }
+          }
+        } finally {
+          searchController.signal.removeEventListener('abort', abortFallback);
+          unsubscribe?.();
         }
       }
       if (sequence === searchSequence && !searchController.signal.aborted) {
@@ -2026,9 +2049,18 @@
     getSelectedProvider: selectedProvider,
     getWorkIndexStats: () => workIndex.stats(),
     clearSearchCache: () => {
+      const cancelled = Boolean(activeSearchController);
+      if (activeSearchController) {
+        activeSearchController.abort();
+        activeSearchController = null;
+        searchSequence++;
+        const status = document.querySelector('#searchStatus');
+        if (status) status.textContent = '검색 결과 캐시를 비우며 진행 중 검색을 취소했습니다.';
+      }
       const result = workIndex.clearSearchResults?.();
       if (!result) return { ok: false, reason: '검색 캐시 연결을 사용할 수 없습니다.' };
       return { ok: result.saved === true, cleared: result.cleared,
+        cancelled,
         reason: result.saved ? '' : '검색 결과 스냅샷을 저장소에서 제거하지 못했습니다.' };
     },
     getEpisodeRefreshStatus: () => ({ paused:episodePaused,busy:episodeBusy,queued:episodeQueue.length,
@@ -2090,6 +2122,7 @@
     },
     getSearchDiagnostics: () => resultStatuses.map(item => ({
       provider: item.provider, state: item.state, results: item.resultCount,
+      attempts: item.attempts || 0, successes: item.successes || 0, failures: item.failures || 0,
       pages: item.pages || 0, pageLimitReached: !!item.pageLimitReached
     })),
     getSearchSnapshot: () => resultGroups.map(group => ({

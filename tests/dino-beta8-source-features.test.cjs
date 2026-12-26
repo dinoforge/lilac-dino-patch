@@ -599,7 +599,7 @@ test('disabling automatic catalog lookup during an in-flight request preserves c
 });
 
 test('re-enabling automatic metadata lookup refreshes the active catalog without resetting user decisions', () => {
-  const start=app.indexOf('function handleDinoSettingsChange(');
+  const start=app.indexOf('function refreshAdultCatalogForDinoSettings(');
   const end=app.indexOf('\nwindow.DinoPatchSettings?.subscribe?.(handleDinoSettingsChange);',start);
   assert.ok(start>=0&&end>start);
   const settingsState={autoMetadataLookupEnabled:false};
@@ -610,8 +610,8 @@ test('re-enabling automatic metadata lookup refreshes the active catalog without
   const view={classList:{contains:name=>name==='active'}};
   let loadCalls=0,renderCalls=0;
   const context={$:selector=>selector==='#adultCatalogView'?view:null,adultCatalog,dinoSettingsRuntimeState:settingsState,
-    loadAdultCatalogPage(){loadCalls++;},renderAdultCatalog(){renderCalls++;}};
-  const handle=vm.runInNewContext(`(${app.slice(start,end).trim()})`,context);
+    cancelAdultCatalogPage(){},loadAdultCatalogPage(){loadCalls++;},renderAdultCatalog(){renderCalls++;}};
+  const {handleDinoSettingsChange:handle}=vm.runInNewContext(`${app.slice(start,end).trim()};({handleDinoSettingsChange})`,context);
   assert.equal(handle({patch02:{autoMetadataLookup:true}}),true);
   assert.equal(loadCalls,1);
   assert.equal(adultCatalog.offset,0);
@@ -623,6 +623,44 @@ test('re-enabling automatic metadata lookup refreshes the active catalog without
   assert.equal(handle({patch02:{autoMetadataLookup:false}}),true);
   assert.equal(renderCalls,1,'disabling immediately refreshes visible status without another lookup');
   assert.equal(loadCalls,1);
+});
+
+test('automatic lookup toggles during a manual retry queue only the latest post-retry refresh', () => {
+  const start=app.indexOf('function refreshAdultCatalogForDinoSettings(');
+  const end=app.indexOf('\nwindow.DinoPatchSettings?.subscribe?.(handleDinoSettingsChange);',start);
+  assert.ok(start>=0&&end>start);
+  const settingsState={autoMetadataLookupEnabled:false,autoRefreshAfterManualRetry:false};
+  const selected=new Set(['reanime:manual-include','reanime:manual-exclude']);
+  const queue=new Map([['reanime:queued',{title:'keep'}]]);
+  const adultCatalog={loading:false,metadataRetrying:true,offset:36,done:true,started:true,seen:new Set(['reanime:old']),
+    items:new Map(),metadataRetryItems:queue,metadataRetrySelection:selected};
+  const view={classList:{contains:name=>name==='active'}};
+  let loadCalls=0,renderCalls=0,cancelCalls=0;
+  const context={$:selector=>selector==='#adultCatalogView'?view:null,adultCatalog,dinoSettingsRuntimeState:settingsState,
+    cancelAdultCatalogPage(){cancelCalls++;},
+    loadAdultCatalogPage(){loadCalls++;},renderAdultCatalog(){renderCalls++;}};
+  const {handleDinoSettingsChange:handle,refreshAdultCatalogForDinoSettings:refresh}=vm.runInNewContext(
+    `${app.slice(start,end).trim()};({handleDinoSettingsChange,refreshAdultCatalogForDinoSettings})`,context);
+
+  handle({patch02:{autoMetadataLookup:true}});
+  assert.equal(settingsState.autoRefreshAfterManualRetry,true);
+  handle({patch02:{autoMetadataLookup:false}});
+  assert.equal(settingsState.autoRefreshAfterManualRetry,false);
+  handle({patch02:{autoMetadataLookup:true}});
+  assert.equal(settingsState.autoRefreshAfterManualRetry,true);
+  assert.equal(loadCalls,0,'setting changes do not overlap or cancel the manual recheck');
+  assert.equal(cancelCalls,0,'setting changes do not cancel the active manual retry');
+  assert.equal(adultCatalog.metadataRetryItems,queue);
+  assert.equal(adultCatalog.metadataRetrySelection,selected);
+
+  adultCatalog.metadataRetrying=false;
+  settingsState.autoRefreshAfterManualRetry=false;
+  assert.equal(refresh(),true);
+  assert.equal(loadCalls,1,'one refreshed catalog load starts after the manual recheck finishes');
+  assert.equal(cancelCalls,1,'the completed manual retry is followed by one fresh catalog page');
+  assert.equal(adultCatalog.items.size,0);
+  assert.equal(adultCatalog.metadataRetryItems,queue);
+  assert.equal(adultCatalog.metadataRetrySelection,selected);
 });
 
 test('recorded Frieren identity stays non-Hentai while a synthetic positive survives storage reload into the catalog renderer', async () => {

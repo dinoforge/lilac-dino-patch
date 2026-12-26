@@ -1004,6 +1004,10 @@ async function retryAdultCatalogMetadata(workKeys=null) {
     adultCatalog.metadataRetryTotal=0;
     adultCatalog.metadataRetryCompleted=0;
     renderAdultCatalog();
+    if(dinoSettingsRuntimeState.autoRefreshAfterManualRetry){
+      dinoSettingsRuntimeState.autoRefreshAfterManualRetry=false;
+      refreshAdultCatalogForDinoSettings();
+    }
   }
 }
 
@@ -1039,19 +1043,39 @@ $('#adultCatalogMetadataRetrySelected').onclick=()=>retryAdultCatalogMetadata([.
 $('#adultCatalogSearch').oninput=renderAdultCatalog;
 $('#adultCatalogSort').onchange=renderAdultCatalog;
 
-const dinoSettingsRuntimeState={autoMetadataLookupEnabled:window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false};
+const dinoSettingsRuntimeState={autoMetadataLookupEnabled:window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false,autoRefreshAfterManualRetry:false};
+function refreshAdultCatalogForDinoSettings(){
+  if(!$('#adultCatalogView')?.classList?.contains('active'))return false;
+  if(adultCatalog.metadataRetrying){
+    dinoSettingsRuntimeState.autoRefreshAfterManualRetry=dinoSettingsRuntimeState.autoMetadataLookupEnabled;
+    renderAdultCatalog();
+    return true;
+  }
+  cancelAdultCatalogPage();
+  adultCatalog.offset=0;
+  adultCatalog.done=false;
+  adultCatalog.started=false;
+  adultCatalog.seen.clear();
+  void loadAdultCatalogPage();
+  return true;
+}
 function handleDinoSettingsChange(snapshot){
   const enabled=snapshot?.patch02?.autoMetadataLookup!==false;
   if(enabled===dinoSettingsRuntimeState.autoMetadataLookupEnabled)return false;
   dinoSettingsRuntimeState.autoMetadataLookupEnabled=enabled;
   if(!$('#adultCatalogView')?.classList?.contains('active'))return true;
-  if(enabled){
-    adultCatalog.offset=0;
-    adultCatalog.done=false;
-    adultCatalog.started=false;
-    adultCatalog.seen.clear();
-    void loadAdultCatalogPage();
-  }else renderAdultCatalog();
+  if(adultCatalog.metadataRetrying){
+    dinoSettingsRuntimeState.autoRefreshAfterManualRetry=enabled;
+    renderAdultCatalog();
+    return true;
+  }
+  if(!enabled&&!adultCatalog.loading){
+    dinoSettingsRuntimeState.autoRefreshAfterManualRetry=false;
+    renderAdultCatalog();
+    return true;
+  }
+  dinoSettingsRuntimeState.autoRefreshAfterManualRetry=false;
+  refreshAdultCatalogForDinoSettings();
   return true;
 }
 window.DinoPatchSettings?.subscribe?.(handleDinoSettingsChange);

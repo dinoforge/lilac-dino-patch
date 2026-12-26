@@ -205,6 +205,34 @@ test('Korean search retries an integrated provider with verified title variants 
   assert.equal(rendered.some(group=>group.sourceItems?.some(source=>source.id==='fallback-noise')),false,
     'unrelated fallback rows remain filtered');
 });
+test('disabling title variants during an in-flight fallback prevents stale provider requests',async()=>{
+  const app=harness();
+  let enabled=true,revision=0,variantsStarted=false,resolveVariants;
+  const listeners=new Set();
+  app.window.DinoPatchSettings={
+    get:path=>path==='patch01.titleVariantSearch'?enabled:undefined,
+    revision:path=>path==='patch01.titleVariantSearch'?revision:0,
+    subscribe:listener=>{listeners.add(listener);return()=>listeners.delete(listener);}
+  };
+  app.window.lilac.catalogKoreanSearch=async provider=>provider==='reanime'?[app.home]:[];
+  app.window.lilac.titleVariants=async(_query,{signal}={})=>{
+    variantsStarted=true;
+    return new Promise(resolve=>{resolveVariants=()=>resolve(['Late title must not be searched']);signal?.addEventListener('abort',()=>{}, {once:true});});
+  };
+  const pending=app.window.doSearch('일본어 한글 제목');
+  for(let attempt=0;attempt<12&&!variantsStarted;attempt++)await settle();
+  assert.equal(variantsStarted,true,'a missing integrated provider reached the title-variant fallback');
+  enabled=false;revision++;
+  for(const listener of listeners)listener({patch01:{titleVariantSearch:false}});
+  assert.equal(app.window.DinoPatchSettings.revision('patch01.titleVariantSearch'),1);
+  resolveVariants();
+  await pending;
+  assert.equal(app.calls.search.some(call=>call.query==='Late title must not be searched'),false,
+    'a title variant returned after the setting changed is never sent to a provider');
+  assert.ok(app.calls.render.at(-1)?.items.some(group=>group.sourceItems?.some(source=>source.id===app.home.id)),
+    'the verified primary search result is still rendered after the optional fallback is disabled');
+  assert.equal(listeners.size,0,'the one-shot setting subscription is removed after fallback work finishes');
+});
 test('an individual provider mode delegates without any integrated probing',async()=>{
   const app=harness({integrated:false});
   await app.window.openDetail(app.home.mal_id);
