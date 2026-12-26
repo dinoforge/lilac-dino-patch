@@ -21,7 +21,9 @@ function adultCatalogMetadataAdapter() {
 }
 
 function loadFunction(name, next, context = {}) {
-  const start = app.indexOf(`function ${name}(`);
+  const functionStart = app.indexOf(`function ${name}(`);
+  const asyncStart = app.indexOf(`async function ${name}(`);
+  const start = asyncStart >= 0 && (functionStart < 0 || asyncStart < functionStart) ? asyncStart : functionStart;
   const functionEnd = app.indexOf(`\nfunction ${next}(`, start);
   const asyncEnd = app.indexOf(`\nasync function ${next}(`, start);
   const end = functionEnd < 0 ? asyncEnd : asyncEnd < 0 ? functionEnd : Math.min(functionEnd, asyncEnd);
@@ -288,6 +290,7 @@ test('detail classification actions persist provider-scoped choices and hydrate 
   const render=loadFunction('renderAdultCatalog','loadAdultCatalogPage',{
     adultCatalog:restored,ADULT_CATALOG_PAGE_SIZE:80,$,normalizeSearchText:value=>String(value||'').toLowerCase(),
     normalizeAdultCatalogText:normalize,filterAdultCatalogItems:filterItems,titleOf:item=>item.title,
+    window:{DinoPatchSettings:{get:()=>true}},
     sanitizeAdultCatalogMetadataDiagnostics:loadFunction('sanitizeAdultCatalogMetadataDiagnostics','persistAdultCatalogMetadataRetryState',{
       ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES:new Set(['HTTP_REQUEST_FAILED','HTTP_429','NETWORK_TIMEOUT','NETWORK_ERROR','DNS_LOOKUP_FAILED',
         'TLS_CERTIFICATE_ERROR','TLS_HANDSHAKE_FAILED','PROXY_CONNECTION_FAILED','NETWORK_CONNECTION_FAILED',
@@ -550,6 +553,76 @@ test('adult tab connects paged RE:Anime IDs to transient trusted metadata before
   $('#adultCatalogSearch').oninput();
   assert.deepEqual(rendered,['reanime:mapped-series']);
   assert.equal(vm.runInContext('adultCatalog.metadataUnavailable',vmContext),false);
+});
+
+test('disabling automatic catalog lookup during an in-flight request preserves cached and queued decisions', async () => {
+  const sourceItem={provider:'reanime',id:'lookup-setting-case',mal_id:'reanime:lookup-setting-case',title:'Lookup Setting Case'};
+  const cachedMetadata=[{source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:61001,year:2022,format:'TV',
+    season:'FALL',titles:['Lookup Setting Case'],evidence:{field:'genres',value:'Hentai'}}];
+  const priorDiagnostic=[{code:'HTTP_429',count:1,phase:'request',httpStatus:429}];
+  const catalog={loading:false,metadataRetrying:false,done:false,request:0,started:false,error:false,offset:0,
+    metadataRetryItems:new Map([['reanime:queued-before-toggle',{}]]),metadataDiagnostics:priorDiagnostic,
+    metadataRetryDiagnostics:priorDiagnostic,seen:new Set()};
+  let lookupCalls=0,cacheWrites=0,queueWrites=0,classifiedMetadata=null,resolveLookup;
+  let automaticLookupEnabled=true;
+  const loadContext={
+    adultCatalog:catalog,
+    window:{DinoPatchSettings:{get:path=>path==='patch02.autoMetadataLookup'?automaticLookupEnabled:undefined},lilac:{
+      providerCatalog:async()=>({data:[sourceItem],total:1,done:true}),
+      adultCatalogMetadata:async()=>{lookupCalls++;return new Promise(resolve=>{resolveLookup=resolve;});}
+    }},
+    hydrateAdultCatalogManualEntriesForPage(){},renderAdultCatalog(){},
+    adultCatalogIdentity:item=>({provider:item.provider,workKey:item.mal_id}),
+    normalizedAdultCatalogRateLimit:()=>null,ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES:new Set(),
+    sanitizeAdultCatalogMetadataDiagnostics:entries=>entries,
+    cacheAdultCatalogMetadata(){cacheWrites++;},
+    rememberAdultCatalogMetadataRetryItems(){queueWrites++;},persistAdultCatalogMetadataRetryState(){},
+    readAdultCatalogMetadata:()=>cachedMetadata,
+    classifyAdultCatalogItems(_items,metadata){classifiedMetadata=metadata;}
+  };
+  const load=loadFunction('loadAdultCatalogPage','rememberAdultCatalogMetadataRetryItems',loadContext);
+  const pending=load();
+  for(let attempt=0;attempt<5&&lookupCalls===0;attempt++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(lookupCalls,1);
+  automaticLookupEnabled=false;
+  resolveLookup({available:true,records:[{source:'AniList GraphQL',status:'CONFIRMED_HENTAI',year:2022,
+    titles:['new result'],evidence:{field:'genres',value:'Hentai'}}]});
+  await pending;
+  assert.equal(cacheWrites,0,'a request started before disabling does not overwrite metadata after the setting changes');
+  assert.equal(queueWrites,0,'the setting change does not rewrite or discard queued retries');
+  assert.equal(catalog.metadataRetryItems.has('reanime:queued-before-toggle'),true);
+  assert.equal(catalog.metadataDiagnostics,priorDiagnostic);
+  assert.equal(catalog.metadataRetryDiagnostics,priorDiagnostic);
+  assert.equal(classifiedMetadata,cachedMetadata,'the last verified metadata is still used for the visible list');
+  assert.equal(catalog.offset,1);
+  assert.equal(catalog.loading,false);
+});
+
+test('re-enabling automatic metadata lookup refreshes the active catalog without resetting user decisions', () => {
+  const start=app.indexOf('function handleDinoSettingsChange(');
+  const end=app.indexOf('\nwindow.DinoPatchSettings?.subscribe?.(handleDinoSettingsChange);',start);
+  assert.ok(start>=0&&end>start);
+  const settingsState={autoMetadataLookupEnabled:false};
+  const items=new Map([['reanime:manual-work',{manual:'exclude'}]]);
+  const retryItems=new Map([['reanime:retry-work',{}]]);
+  const seen=new Set(['reanime:old-page']);
+  const adultCatalog={offset:72,done:true,started:true,seen,items,metadataRetryItems:retryItems};
+  const view={classList:{contains:name=>name==='active'}};
+  let loadCalls=0,renderCalls=0;
+  const context={$:selector=>selector==='#adultCatalogView'?view:null,adultCatalog,dinoSettingsRuntimeState:settingsState,
+    loadAdultCatalogPage(){loadCalls++;},renderAdultCatalog(){renderCalls++;}};
+  const handle=vm.runInNewContext(`(${app.slice(start,end).trim()})`,context);
+  assert.equal(handle({patch02:{autoMetadataLookup:true}}),true);
+  assert.equal(loadCalls,1);
+  assert.equal(adultCatalog.offset,0);
+  assert.equal(adultCatalog.done,false);
+  assert.equal(adultCatalog.started,false);
+  assert.equal(adultCatalog.seen.size,0);
+  assert.equal(adultCatalog.items,items,'automatic refresh does not clear classification state');
+  assert.equal(adultCatalog.metadataRetryItems,retryItems,'automatic refresh does not clear retry state');
+  assert.equal(handle({patch02:{autoMetadataLookup:false}}),true);
+  assert.equal(renderCalls,1,'disabling immediately refreshes visible status without another lookup');
+  assert.equal(loadCalls,1);
 });
 
 test('recorded Frieren identity stays non-Hentai while a synthetic positive survives storage reload into the catalog renderer', async () => {

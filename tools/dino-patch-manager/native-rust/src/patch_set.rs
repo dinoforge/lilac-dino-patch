@@ -90,6 +90,51 @@ const PATCH_02_V067_VALIDATION_R15_SHA256: &str =
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_02_V067_VALIDATION_R27_SHA256: &str =
     "12A23E7B14FEF5BC029AA40F92B142F0A6BEC4E13F794A0B95C8A0B6D2478BBA";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R16_SHA256: &str =
+    "2744A932C54F0A6E62FBEACAC8005868474D0D0F7F1BCB58892DFBABE73D0A6C";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_02_V067_VALIDATION_R16_SHA256: &str =
+    "2D6D85950CE55B202E833C31EB99A52B08C3D44172DDCE2DFDEFA5EB1364C328";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R28_SHA256: &str =
+    "78BEE7085C79CDF93F18F381407D18C6A105EFAF517D1A71E5B0D054CB0F6307";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R17_SHA256: &str =
+    "91B5EAC854CE281428D660D36D7CB563D693CB70051B34DB875216DEA0254824";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_02_V067_VALIDATION_R17_SHA256: &str =
+    "7D1EA9FFF6A45A43069AE1F82087C6F2A87727CF797D30CE60106BF204353C91";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R29_SHA256: &str =
+    "7E899FDCC7007A2E102E8C79248D3194413CEDAAABA55504C38365D1A0BCEE8B";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R18_SHA256: &str =
+    "448F80CB9BB7B4255F1B0DA7EF5973A187DBAE7067A39FD2A6EA65B847733635";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_02_V067_VALIDATION_R18_SHA256: &str =
+    "DF7C75BFE5792D843F08D5E518A590EF44425246F52A8B8B33EA86A0CCD8745F";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R30_SHA256: &str =
+    "18087F378CB6EF23CE8810D2C523EEC798FB98E8E5E77D9673765C696BDCF4F0";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R19_SHA256: &str =
+    "4EC831F2C35DA4F83D659DFB2B03CF7957765F444BE7740BDA24C93BD10DAD10";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_02_V067_VALIDATION_R19_SHA256: &str =
+    "6083A0E9C7D9AD9FB25EFB94D83BDDBAF77624413C5AC658612FD84E51319397";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R31_SHA256: &str =
+    "8152C88C27F525FA3F1EA85242CE3CAF51603EC7F75C03F465D6FD52BA087E19";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R20_SHA256: &str =
+    "4302927CB3E8944713FAAA21725FA87E74C964D2161FCDB692FDB722816E4007";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_02_V067_VALIDATION_R20_SHA256: &str =
+    "14942443C1F2D5ABA0C8DE0D054E012E48646D4685B8D0C8EB117A3F60AE3C20";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R32_SHA256: &str =
+    "DCA851E9752D11F6D4A76B57455E5D12D00873FA2F6568CBDCD9D48162C838AB";
 
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_V067_VALIDATION_R11_FILES: &[&str] = &[
@@ -132,6 +177,64 @@ const PATCH_01_02_V067_VALIDATION_R18_FILES: &[&str] = &[
     "src/integrated-search.js",
     "src/patch03-bridge.js",
 ];
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R16_FILES: &[&str] = &[
+    "electron/dino-korean-search.cjs",
+    "electron/dino-work-db.cjs",
+    "electron/main.cjs",
+    "electron/preload.cjs",
+    "electron/provider-catalog-jobs.cjs",
+    "src/app.js",
+    "src/detail-playback-info.js",
+    "src/dino-settings.js",
+    "src/dino-sqlite-sync.js",
+    "src/index.html",
+    "src/integrated-search.css",
+    "src/integrated-search.js",
+    "src/patch03-bridge.js",
+];
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_02_V067_VALIDATION_R16_FILES: &[&str] = &[
+    "electron/adult-catalog-metadata.cjs",
+    "electron/anilist-client.cjs",
+    "electron/main.cjs",
+    "electron/preload.cjs",
+    "src/adult-catalog.css",
+    "src/app.js",
+    "src/dino-settings.js",
+    "src/index.html",
+];
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R28_FILES: &[&str] = &[
+    "electron/adult-catalog-metadata.cjs",
+    "electron/anilist-client.cjs",
+    "electron/dino-korean-search.cjs",
+    "electron/dino-work-db.cjs",
+    "electron/main.cjs",
+    "electron/preload.cjs",
+    "electron/provider-catalog-jobs.cjs",
+    "src/adult-catalog.css",
+    "src/app.js",
+    "src/detail-playback-info.js",
+    "src/dino-settings.js",
+    "src/dino-sqlite-sync.js",
+    "src/index.html",
+    "src/integrated-search.css",
+    "src/integrated-search.js",
+    "src/patch03-bridge.js",
+];
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R17_FILES: &[&str] = PATCH_01_V067_VALIDATION_R16_FILES;
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_02_V067_VALIDATION_R17_FILES: &[&str] = PATCH_02_V067_VALIDATION_R16_FILES;
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R29_FILES: &[&str] = PATCH_01_02_V067_VALIDATION_R28_FILES;
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R18_FILES: &[&str] = PATCH_01_V067_VALIDATION_R17_FILES;
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_02_V067_VALIDATION_R18_FILES: &[&str] = PATCH_02_V067_VALIDATION_R17_FILES;
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R30_FILES: &[&str] = PATCH_01_02_V067_VALIDATION_R29_FILES;
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_V065_VALIDATION_R11_FILES: &[&str] = &[
     "electron/dino-korean-search.cjs",
@@ -1568,7 +1671,7 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
             },
         });
     }
-    let latest = match set.0 {
+    let previous_settings_tab = match set.0 {
         PatchSet::PATCH_01 => Some((
             "r15",
             15,
@@ -1589,13 +1692,128 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
         )),
         _ => None,
     };
+    if let Some((id, number, result_sha256, changed_files)) = previous_settings_tab {
+        revisions.push(PatchRevision {
+            id,
+            number,
+            installable: true,
+            fingerprint: KnownFingerprint {
+                app_version: VERIFIED_APP_V067_VERSION,
+                original_sha256: OFFICIAL_V067_SHA256,
+                result_sha256,
+                changed_files,
+                evidence: "격리 검증 전용: 내부 DinoPatch 설정 탭 적용 전 생성 ASAR 전체 SHA-256 보존",
+            },
+        });
+    }
+    let previous_settings_module = match set.0 {
+        PatchSet::PATCH_01 => Some(("r16", 16, PATCH_01_V067_VALIDATION_R16_SHA256, PATCH_01_V067_VALIDATION_R16_FILES)),
+        PatchSet::PATCH_02 => Some(("r16", 16, PATCH_02_V067_VALIDATION_R16_SHA256, PATCH_02_V067_VALIDATION_R16_FILES)),
+        PatchSet::PATCH_01_02 => Some(("r28", 28, PATCH_01_02_V067_VALIDATION_R28_SHA256, PATCH_01_02_V067_VALIDATION_R28_FILES)),
+        _ => None,
+    };
+    if let Some((id, number, result_sha256, changed_files)) = previous_settings_module {
+        revisions.push(PatchRevision {
+            id,
+            number,
+            installable: true,
+            fingerprint: KnownFingerprint {
+                app_version: VERIFIED_APP_V067_VERSION,
+                original_sha256: OFFICIAL_V067_SHA256,
+                result_sha256,
+                changed_files,
+                evidence: "격리 검증 전용: DinoPatch 설정 탭 적용 및 저장 기능이 포함된 이전 생성 ASAR 전체 SHA-256 보존",
+            },
+        });
+    }
+    let previous_settings_module_latest = match set.0 {
+        PatchSet::PATCH_01 => Some(("r17", 17, PATCH_01_V067_VALIDATION_R17_SHA256, PATCH_01_V067_VALIDATION_R17_FILES)),
+        PatchSet::PATCH_02 => Some(("r17", 17, PATCH_02_V067_VALIDATION_R17_SHA256, PATCH_02_V067_VALIDATION_R17_FILES)),
+        PatchSet::PATCH_01_02 => Some(("r29", 29, PATCH_01_02_V067_VALIDATION_R29_SHA256, PATCH_01_02_V067_VALIDATION_R29_FILES)),
+        _ => None,
+    };
+    if let Some((id, number, result_sha256, changed_files)) = previous_settings_module_latest {
+        revisions.push(PatchRevision {
+            id,
+            number,
+            installable: true,
+            fingerprint: KnownFingerprint {
+                app_version: VERIFIED_APP_V067_VERSION,
+                original_sha256: OFFICIAL_V067_SHA256,
+                result_sha256,
+                changed_files,
+                evidence: "격리 검증 전용: 내부 설정이 조합별 표시를 하지 않고 Patch 03 단독 설정 탭 연결 전 생성한 이전 ASAR 전체 SHA-256 보존",
+            },
+        });
+    }
+    let previous_settings_latest = match set.0 {
+        PatchSet::PATCH_01 => Some(("r18", 18, PATCH_01_V067_VALIDATION_R18_SHA256, PATCH_01_V067_VALIDATION_R18_FILES)),
+        PatchSet::PATCH_02 => Some(("r18", 18, PATCH_02_V067_VALIDATION_R18_SHA256, PATCH_02_V067_VALIDATION_R18_FILES)),
+        PatchSet::PATCH_01_02 => Some(("r30", 30, PATCH_01_02_V067_VALIDATION_R30_SHA256, PATCH_01_02_V067_VALIDATION_R30_FILES)),
+        _ => None,
+    };
+    if let Some((id, number, result_sha256, changed_files)) = previous_settings_latest {
+        revisions.push(PatchRevision {
+            id,
+            number,
+            installable: true,
+            fingerprint: KnownFingerprint {
+                app_version: VERIFIED_APP_V067_VERSION,
+                original_sha256: OFFICIAL_V067_SHA256,
+                result_sha256,
+                changed_files,
+                evidence: "격리 검증 전용: 내부 설정 대기열 이동·저장소 오류 안내 보완 전 생성 ASAR 전체 SHA-256 보존",
+            },
+        });
+    }
+    let immediately_previous_settings = match set.0 {
+        PatchSet::PATCH_01 => Some(("r19", 19, PATCH_01_V067_VALIDATION_R19_SHA256, PATCH_01_V067_VALIDATION_R18_FILES)),
+        PatchSet::PATCH_02 => Some(("r19", 19, PATCH_02_V067_VALIDATION_R19_SHA256, PATCH_02_V067_VALIDATION_R18_FILES)),
+        PatchSet::PATCH_01_02 => Some(("r31", 31, PATCH_01_02_V067_VALIDATION_R31_SHA256, PATCH_01_02_V067_VALIDATION_R30_FILES)),
+        _ => None,
+    };
+    if let Some((id, number, result_sha256, changed_files)) = immediately_previous_settings {
+        revisions.push(PatchRevision {
+            id,
+            number,
+            installable: true,
+            fingerprint: KnownFingerprint {
+                app_version: VERIFIED_APP_V067_VERSION,
+                original_sha256: OFFICIAL_V067_SHA256,
+                result_sha256,
+                changed_files,
+                evidence: "격리 검증 전용: 지원하지 않는 설정 저장 형식 덮어쓰기 방지 전 생성 ASAR SHA-256 보존",
+            },
+        });
+    }
+    let latest = match set.0 {
+        PatchSet::PATCH_01 => Some((
+            "r20",
+            20,
+            PATCH_01_V067_VALIDATION_R20_SHA256,
+            PATCH_01_V067_VALIDATION_R18_FILES,
+        )),
+        PatchSet::PATCH_02 => Some((
+            "r20",
+            20,
+            PATCH_02_V067_VALIDATION_R20_SHA256,
+            PATCH_02_V067_VALIDATION_R18_FILES,
+        )),
+        PatchSet::PATCH_01_02 => Some((
+            "r32",
+            32,
+            PATCH_01_02_V067_VALIDATION_R32_SHA256,
+            PATCH_01_02_V067_VALIDATION_R30_FILES,
+        )),
+        _ => None,
+    };
     if let Some((id, number, result_sha256, changed_files)) = latest {
         let evidence = match set.0 {
             PatchSet::PATCH_01 => {
-                "격리 검증 전용: 최신 Patch 01 소스 조합을 공식 v0.5.67 원본에 생성하고 전체 ASAR SHA-256을 확인"
+                "격리 검증 전용: DinoPatch 내부 설정 기능 표시, 접근성 연결 및 Patch 01 옵션을 포함한 v0.5.67 생성 ASAR 전체 SHA-256 검증"
             }
             PatchSet::PATCH_02 | PatchSet::PATCH_01_02 => {
-                "격리 검증 전용: Adult Catalog 선택·재확인·대기열 이동 조작을 44px 목표에 맞춘 v0.5.67 생성 ASAR 전체 SHA-256 검증"
+                "격리 검증 전용: DinoPatch 내부 설정 기능 표시, 모듈별 설정 키 격리와 Adult Catalog 자동 조회 제어를 포함한 v0.5.67 생성 ASAR 전체 SHA-256 검증"
             }
             _ => unreachable!(),
         };
@@ -2252,9 +2470,9 @@ mod tests {
             let revisions = registered_revisions_for(set, VERIFIED_APP_V067_VERSION);
             let expected_count = if cfg!(feature = "isolated-validation-candidates") {
                 match id {
-                    "01" => 6,
-                    "02" => 8,
-                    "01+02" => 11,
+                    "01" => 11,
+                    "02" => 13,
+                    "01+02" => 16,
                     _ => unreachable!(),
                 }
             } else {
@@ -2315,17 +2533,17 @@ mod tests {
             {
                 let candidate = revisions.last().unwrap();
                 let (candidate_id, candidate_sha) = match id {
-                    "01" => ("r15", PATCH_01_V067_VALIDATION_R15_SHA256),
-                    "02" => ("r15", PATCH_02_V067_VALIDATION_R15_SHA256),
-                    "01+02" => ("r27", PATCH_01_02_V067_VALIDATION_R27_SHA256),
+                    "01" => ("r20", PATCH_01_V067_VALIDATION_R20_SHA256),
+                    "02" => ("r20", PATCH_02_V067_VALIDATION_R20_SHA256),
+                    "01+02" => ("r32", PATCH_01_02_V067_VALIDATION_R32_SHA256),
                     _ => unreachable!(),
                 };
                 assert_eq!(candidate.id, candidate_id, "{id}");
                 assert_eq!(candidate.fingerprint.result_sha256, candidate_sha, "{id}");
                 assert!(candidate.installable, "{id}");
                 let expected_evidence = match id {
-                    "01" => "격리 검증 전용: 최신 Patch 01 소스 조합을 공식 v0.5.67 원본에 생성하고 전체 ASAR SHA-256을 확인",
-                    "02" | "01+02" => "격리 검증 전용: Adult Catalog 선택·재확인·대기열 이동 조작을 44px 목표에 맞춘 v0.5.67 생성 ASAR 전체 SHA-256 검증",
+                    "01" => "격리 검증 전용: DinoPatch 내부 설정 기능 표시, 접근성 연결 및 Patch 01 옵션을 포함한 v0.5.67 생성 ASAR 전체 SHA-256 검증",
+                    "02" | "01+02" => "격리 검증 전용: DinoPatch 내부 설정 기능 표시, 모듈별 설정 키 격리와 Adult Catalog 자동 조회 제어를 포함한 v0.5.67 생성 ASAR 전체 SHA-256 검증",
                     _ => unreachable!(),
                 };
                 assert_eq!(candidate.fingerprint.evidence, expected_evidence, "{id}");
@@ -2343,9 +2561,9 @@ mod tests {
 
                 if id != "02" {
                     let preserved_ids = if id == "01" {
-                        &["r11", "r12", "r13", "r14"][..]
+                        &["r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18", "r19"][..]
                     } else {
-                        &["r18", "r21", "r22", "r23", "r24", "r25", "r26"][..]
+                        &["r18", "r21", "r22", "r23", "r24", "r25", "r26", "r27", "r28", "r29", "r30", "r31"][..]
                     };
                     assert!(
                         preserved_ids
@@ -2371,6 +2589,17 @@ mod tests {
                     assert!(revisions.iter().any(|revision| revision.id == "r14"
                         && revision.fingerprint.result_sha256 == PATCH_02_V067_VALIDATION_R14_SHA256),
                         "previous Patch 02 candidate r14 and its exact hash must remain recognizable");
+                    for (revision_id, expected_sha) in [
+                        ("r15", PATCH_02_V067_VALIDATION_R15_SHA256),
+                        ("r16", PATCH_02_V067_VALIDATION_R16_SHA256),
+                        ("r17", PATCH_02_V067_VALIDATION_R17_SHA256),
+                        ("r18", PATCH_02_V067_VALIDATION_R18_SHA256),
+                        ("r19", PATCH_02_V067_VALIDATION_R19_SHA256),
+                    ] {
+                        assert!(revisions.iter().any(|revision| revision.id == revision_id
+                            && revision.fingerprint.result_sha256 == expected_sha),
+                            "previous Patch 02 candidate {revision_id} and its exact hash must remain recognizable");
+                    }
                 }
                 if id == "01+02" {
                     assert!(revisions.iter().any(|revision| revision.id == "r22"

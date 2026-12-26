@@ -1458,6 +1458,13 @@
       touch();
       notify(row);
     };
+    const clearSearchResults = () => {
+      const cleared = data.searches.length;
+      if (!cleared) return { cleared: 0, saved: true };
+      data.searches = [];
+      touch();
+      return { cleared, saved: flush() };
+    };
     // Recover older work rows from SQLite on a cache miss. Canonical titles
     // are merged conservatively; manual edits are never downgraded.
     const importRows = rows => {
@@ -1574,7 +1581,7 @@
     return { find, remember, rememberTitles, resetManualKoreanTitle, observe,
       separateWorks, replaceRows,
       episodeState, rememberEpisode,
-      rememberSearch, readSearch, invalidate, flush, exportRows, importRows,
+      rememberSearch, readSearch, invalidate, clearSearchResults, flush, exportRows, importRows,
       setPersistenceHook,
       stats: () => ({
         works: data.works.length, searches: data.searches.length,
