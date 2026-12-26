@@ -562,11 +562,14 @@ test('LinkAni is a selectable source and Patch 03 provider while original Linkkf
   assert.ok(providerList);
   assert.match(providerList, /linkani/);
   const integrated = fs.readFileSync(path.join(__dirname, '../src/integrated-search.js'), 'utf8');
-  assert.match(integrated, /PROVIDERS = \['reanime', 'miruro', 'animenosub', 'ohli24', 'linkani'\]/);
+  assert.match(integrated, /PROVIDERS = Object\.freeze\(\['reanime', 'miruro', 'animenosub'\]\)/);
+  assert.match(integrated, /OFFICIAL_SOURCES = Object\.freeze\(\['reanime', 'miruro', 'animenosub', 'ohli24', 'linkani', 'linkkf'\]\)/);
+  const integratedList = integrated.match(/const PROVIDERS = Object\.freeze\(\[([^\]]+)\]\)/)?.[1] || '';
+  assert.ok(integratedList);
+  assert.doesNotMatch(integratedList, /ohli24|linkani|linkkf/i);
   assert.match(indexHtml, /(?:data-value|option value)="linkani"/i);
   assert.match(mainSource, /LINKANI_WEB|linkaniFetch|linkaniItems|linkaniDetail|resolveLinkaniEpisode/);
   assert.match(mainSource, /ipcMain\.handle\('linkkf:resolve'/);
-  assert.doesNotMatch(integrated.match(/const PROVIDERS = \[([^\]]+)\]/)?.[1] || '', /linkkf/i);
 });
 
 test('AI subtitle selection does not treat a retired ChatGPT record as a current AI translation', async () => {

@@ -1,7 +1,12 @@
 (function (root) {
-  // Linkkf remains an original standalone source; Dino aggregation uses the other five sources.
-  const PROVIDERS = ['reanime', 'miruro', 'animenosub', 'ohli24', 'linkani'];
+  // Integrated search is intentionally limited to these three providers.
+  // OFFICIAL_SOURCES separately preserves every original standalone source.
+  const PROVIDERS = Object.freeze(['reanime', 'miruro', 'animenosub']);
   const OFFICIAL_SOURCES = Object.freeze(['reanime', 'miruro', 'animenosub', 'ohli24', 'linkani', 'linkkf']);
+  // The shared work-identity cache retains the five providers it historically
+  // indexed. Integrated requests, groups, and search snapshots remain limited
+  // to PROVIDERS; this list is only for backward-compatible source metadata.
+  const WORK_INDEX_PROVIDERS = Object.freeze(['reanime', 'miruro', 'animenosub', 'ohli24', 'linkani']);
   const SOURCE_MODE_KEY = 'lilacDinoPatch.searchMode';
   const SOURCE_MIGRATION_KEY = 'lilacDinoPatch.contentSourceMigration';
   const LEGACY_INTEGRATED_SOURCE = 'integrated';
@@ -632,7 +637,10 @@
 
   async function searchProviders({ providers = PROVIDERS, query = '', terms = [], titleVariantEvidence = [], search, localSearch = async () => null, concurrency = 6, maxPages = 1, timeoutMs = 0, signal = null } = {}) {
     if (typeof search !== 'function') throw new TypeError('search must be a function');
-    const selectedProviders = [...new Set(providers)].filter(provider => PROVIDERS.includes(provider));
+    // Explicit single-provider searches still serve LilacAnime's official
+    // standalone sources. Integrated callers pass PROVIDERS, never the full
+    // OFFICIAL_SOURCES set.
+    const selectedProviders = [...new Set(providers)].filter(provider => OFFICIAL_SOURCES.includes(provider));
     const seenTerms = new Set(), searchTerms = [];
     const initialOnly = Boolean(initialQueryKey(query));
     for (const value of [...(!initialOnly && query ? [query] : []), ...terms.filter(value => !initialQueryKey(value))]) {
@@ -897,7 +905,7 @@
     const statuses = new Map((result?.statuses || []).map(status => [status.provider, status]));
     const itemsByProvider = new Map();
     for (const item of Array.isArray(result?.items) ? result.items : []) {
-      if (!PROVIDERS.includes(item?.provider)) continue;
+      if (!OFFICIAL_SOURCES.includes(item?.provider)) continue;
       if (!itemsByProvider.has(item.provider)) itemsByProvider.set(item.provider, []);
       itemsByProvider.get(item.provider).push(item);
     }
@@ -1043,7 +1051,7 @@
   const WORK_INDEX_KEY = 'lilacDinoPatch.workIndex.v1';
   function createWorkIndex(storage, { clock = () => Date.now(), maxWorks = 1800 } = {}) {
     // Allow 1,000 pre-indexed Re:Anime works while leaving capacity for
-    // discoveries and cards from the other four content providers.
+    // discoveries and cards from the other two integrated providers.
     // Work identities are retained until the bounded LRU evicts them.
     // The TTLs only determine when a new provider scan is permitted:
     // all matched = 30 days, searched but missing a provider = 7 days,
@@ -1087,7 +1095,7 @@
       ja: clean(item?.title_japanese) || clean(item?.title_native) || ''
     });
     const compact = a => {
-      if (!a || !PROVIDERS.includes(a.provider) || !sourceKey(a)) return null;
+      if (!a || !WORK_INDEX_PROVIDERS.includes(a.provider) || !sourceKey(a)) return null;
       const o = {};
       for (const k of ['provider', 'id', 'mal_id', 'title', 'title_english', 'title_japanese',
         'title_native', 'title_romaji', 'romaji', 'displayTitle', 'url',
@@ -1180,7 +1188,7 @@
         timer = setTimeout(() => { timer = null; flush(); }, 800);
     };
     const rowFor = anchor => {
-      if (!anchor || !PROVIDERS.includes(anchor.provider)) return null;
+      if (!anchor || !WORK_INDEX_PROVIDERS.includes(anchor.provider)) return null;
       const key = sourceKey(anchor);
       // Stored provider ID takes precedence over fuzzy title matching.
       // Essential after a user separates two look-alike seasons.
@@ -1359,7 +1367,7 @@
     // Opportunistically reuse entries already delivered to the original
     // renderer (season, airing, library, search or a catalog card). This
     // creates no IPC/network request and never marks an observed card as a
-    // completed five-provider verification. Existing checksums, outcomes and
+    // completed three-provider verification. Existing checksums, outcomes and
     // checkedAt timestamps survive re-rendering.
     const observe = (items, { limit = 24 } = {}) => {
       const max = Math.max(0, Math.min(36, Number(limit) || 0));
@@ -1397,14 +1405,26 @@
           .map(scopedKey))].slice(0, 450),
         titleVariantEvidence: normalizeTitleVariantEvidence(result.titleVariantEvidence),
         titleVariantsResolved: result.titleVariantsResolved === true,
-        statuses: result.statuses.map(s => ({ provider: s.provider, state: s.state,
+        statuses: result.statuses.filter(s => s && PROVIDERS.includes(s.provider)).map(s => ({ provider: s.provider, state: s.state,
           attempts: s.attempts || 0, successes: s.successes || 0, failures: s.failures || 0,
           pages: s.pages || 0, pageLimitReached: !!s.pageLimitReached, resultCount: s.resultCount || 0 })) });
       touch();
     };
     const readSearch = query => {
       const row = data.searches.find(s => s.query === titleKey(query));
-      if (!row || clock() - row.time > (row.statuses.every(s => s.state === 'ready') ? searchTtl : failedSearchTtl)) return null;
+      if (!row || !Array.isArray(row.statuses) || !Array.isArray(row.sourceIds)) return null;
+      // A legacy integrated snapshot may contain results/statuses from sources
+      // no longer included in aggregation. Re-run it instead of rendering a
+      // stale snapshot after the provider-set change.
+      if (row.statuses.some(status => !status || !PROVIDERS.includes(status.provider))) return null;
+      // Older snapshots may have only provider-local IDs even when their
+      // status list was partially migrated. Never reinterpret a filtered
+      // provider's cached ID as an integrated provider's colliding local ID.
+      if (row.sourceIds.some(id => {
+        const prefix = String(id || '').split(':', 1)[0];
+        return OFFICIAL_SOURCES.includes(prefix) && !PROVIDERS.includes(prefix);
+      })) return null;
+      if (clock() - row.time > (row.statuses.every(s => s.state === 'ready') ? searchTtl : failedSearchTtl)) return null;
       // Old Korean result snapshots did not retain the proof for translated
       // provider queries. Re-run them once so valid foreign-title hits are not
       // silently lost after upgrading to the evidence-aware search path.
@@ -1657,6 +1677,7 @@
 
   const api = {
     PROVIDERS,
+    WORK_INDEX_PROVIDERS,
     playableEpisodeNumber,
     episodeMetrics,
     WORK_INDEX_KEY,

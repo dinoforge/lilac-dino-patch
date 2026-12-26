@@ -11,7 +11,7 @@ const store = {
 const storedRecentSearches=store.get('recentSearches');
 function migrateContentSource(source,fallback='reanime'){const candidate=source==='integrated'?fallback:source;return ['linkkf','ohli24','animenosub','reanime','miruro','linkani'].includes(candidate)?candidate:'reanime'}
 function contentSourceMode(source){return source==='integrated'?'integrated':'provider'}
-function contentSearchProviders(mode,provider){return mode==='integrated'?LilacIntegratedSearch.PROVIDERS.slice():LilacIntegratedSearch.PROVIDERS.includes(provider)?[provider]:[]}
+function contentSearchProviders(mode,provider){return mode==='integrated'?LilacIntegratedSearch.PROVIDERS.slice():LilacIntegratedSearch.OFFICIAL_SOURCES.includes(provider)?[provider]:[]}
 const savedContentSource=localStorage.getItem('contentSource');
 const state = { season: [], top: [], airing:[], latestEpisodes:[], library: store.get('library'), history: store.get('history'), recentSearches:Array.isArray(storedRecentSearches)?storedRecentSearches.filter(value=>typeof value==='string').slice(0,10):[], downloads:[], source: migrateContentSource(savedContentSource,localStorage.getItem('contentSourceProvider')), contentSourceMode: contentSourceMode(savedContentSource), catalogOffset:36, catalogTotal:null, catalogLoading:false, catalogDone:false, quarterShows:[], quarterSelection:null };
 let hlsPlayer = null;

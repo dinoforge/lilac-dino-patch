@@ -15,7 +15,7 @@ function fixture(){
 }
 const work=(id,title='공통 작품 이름',manual=false)=>({
   id:'reanime:'+id,names:[title,'English Name','日本語タイトル'],
-  sources:api.PROVIDERS.map((provider,i)=>({
+  sources:api.WORK_INDEX_PROVIDERS.map((provider,i)=>({
     provider,id:provider+'-'+id,mal_id:provider+':'+id,
     title:i===0?'English Name':title,
     title_english:'English Name',anilistId:120000+Number(id),year:2026,type:'TV'

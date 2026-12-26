@@ -39,6 +39,126 @@ function assertBridgeDetailPickerContract() {
 
 const item = (provider, id, values = {}) => ({ provider, mal_id: `${provider}:${id}`, title: '같은 제목', ...values });
 
+test('integrated provider allowlist is three while original standalone and work-index sources remain supported', async () => {
+  assert.deepEqual(integratedSearch.PROVIDERS, ['reanime', 'miruro', 'animenosub']);
+  assert.equal(Object.isFrozen(integratedSearch.PROVIDERS), true);
+  assert.deepEqual(integratedSearch.OFFICIAL_SOURCES,
+    ['reanime', 'miruro', 'animenosub', 'ohli24', 'linkani', 'linkkf']);
+  assert.deepEqual(integratedSearch.WORK_INDEX_PROVIDERS,
+    ['reanime', 'miruro', 'animenosub', 'ohli24', 'linkani']);
+  assert.ok(bridgeSource.includes('const singleSources = Array.isArray(api?.OFFICIAL_SOURCES)'),
+    'official individual-provider selection reads the full source list from the bridge');
+  assert.ok(bridgeSource.includes("selected !== 'integrated' && !singleSources.includes(selected)"),
+    'the integrated-provider reduction does not remove official individual modes');
+  for (const provider of ['ohli24', 'linkani', 'linkkf'])
+    assert.match(htmlSource, new RegExp(`(?:data-value|option value)="${provider}"`, 'i'));
+  for (const provider of integratedSearch.OFFICIAL_SOURCES) {
+    let standaloneCalls = 0;
+    const result = await searchProviders({ providers: [provider], query: 'official individual search',
+      search: async requested => { standaloneCalls++; assert.equal(requested, provider); return []; },
+      localSearch: async () => null
+    });
+    assert.equal(standaloneCalls, 1);
+    assert.equal(result.statuses[0].provider, provider);
+  }
+  assert.deepEqual(integratedSearch.providersNeedingTitleVariants({
+    items: [item('ohli24', 'official', { title: '한국 공식 검색 결과' })],
+    statuses: [{ provider: 'ohli24', state: 'ready', resultCount: 1 }]
+  }, ['ohli24'], '한국 공식 검색 결과'), [],
+  'the original individual provider search remains eligible for its own Korean-title match');
+});
+
+test('integrated search dispatches and title-variant fallback stay inside the three-provider allowlist', async () => {
+  const initialCalls = [];
+  const first = await searchProviders({
+    providers: integratedSearch.PROVIDERS,
+    query: '한국어 제목',
+    search: async (provider, query) => { initialCalls.push(`${provider}:${query}`); return []; },
+    localSearch: async () => null
+  });
+  assert.deepEqual(initialCalls, ['reanime:한국어 제목'],
+    'Korean unsupported-query providers are skipped during the first request');
+  const missing = integratedSearch.providersNeedingTitleVariants(first, integratedSearch.PROVIDERS, '한국어 제목');
+  assert.deepEqual(missing, integratedSearch.PROVIDERS);
+  const fallbackCalls = [];
+  await searchProviders({
+    providers: missing, query: '', terms: ['Original English Title', '日本語の原題'],
+    search: async (provider, query) => { fallbackCalls.push(`${provider}:${query}`); return []; },
+    localSearch: async () => null
+  });
+  assert.equal(fallbackCalls.length, 6);
+  assert.deepEqual([...new Set(fallbackCalls.map(call => call.split(':')[0]))].sort(),
+    ['animenosub', 'miruro', 'reanime']);
+  assert.equal(fallbackCalls.some(call => /^(?:ohli24|linkani):/.test(call)), false);
+  assert.equal(integratedSearch.providerConnectionDiagnostics({
+    statuses: [...integratedSearch.OFFICIAL_SOURCES.map(provider => ({ provider, state: 'ready' }))]
+  }).some(row => ['ohli24', 'linkani', 'linkkf'].includes(row.provider)), false);
+});
+
+test('legacy integrated cache does not surface excluded providers and preserves shared title data', () => {
+  const { createWorkIndex, WORK_INDEX_KEY } = integratedSearch;
+  const values = new Map();
+  const storage = { getItem: key => values.get(key) || null, setItem: (key, value) => values.set(key, String(value)) };
+  const sources = ['reanime', 'miruro', 'animenosub', 'ohli24', 'linkani'].map((provider, index) => ({
+    provider, id: `legacy-${index}`, mal_id: `${provider}:legacy-${index}`,
+    title: `Source ${provider}`, title_english: 'Shared English Title',
+    anilistId: 818181, year: 2026, type: 'TV'
+  }));
+  values.set(WORK_INDEX_KEY, JSON.stringify({
+    version: 1,
+    works: [{ id: 'legacy-work', sources, names: ['Saved shared title', 'Manual alias'],
+      titles: { ko: '저장한 한국어 제목', koSource: 'manual', koCheckedAt: 1900000000000, manual: true },
+      checkedAt: 1900000000000, attemptedAt: 1900000000000, outcome: 'verified', updatedAt: 1900000000000 }],
+    searches: [{ query: 'old integrated query', time: 1900000000000,
+      sourceIds: sources.map(source => `${source.provider}:${source.mal_id}`),
+      statuses: sources.map(source => ({ provider: source.provider, state: 'ready', resultCount: 1 })) }]
+  }));
+  const index = createWorkIndex(storage, { clock: () => 1900000000001 });
+  const anchor = index.find(sources[0]);
+  assert.deepEqual(anchor.sources.map(source => source.provider).sort(),
+    ['animenosub', 'linkani', 'miruro', 'ohli24', 'reanime'],
+    'provider identity history stays intact for the original individual-source features');
+  assert.deepEqual([...new Set(groupResults(anchor.sources).flatMap(group => group.sourceItems.map(source => source.provider)))].sort(),
+    ['animenosub', 'miruro', 'reanime'],
+    'integrated result grouping still exposes only the three supported sources');
+  assert.equal(anchor.titles.ko, '저장한 한국어 제목');
+  assert.equal(anchor.titles.manual, true);
+  assert.ok(anchor.names.includes('Manual alias'));
+  assert.equal(index.readSearch('old integrated query'), null,
+    'old five-source result snapshots are rerun and never shown as current integrated results');
+  assert.equal(JSON.parse(values.get(WORK_INDEX_KEY)).works[0].sources.length, 5,
+    'opening the cache does not rewrite or erase the original user-owned snapshot');
+
+  const partialMigrationValues = new Map();
+  const partialMigrationStorage = { getItem: key => partialMigrationValues.get(key) || null,
+    setItem: (key, value) => partialMigrationValues.set(key, String(value)) };
+  partialMigrationValues.set(WORK_INDEX_KEY, JSON.stringify({ version: 1,
+    works: [{ id: 'allowed-work', sources: [{ provider: 'reanime', id: 'same-local-id',
+      mal_id: 'reanime:same-local-id', title: 'Allowed cached work' }] }],
+    searches: [{ query: 'stale excluded provider result', time: 1900000000000,
+      sourceIds: ['ohli24:same-local-id'],
+      statuses: ['reanime', 'miruro', 'animenosub'].map(provider => ({ provider, state: 'ready' })) }]
+  }));
+  const partiallyMigratedIndex = createWorkIndex(partialMigrationStorage, { clock: () => 1900000000001 });
+  assert.equal(partiallyMigratedIndex.readSearch('stale excluded provider result'), null,
+    'a filtered provider-local ID cannot collide with and surface an integrated source cache row');
+
+  const currentValues = new Map();
+  const currentStorage = { getItem: key => currentValues.get(key) || null,
+    setItem: (key, value) => currentValues.set(key, String(value)) };
+  const currentIndex = createWorkIndex(currentStorage, { clock: () => 1900000000001 });
+  currentIndex.remember({ sourceItems: sources });
+  currentIndex.rememberSearch('current integrated query', { items: sources, titleVariantsResolved: true,
+    statuses: sources.map(source => ({ provider: source.provider, state: 'ready', resultCount: 1 })) });
+  currentIndex.flush();
+  const saved = JSON.parse(currentValues.get(WORK_INDEX_KEY));
+  assert.equal(saved.searches[0].sourceIds.length, 3);
+  assert.deepEqual(saved.searches[0].statuses.map(status => status.provider).sort(),
+    ['animenosub', 'miruro', 'reanime']);
+  assert.deepEqual(currentIndex.readSearch('current integrated query').items.map(source => source.provider).sort(),
+    ['animenosub', 'miruro', 'reanime']);
+});
+
 test('integrated search cards preserve long translated titles across two visible lines without changing other catalogs', () => {
   assert.match(integratedSearchCss, /#searchGrid \.anime-card h3\s*\{[^}]*-webkit-line-clamp:2/s);
   assert.match(integratedSearchCss, /#searchGrid \.anime-card h3\s*\{[^}]*overflow-wrap:anywhere/s);
@@ -49,7 +169,7 @@ test('groups exact AniList identities while retaining each provider item', () =>
   const groups = groupResults([
     item('reanime', 'a', { anilistId: 100, title: '한국어 제목' }),
     item('miruro', 'b', { anilistId: 100, title: 'Same Title' }),
-    item('ohli24', 'c', { anilistId: 200, title: '같은 제목' })
+    item('animenosub', 'c', { anilistId: 200, title: '같은 제목' })
   ], 'miruro');
 
   assert.equal(groups.length, 2);
@@ -118,7 +238,7 @@ test('same-title seasons and candidates without stable IDs remain separate', () 
     item('reanime', 'season-1', { anilistId: 100 }),
     item('miruro', 'season-2', { anilistId: 101 }),
     item('animenosub', 'unknown-1'),
-    item('ohli24', 'unknown-2')
+    item('animenosub', 'unknown-2')
   ]);
 
   assert.equal(groups.length, 4);
@@ -130,18 +250,17 @@ test('distinct same-title groups with conflicting formats receive unique detail 
     item('reanime', 'series-a', { title: 'Twin Name', year: 2024, type: 'TV' }),
     item('animenosub', 'movie-a', { title: 'Twin Name', year: 2024, type: 'Movie' }),
     item('miruro', 'series-b', { title: 'Twin Name', year: 2024, type: 'TV' }),
-    item('ohli24', 'movie-b', { title: 'Twin Name', year: 2024, type: 'Movie' })
   ]);
 
   assert.equal(groups.length, 2);
   assert.equal(new Set(groups.map(group => group.groupKey)).size, 2);
   assert.deepEqual(groups.map(group => group.sourceItems.map(source => source.provider)), [
     ['reanime', 'miruro'],
-    ['animenosub', 'ohli24']
+    ['animenosub']
   ]);
   assert.ok(groups.every(group => group.preferenceKeys.length === 1 && group.preferenceKeys[0] === group.groupKey));
   assert.equal(chooseSource(groups[0], { sourceId: 'reanime:series-a' }).provider, 'reanime');
-  assert.equal(chooseSource(groups[1], { sourceId: 'ohli24:movie-b' }).provider, 'ohli24');
+  assert.equal(chooseSource(groups[1], { sourceId: 'animenosub:movie-a' }).provider, 'animenosub');
 });
 
 test('duplicate provider entries collapse by provider item ID, not by title', () => {
@@ -162,6 +281,7 @@ test('provider filters retain groups that include that provider and source choic
     item('miruro', 'b', { anilistId: 100 }),
     item('ohli24', 'c', { anilistId: 200 })
   ]);
+  assert.equal(groups.length, 1, 'excluded providers do not enter integrated result groups');
 
   const filtered = filterGroups(groups, 'miruro');
   assert.equal(filtered.length, 1);
@@ -960,30 +1080,30 @@ test('old local-index entries without scan outcome stay readable and revalidate 
 });
 
 
-test('five-source observed catalog cards share one work without being counted as verified', () => {
+test('three-source observed catalog cards share one work without being counted as verified', () => {
   const {createWorkIndex,PROVIDERS,WORK_INDEX_KEY}=integratedSearch;
   const backing=new Map();
   const storage={getItem:key=>backing.get(key)||null,setItem:(key,value)=>backing.set(key,String(value))};
   let now=1900000000000;
   const index=createWorkIndex(storage,{clock:()=>now});
   const base={title:'Common title',title_english:'Common title',year:2026,type:'TV',anilistId:120091};
-  const five=PROVIDERS.map((provider,i)=>({...base,provider,id:'s'+i,mal_id:provider+':s'+i}));
-  assert.equal(index.observe(five).added,5);
+  const sources=PROVIDERS.map((provider,i)=>({...base,provider,id:'s'+i,mal_id:provider+':s'+i}));
+  assert.equal(index.observe(sources).added,3);
   assert.equal(index.stats().works,1);
   assert.ok(PROVIDERS.every(provider=>index.stats().providers[provider]===1));
-  assert.equal(index.find(five[0]).fresh,false);
-  assert.equal(index.observe(five).added,0);
-  index.remember({sourceItems:five},{checked:true,attempted:true,outcome:'verified'});
-  const verified=index.find(five[0]);
+  assert.equal(index.find(sources[0]).fresh,false);
+  assert.equal(index.observe(sources).added,0);
+  index.remember({sourceItems:sources},{checked:true,attempted:true,outcome:'verified'});
+  const verified=index.find(sources[0]);
   assert.equal(verified.fresh,true);
-  const more={...five[0],displayTitle:'동일 작품'};
+  const more={...sources[0],displayTitle:'동일 작품'};
   assert.equal(index.observe([more]).updated,1,'new known Korean title is retained');
   assert.equal(index.find(more).outcome,'verified','observing original cards never resets successful verification');
   index.flush();
   const restored=createWorkIndex(storage,{clock:()=>now});
-  assert.equal(restored.find(more).sources.length,5);
+  assert.equal(restored.find(more).sources.length,3);
   assert.ok(backing.has(WORK_INDEX_KEY));
-  const conflicting={...five[1],id:'new-season',mal_id:'miruro:new-season',anilistId:120092,year:2025};
+  const conflicting={...sources[1],id:'new-season',mal_id:'miruro:new-season',anilistId:120092,year:2025};
   assert.equal(restored.observe([conflicting]).added,1);
   assert.equal(restored.stats().works,2,'conflicting years and media IDs remain separate works');
 });
@@ -1051,7 +1171,7 @@ test('work index reports disk quota errors and retains retryable in-memory chang
 });
 
 
-test('one work keeps shared Korean, English and Japanese titles above all five suppliers', () => {
+test('one work keeps shared Korean, English and Japanese titles above the three integrated suppliers', () => {
   const {createWorkIndex,PROVIDERS,WORK_INDEX_KEY}=integratedSearch;
   const map=new Map([['contentSource','reanime'],['userTheme','dark']]);
   let now=1900000000000;
@@ -1059,14 +1179,14 @@ test('one work keeps shared Korean, English and Japanese titles above all five s
   const idx=createWorkIndex(storage,{clock:()=>now});
   const sources=PROVIDERS.map((provider,i)=>({
     provider,id:'canonical-'+i,mal_id:provider+':canonical-'+i,
-    title:i===3?'공급원 한국어 제목':'Japanese Anime Title',
+    title:i===2?'공급원 한국어 제목':'Japanese Anime Title',
     title_english:'Japanese Anime Title',
     title_japanese:'日本語の作品名',
     year:2026,type:'TV',anilistId:551199
   }));
   const passive=idx.observe(sources);
-  assert.equal(passive.added,5);
-  assert.equal(idx.stats().works,1,'all five providers share a single work row');
+  assert.equal(passive.added,3);
+  assert.equal(idx.stats().works,1,'all three integrated providers share a single work row');
   assert.equal(idx.find(sources[0]).titles.ko,'공급원 한국어 제목');
   assert.equal(idx.find(sources[0]).titles.koSource,'provider');
   assert.equal(idx.find(sources[0]).titles.en,'Japanese Anime Title');
@@ -1084,13 +1204,13 @@ test('one work keeps shared Korean, English and Japanese titles above all five s
   idx.flush();
   const data=JSON.parse(map.get(WORK_INDEX_KEY));
   assert.equal(data.works.length,1);
-  assert.equal(data.works[0].sources.length,5);
+  assert.equal(data.works[0].sources.length,3);
   assert.equal(data.works[0].titles.ko,'원본에서 확인한 공식 한국어 제목');
-  assert.equal(data.works[0].sources[3].title,'공급원 한국어 제목',
+  assert.equal(data.works[0].sources[2].title,'공급원 한국어 제목',
     'canonical Korean must not replace the site title needed for its API');
 
   const restarted=createWorkIndex(storage,{clock:()=>now});
-  assert.equal(restarted.find(sources[4]).titles.ko,'원본에서 확인한 공식 한국어 제목');
+  assert.equal(restarted.find(sources[2]).titles.ko,'원본에서 확인한 공식 한국어 제목');
   assert.equal(map.get('contentSource'),'reanime');
   assert.equal(map.get('userTheme'),'dark');
 });
@@ -1133,11 +1253,11 @@ test('user-edited Korean title is authoritative and reset allows original resolv
 
 test('legacy v1 work caches gain a conservative Korean representative without losing provider IDs', () => {
   const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;
-  const anchor={provider:'ohli24',id:'old',mal_id:'ohli24:old',title:'기존의 한국어 제목',
+  const anchor={provider:'animenosub',id:'old',mal_id:'animenosub:old',title:'기존의 한국어 제목',
     title_english:'Older English Name',anilistId:448899,year:2024,type:'TV'};
-  const other={provider:'linkani',id:'other',mal_id:'linkani:other',title:'Older English Name',
+  const other={provider:'miruro',id:'other',mal_id:'miruro:other',title:'Older English Name',
     anilistId:448899,year:2024,type:'TV'};
-  const old={version:1,works:[{id:'ohli24:old',sources:[anchor,other],
+  const old={version:1,works:[{id:'animenosub:old',sources:[anchor,other],
     names:['기존의 한국어 제목','Older English Name'],checkedAt:100,
     updatedAt:100,attemptedAt:100,outcome:'verified'}],searches:[]};
   const raw=new Map([[WORK_INDEX_KEY,JSON.stringify(old)]]);
@@ -1173,7 +1293,7 @@ test('per-source episode refresh persists independently of work title and provid
   assert.equal(idx.episodeState(a).newEpisodes,1);
   assert.equal(idx.episodeState(b).latest,9);
   assert.equal(idx.find(b).checkedAt,verifiedAt,
-    'episode refresh must never alter five-provider matching verification');
+    'episode refresh must never alter integrated-provider matching verification');
   assert.equal(idx.find(a).titles.ko,'내가 직접 정한 한국어 작품명');
   assert.equal(idx.find(a).titles.manual,true);
   const previous=idx.episodeState(a);
@@ -1198,7 +1318,7 @@ test('SQLite hydration preserves the newer per-supplier episode snapshot',()=>{
   const cache={getItem:()=>null,setItem:()=>{}};
   let now=1900000000000;
   const idx=createWorkIndex(cache,{clock:()=>now});
-  const a={provider:'ohli24',id:'show',mal_id:'ohli24:show',title:'한국 작품',year:2026,
+  const a={provider:'animenosub',id:'show',mal_id:'animenosub:show',title:'한국 작품',year:2026,
     anilistId:77777};
   idx.observe([a]);
   idx.rememberEpisode(a,{count:15,latest:15});
@@ -1283,7 +1403,7 @@ test('rapid manual title edits and reset receive increasing durable timestamps',
     .works[0].titles.manual,false);
 });
 
-test('all five suppliers show distinct connection reasons rather than treating search hits as links',()=>{
+test('only integrated suppliers show connection reasons rather than treating search hits as links',()=>{
   const {providerConnectionDiagnostics}=integratedSearch;
   const rows=providerConnectionDiagnostics({
     linked:[{provider:'animenosub'}],
@@ -1297,17 +1417,16 @@ test('all five suppliers show distinct connection reasons rather than treating s
   });
   const byProvider=Object.fromEntries(rows.map(row=>[row.provider,row.reason]));
   assert.deepEqual(byProvider,{
-    reanime:'not-found',miruro:'needs-identity-check',
-    animenosub:'linked',ohli24:'partial',linkani:'error'
+    reanime:'not-found',miruro:'needs-identity-check',animenosub:'linked'
   });
   const uncertain=providerConnectionDiagnostics({statuses:[{
     provider:'miruro',state:'ready',resultCount:3
   }]});
   assert.equal(uncertain.find(row=>row.provider==='miruro').reason,'unrelated-results');
-  assert.equal(uncertain.find(row=>row.provider==='linkani').reason,'not-checked');
+  assert.equal(uncertain.some(row=>row.provider==='linkani'),false);
   assert.equal(providerConnectionDiagnostics({statuses:[{
     provider:'linkani',state:'ready',pageLimitReached:true,resultCount:1
-  }]}).find(row=>row.provider==='linkani').reason,'page-limited');
+  }]}).some(row=>row.provider==='linkani'),false);
 });
 
 test('partially successful provider lookups can try another official title before giving up',()=>{
