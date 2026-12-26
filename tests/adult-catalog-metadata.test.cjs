@@ -69,6 +69,32 @@ test('empty catalog and retry filters avoid title normalization while active fil
   assert.ok(normalizeCalls > 0, 'non-empty filters retain title matching');
 });
 
+test('Adult Catalog retry search caches title terms and invalidates in-place title changes', () => {
+  let normalizeCalls = 0;
+  const normalize = value => { normalizeCalls++; return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim(); };
+  const filterRetryEntries = extractFunction('filterAdultCatalogRetryEntries', 'updateAdultCatalogRetrySelectionControls', {
+    adultCatalogRetryItemTitle: item => item.title_korean || item.title || '제목 정보 없음',
+    normalizeSearchText: normalize
+  });
+  const first = { title: 'Series One', title_english: 'Series One', title_native: '原題 一', synonyms: ['Alias One', '別名 一'] };
+  const second = { title: 'Series Two', title_english: 'Series Two', title_native: '原題 二', synonyms: ['Alias Two'] };
+  const entries = [['first', first], ['second', second]];
+
+  assert.deepEqual(filterRetryEntries(entries, 'alias one', normalize).map(([key]) => key), ['first']);
+  const initialNormalizationCount = normalizeCalls;
+  assert.ok(initialNormalizationCount > 0);
+  assert.deepEqual(filterRetryEntries(entries, '原題 二', normalize).map(([key]) => key), ['second']);
+  assert.equal(normalizeCalls, initialNormalizationCount,
+    'changing the retry query reuses normalized title and synonym terms');
+
+  first.title_native = '新しい原題';
+  first.synonyms.push('새 별칭');
+  assert.deepEqual(filterRetryEntries(entries, '새 별칭', normalize).map(([key]) => key), ['first']);
+  assert.deepEqual(filterRetryEntries(entries, '新しい原題', normalize).map(([key]) => key), ['first']);
+  assert.ok(normalizeCalls > initialNormalizationCount,
+    'in-place title and synonym edits rebuild only the affected retry entry');
+});
+
 test('adult catalog filter matches native and original titles retained in catalogue snapshots', () => {
   const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
   const filterItems = extractFunction('filterAdultCatalogItems', 'renderAdultCatalog', {

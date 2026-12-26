@@ -611,9 +611,24 @@ function adultCatalogRetryTitleDetails(item) {
 
 function filterAdultCatalogRetryEntries(entries,query,normalize=normalizeSearchText) {
   if(!query)return entries;
-  return entries.filter(([,item])=>
-    [adultCatalogRetryItemTitle(item),item?.title_english,item?.title_japanese,item?.title_native,item?.title_original,item?.romaji,...(Array.isArray(item?.synonyms)?item.synonyms:[])]
-      .some(value=>normalize(value).includes(query)));
+  const cache=filterAdultCatalogRetryEntries.searchTermCache||(filterAdultCatalogRetryEntries.searchTermCache=new WeakMap());
+  return entries.filter(([,item])=>{
+    if(!item||typeof item!=='object')return false;
+    const displayTitle=adultCatalogRetryItemTitle(item),synonyms=Array.isArray(item.synonyms)?item.synonyms:[];
+    let cached=cache.get(item);
+    let unchanged=Boolean(cached&&cached.normalize===normalize&&cached.displayTitle===displayTitle&&cached.titleEnglish===item.title_english&&
+      cached.titleJapanese===item.title_japanese&&cached.titleNative===item.title_native&&cached.titleOriginal===item.title_original&&
+      cached.romaji===item.romaji&&cached.synonymCount===synonyms.length);
+    if(unchanged)for(let index=0;index<synonyms.length;index++)if(cached.synonyms[index]!==synonyms[index]){unchanged=false;break;}
+    if(!unchanged){
+      const values=[displayTitle,item.title_english,item.title_japanese,item.title_native,item.title_original,item.romaji,...synonyms];
+      const terms=[...new Set(values.map(value=>normalize(value)).filter(Boolean))];
+      cached={normalize,displayTitle,titleEnglish:item.title_english,titleJapanese:item.title_japanese,titleNative:item.title_native,
+        titleOriginal:item.title_original,romaji:item.romaji,synonymCount:synonyms.length,synonyms:synonyms.slice(),terms};
+      cache.set(item,cached);
+    }
+    return cached.terms.some(title=>title.includes(query));
+  });
 }
 
 function updateAdultCatalogRetrySelectionControls() {
