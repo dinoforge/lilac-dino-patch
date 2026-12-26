@@ -71,7 +71,8 @@ test('empty catalog and retry filters avoid title normalization while active fil
 
 test('Adult Catalog retry search caches title terms and invalidates in-place title changes', () => {
   let normalizeCalls = 0;
-  const normalize = value => { normalizeCalls++; return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim(); };
+  const normalizedValues = [];
+  const normalize = value => { normalizeCalls++; normalizedValues.push(String(value || '')); return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim(); };
   const filterRetryEntries = extractFunction('filterAdultCatalogRetryEntries', 'updateAdultCatalogRetrySelectionControls', {
     adultCatalogRetryItemTitle: item => item.title_korean || item.title || '제목 정보 없음',
     normalizeSearchText: normalize
@@ -89,10 +90,35 @@ test('Adult Catalog retry search caches title terms and invalidates in-place tit
 
   first.title_native = '新しい原題';
   first.synonyms.push('새 별칭');
+  normalizedValues.length = 0;
+  const beforeMutationNormalizationCount = normalizeCalls;
   assert.deepEqual(filterRetryEntries(entries, '새 별칭', normalize).map(([key]) => key), ['first']);
+  assert.equal(normalizedValues.includes('Series Two'), false,
+    'an unchanged queue item reuses its own cached title terms while another item is rebuilt');
+  assert.ok(normalizeCalls > beforeMutationNormalizationCount);
   assert.deepEqual(filterRetryEntries(entries, '新しい原題', normalize).map(([key]) => key), ['first']);
-  assert.ok(normalizeCalls > initialNormalizationCount,
-    'in-place title and synonym edits rebuild only the affected retry entry');
+  assert.deepEqual(filterRetryEntries(entries, '새 별칭', normalize).map(([key]) => key), ['first']);
+  assert.equal(normalizeCalls, beforeMutationNormalizationCount + 9,
+    'in-place title and synonym edits rebuild only the affected retry entry once');
+
+  first.synonyms = first.synonyms.filter(alias => alias !== 'Alias One');
+  const beforeDeletionNormalizationCount = normalizeCalls;
+  assert.deepEqual(filterRetryEntries(entries, 'alias one', normalize), [],
+    'a removed alias no longer leaves a stale search hit');
+  assert.ok(normalizeCalls > beforeDeletionNormalizationCount);
+  const afterDeletionNormalizationCount = normalizeCalls;
+  assert.deepEqual(filterRetryEntries(entries, '새 별칭', normalize).map(([key]) => key), ['first']);
+  assert.equal(normalizeCalls, afterDeletionNormalizationCount,
+    'the recomputed item and unchanged queue item both reuse cached terms');
+
+  first.synonyms[1] = '대체 별칭';
+  const beforeReplacementNormalizationCount = normalizeCalls;
+  assert.deepEqual(filterRetryEntries(entries, '새 별칭', normalize), [],
+    'a replaced alias no longer leaves a stale search hit');
+  assert.ok(normalizeCalls > beforeReplacementNormalizationCount);
+  const afterReplacementNormalizationCount = normalizeCalls;
+  assert.deepEqual(filterRetryEntries(entries, '대체 별칭', normalize).map(([key]) => key), ['first']);
+  assert.equal(normalizeCalls, afterReplacementNormalizationCount);
 });
 
 test('adult catalog filter matches native and original titles retained in catalogue snapshots', () => {
