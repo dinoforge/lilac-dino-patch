@@ -854,7 +854,11 @@ test('adult catalog retry queue renders bounded selectable entries and retries o
   const retryToolbar=retryMarkup.match(/<div class="adult-catalog-retry-toolbar">([\s\S]*?)<\/div>/)?.[1]||'';
   assert.match(retryToolbar,/id="adultCatalogMetadataRetrySelected"/,'selected retry stays beside selection controls instead of below the paged list');
   assert.match(retryMarkup,/id="adultCatalogMetadataRetrySelected"[^>]*aria-describedby="adultCatalogRetrySelectionCount adultCatalogRetryQueueSummary"/,'the action is associated with the current selection count and queue context');
-  assert.match(readRenderer('src/adult-catalog.css'),/\.adult-catalog-retry-toolbar span\{width:100%;margin-left:0\}[\s\S]*?#adultCatalogView #adultCatalogMetadataRetrySelected\{width:100%\}/,'the selected retry action remains reachable as a full-width control on narrow windows');
+  const retryStyles=readRenderer('src/adult-catalog.css');
+  assert.match(retryStyles,/\.adult-catalog-retry-toolbar button\{min-height:44px;/,'selection and retry toolbar buttons meet the 44px interaction target');
+  assert.match(retryStyles,/\.adult-catalog-retry-paging button\{min-width:72px;min-height:44px;/,'retry queue paging buttons meet the 44px interaction target');
+  assert.match(retryStyles,/#adultCatalogView #adultCatalogMetadataRetrySelected\{box-sizing:border-box;min-height:44px;/,'selected retry meets the 44px interaction target');
+  assert.match(retryStyles,/\.adult-catalog-retry-toolbar span\{width:100%;margin-left:0\}[\s\S]*?#adultCatalogView #adultCatalogMetadataRetrySelected\{width:100%\}/,'the selected retry action remains reachable as a full-width control on narrow windows');
   vm.runInContext("renderAdultCatalogRetryQueue('')",vmContext);
   const list=$('#adultCatalogRetryQueueList');
   assert.equal(list.children.length,80,'the retry panel bounds DOM rows for long queues');
