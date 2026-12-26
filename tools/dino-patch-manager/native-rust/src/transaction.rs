@@ -1986,9 +1986,9 @@ pub fn apply_selection(root: &Path, set: PatchSet, manual: bool) -> Result<Statu
     )
 }
 
-/// Apply Patch 01/02 and request modules as one generated ASAR through the
-/// same pending journal, original-generation backup and atomic rename.
-/// Patch 03 remains outside PatchSet and the production registry remains empty.
+/// Apply Patch 01/02 and verified Patch 03 modules as one generated ASAR
+/// through the same pending journal, original-generation backup and atomic
+/// rename. The legacy PatchSet 03 remains independent from module selection.
 pub fn apply_selection_with_request_modules(
     root: &Path,
     set: PatchSet,
@@ -2445,7 +2445,9 @@ fn review_composition_transition(
 #[cfg(test)]
 mod versionless_tests {
     use super::*;
-    use crate::patch03_registry::{ModuleManifest, PatchModule};
+    use crate::patch03_registry::{
+        ModuleDiscoverySource, ModuleManifest, ModuleReview, PatchModule,
+    };
     use std::sync::Mutex;
 
     static APPDATA_LOCK: Mutex<()> = Mutex::new(());
@@ -2472,6 +2474,35 @@ mod versionless_tests {
     const TX_MODULE_ID: &str = "dino.patch03.module.transaction-fixture";
     const TX_DEPENDENT_MODULE_ID: &str = "dino.patch03.module.transaction-dependent-fixture";
 
+    fn transaction_review(changed_files: Vec<String>) -> ModuleReview {
+        ModuleReview {
+            discovery_sources: vec![ModuleDiscoverySource::RegressionTest],
+            discovery_reference: "native-rust/src/transaction.rs::request_modules_use_shared_apply_recovery_transition_and_restore_transaction".into(),
+            target: "격리 transaction fixture의 app 및 resource 파일".into(),
+            purpose: "공통 적용, 전환, 복구 및 원본 복원을 검증합니다.".into(),
+            reproduction_conditions: vec!["공식 원본을 복제한 격리 fixture에서 module transaction을 실행합니다.".into()],
+            changed_files,
+            applicability_conditions: vec!["등록된 구조 anchor가 원본에서 정확히 한 번 일치합니다.".into()],
+            pre_verification: vec!["공식 원본 fixture와 격리 프로필 sentinel을 기록합니다.".into()],
+            post_verification: vec!["생성 결과, ledger, 복구와 원본 복원을 검사합니다.".into()],
+            official_resolution_criteria: vec!["실제 대상 anchor와 acceptance 검사가 모두 통과하면 제외합니다.".into()],
+            removal_restore_conditions: vec!["기존 ledger와 공통 transaction으로 제거하고 원본 SHA를 확인합니다.".into()],
+        }
+    }
+
+    fn transaction_module_file_scope() -> Vec<String> {
+        [
+            "src/app.js",
+            "src/theme.css",
+            "resources/dino-module/add.txt",
+            "resources/dino-module/replace.txt",
+            "resources/dino-module/remove.txt",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    }
+
     struct TransactionModule {
         manifest: ModuleManifest,
         fail_preview: bool,
@@ -2480,6 +2511,7 @@ mod versionless_tests {
 
     impl TransactionModule {
         fn new() -> Self {
+            let changed_files = transaction_module_file_scope();
             Self {
                 manifest: ModuleManifest {
                     id: TX_MODULE_ID.into(),
@@ -2489,6 +2521,7 @@ mod versionless_tests {
                     dependencies: Vec::new(),
                     conflicts: Vec::new(),
                     required_anchors: vec!["src/app.js:transaction-module".into()],
+                    review: transaction_review(changed_files),
                 },
                 fail_preview: false,
                 fail_verify: false,
@@ -2499,11 +2532,7 @@ mod versionless_tests {
     impl PatchModule for TransactionModule {
         fn manifest(&self) -> &ModuleManifest { &self.manifest }
         fn file_scope(&self) -> Vec<String> {
-            [
-                "src/app.js", "src/theme.css",
-                "resources/dino-module/add.txt", "resources/dino-module/replace.txt",
-                "resources/dino-module/remove.txt",
-            ].into_iter().map(str::to_owned).collect()
+            transaction_module_file_scope()
         }
         fn preview(&self, source: &ModuleArtifact) -> std::result::Result<ModuleArtifact, String> {
             if self.fail_preview { return Err("test preview failure".into()); }
@@ -2545,6 +2574,7 @@ mod versionless_tests {
 
     impl DependentTransactionModule {
         fn new() -> Self {
+            let changed_files = vec!["resources/dino-module/dependent.txt".into()];
             Self {
                 manifest: ModuleManifest {
                     id: TX_DEPENDENT_MODULE_ID.into(),
@@ -2554,6 +2584,7 @@ mod versionless_tests {
                     dependencies: vec![TX_MODULE_ID.into()],
                     conflicts: Vec::new(),
                     required_anchors: vec!["src/app.js:transaction-module".into()],
+                    review: transaction_review(changed_files),
                 },
                 fail_preview: false,
             }
