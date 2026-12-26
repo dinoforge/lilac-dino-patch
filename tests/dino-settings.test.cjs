@@ -65,6 +65,73 @@ test('known v0 settings migrate and unsupported versions are preserved', () => {
     { key: 'enabled', type: 'boolean', defaultValue: true, runtimeMutable: true }
   ] }), true);
   assert.equal(future.value(Settings.SETTINGS_KEY), futureValue);
+  assert.deepEqual(safeDefault.resetWithConfirmation(), {
+    ok: false, reason: '더 새 설정 형식이 있어 기존 데이터를 보호했습니다. 이 버전에서는 초기화할 수 없습니다.'
+  });
+  assert.equal(future.value(Settings.SETTINGS_KEY), futureValue);
+});
+
+test('corrupt settings are preserved until a confirmed reset and only the DinoPatch key is removed', () => {
+  const corrupted = '{"schemaVersion":1,,not-json';
+  const storage = memoryStorage({
+    [Settings.SETTINGS_KEY]: corrupted,
+    dinoAdultCatalogOverrides: '{"version":1,"entries":[]}',
+    library: '["keep"]'
+  });
+  let accepted = false;
+  const settings = Settings.createController({ storage, window: { confirm: () => accepted } });
+  assert.equal(settings.storageState(), 'corrupt');
+  assert.equal(settings.set('patch01.titleVariantSearch', false), false);
+  assert.equal(storage.value(Settings.SETTINGS_KEY), corrupted);
+  assert.equal(settings.resetWithConfirmation().cancelled, true);
+  assert.equal(storage.value(Settings.SETTINGS_KEY), corrupted);
+
+  accepted = true;
+  assert.deepEqual(settings.resetWithConfirmation(), { ok: true });
+  assert.equal(storage.has(Settings.SETTINGS_KEY), false);
+  assert.equal(storage.value('dinoAdultCatalogOverrides'), '{"version":1,"entries":[]}');
+  assert.equal(storage.value('library'), '["keep"]');
+});
+
+test('structurally invalid current settings are classified as corrupt without normalization writes', () => {
+  const malformed = JSON.stringify({ schemaVersion: 1, patch01: { titleVariantSearch: 'false' } });
+  const storage = memoryStorage({ [Settings.SETTINGS_KEY]: malformed });
+  const settings = Settings.createController({ storage });
+  assert.equal(settings.storageState(), 'corrupt');
+  assert.equal(settings.get('patch01.titleVariantSearch'), true);
+  assert.equal(storage.value(Settings.SETTINGS_KEY), malformed);
+  assert.equal(settings.set('patch01.titleVariantSearch', false), false);
+  assert.equal(storage.value(Settings.SETTINGS_KEY), malformed);
+});
+
+test('failed setting writes keep the old value and revision, and report the failure across renders', () => {
+  const storage = memoryStorage();
+  const setItem = storage.setItem;
+  let failWrites = false;
+  storage.setItem = (key, value) => {
+    if (failWrites) throw new Error('synthetic quota error');
+    setItem.call(storage, key, value);
+  };
+  const settings = Settings.createController({ storage });
+  assert.equal(settings.revision('patch01.titleVariantSearch'), 0);
+  failWrites = true;
+  assert.equal(settings.set('patch01.titleVariantSearch', false), false);
+  assert.equal(settings.get('patch01.titleVariantSearch'), true);
+  assert.equal(settings.revision('patch01.titleVariantSearch'), 0);
+  assert.equal(settings.storageState(), 'save-failed');
+  failWrites = false;
+  assert.equal(settings.set('patch01.titleVariantSearch', false), true);
+  assert.equal(settings.revision('patch01.titleVariantSearch'), 1);
+  assert.equal(settings.storageState(), 'saved');
+});
+
+test('reset advances setting revisions so pre-reset asynchronous work is stale', () => {
+  const settings = Settings.createController({ storage: memoryStorage() });
+  assert.equal(settings.set('patch01.titleVariantSearch', false), true);
+  const captured = settings.revision('patch01.titleVariantSearch');
+  assert.equal(settings.reset(), true);
+  assert.ok(settings.revision('patch01.titleVariantSearch') > captured);
+  assert.equal(settings.get('patch01.titleVariantSearch'), true);
 });
 
 test('reset removes only the DinoPatch settings key', () => {
@@ -115,6 +182,37 @@ test('Patch 03 status only lists runtime-registered modules and exposes runtime-
   assert.equal(settings.registerPatch03Module({ id: 'layout.compact-status', state: 'APPLIED' }), false);
 });
 
+test('Patch 03 UI distinguishes legacy build markers from actual applied runtime modules', () => {
+  const root = { dataset: { patch01: 'true', patch02: 'false', patch03: 'false', dinoLegacyDoubleSpeed: 'true' } };
+  const list = { rows: [], replaceChildren() { this.rows = []; }, append(row) { this.rows.push(row); } };
+  const empty = { hidden: false };
+  const registry = { textContent: '' };
+  const document = {
+    documentElement: { dataset: { dinoSettingsBound: 'true' } },
+    querySelector(selector) {
+      return selector === '#dinoPatchSettings' ? root
+        : selector === '#dinoPatch03Modules' ? list
+          : selector === '#dinoPatch03Empty' ? empty
+            : selector === '#dinoPatch03RegistryStatus' ? registry : null;
+    },
+    querySelectorAll() { return []; },
+    createElement(name) { return { name, dataset: {}, children: [], append(...items) { this.children.push(...items); } }; }
+  };
+  const settings = Settings.createController({ storage: memoryStorage(), document });
+  settings.render();
+  assert.equal(root.dataset.patch03, 'false');
+  assert.equal(registry.textContent.includes('NOT_REQUIRED'), true);
+  assert.equal(registry.textContent.includes('레거시 DoubleSpeedBuffering/Flix'), true);
+  assert.equal(settings.registerPatch03Module({ id: 'test.pending-module', state: 'PENDING' }), true);
+  assert.equal(root.dataset.patch03, 'false', 'a registered but pending module is not reported as applied');
+  assert.equal(root.dataset.dinoPatch03ModuleCount, '1');
+  assert.equal(root.dataset.dinoPatch03AppliedCount, '0');
+  assert.equal(settings.registerPatch03Module({ id: 'test.applied-module', state: 'APPLIED' }), true);
+  assert.equal(root.dataset.patch03, 'true', 'only an actually applied runtime module activates the marker');
+  assert.equal(root.dataset.dinoPatch03ModuleCount, '2');
+  assert.equal(root.dataset.dinoPatch03AppliedCount, '1');
+});
+
 test('in-app setting groups follow the exact installed composition marker', () => {
   const root = { dataset: { patch01: 'true', patch02: 'false', patch03: 'true' } };
   const document = {
@@ -137,6 +235,16 @@ test('provider diagnostics are in-memory only and cache clearing delegates to th
     { provider: 'ohli24', state: 'failed' }
   ]);
   assert.equal(settings.clearSearchCache().cleared, 4);
+  settings.recordProviderStatuses([
+    { provider: 'reanime', state: 'partial', results: 3, pages: 2, failures: 1, query: 'private search' },
+    { provider: 'miruro', state: 'failed', attempts: 2, failures: 2 },
+    { provider: 'animenosub', state: 'ready', results: 5 }
+  ]);
+  assert.deepEqual(settings.providerStatusSnapshot(), [
+    { provider: 'reanime', state: 'partial', results: 3, pages: 2, failures: 1, pageLimitReached: false },
+    { provider: 'miruro', state: 'failed', results: 0, pages: 0, failures: 2, pageLimitReached: false },
+    { provider: 'animenosub', state: 'ready', results: 5, pages: 0, failures: 0, pageLimitReached: false }
+  ]);
   assert.equal(storage.has(Settings.SETTINGS_KEY), false);
 });
 

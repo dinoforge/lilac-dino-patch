@@ -434,14 +434,26 @@ fn add_dino_settings(
         || pane.matches("data-dino-settings-feature=\"01\"").count() != 1
         || pane.matches("data-dino-settings-feature=\"02\"").count() != 1
         || pane.matches("data-dino-settings-feature=\"03\"").count() != 1
+        || pane.matches("data-patch03=\"false\"").count() != 1
+        || pane.matches("data-dinopatch-version=\"0.0.0\"").count() != 1
+        || pane.matches("data-dino-composition=\"UNSET\"").count() != 1
+        || pane.matches("data-dino-legacy-double-speed=\"false\"").count() != 1
     {
         return Err(fail("DinoPatch 설정 템플릿의 기능 영역을 확인할 수 없습니다."));
     }
     let mut pane = pane.to_owned();
+    let patch01 = set.contains(PatchId::IntegratedSearchProviderSwitch);
+    let patch02 = set.contains(PatchId::AdultOnlyTab);
+    let composition = match (patch01, patch02) {
+        (true, true) => "01+02",
+        (true, false) => "01",
+        (false, true) => "02",
+        (false, false) => "NONE",
+    };
     replace_unique(
         &mut pane,
         "data-patch01=\"true\"",
-        if set.contains(PatchId::IntegratedSearchProviderSwitch) {
+        if patch01 {
             "data-patch01=\"true\""
         } else {
             "data-patch01=\"false\""
@@ -450,7 +462,7 @@ fn add_dino_settings(
     replace_unique(
         &mut pane,
         "data-patch02=\"true\"",
-        if set.contains(PatchId::AdultOnlyTab) {
+        if patch02 {
             "data-patch02=\"true\""
         } else {
             "data-patch02=\"false\""
@@ -458,11 +470,21 @@ fn add_dino_settings(
     )?;
     replace_unique(
         &mut pane,
-        "data-patch03=\"true\"",
+        "data-dinopatch-version=\"0.0.0\"",
+        &format!("data-dinopatch-version=\"{}\"", env!("CARGO_PKG_VERSION")),
+    )?;
+    replace_unique(
+        &mut pane,
+        "data-dino-composition=\"UNSET\"",
+        &format!("data-dino-composition=\"{composition}\""),
+    )?;
+    replace_unique(
+        &mut pane,
+        "data-dino-legacy-double-speed=\"false\"",
         if set.contains(PatchId::DoubleSpeedBuffering) {
-            "data-patch03=\"true\""
+            "data-dino-legacy-double-speed=\"true\""
         } else {
-            "data-patch03=\"false\""
+            "data-dino-legacy-double-speed=\"false\""
         },
     )?;
     insert(
@@ -502,7 +524,7 @@ fn add_provider_resume_transfer(app: &mut String) -> Result<()> {
     replace_unique_preserving_line_endings(
         app,
         "let pendingResumeSeconds = null;",
-        "let pendingResumeSeconds = null;\nlet pendingProviderResume = null;",
+        "let pendingResumeSeconds = null;\nlet pendingProviderResume = null;\nif(!window.__dinoResumeSettingBound){window.__dinoResumeSettingBound=true;window.DinoPatchSettings?.subscribe(snapshot=>{if(snapshot?.patch01?.crossProviderResume===false)pendingProviderResume=null})}",
     )?;
     replace_unique_preserving_line_endings(
         app,
@@ -1831,7 +1853,20 @@ mod tests {
                 let pane = html.split("id=\"dinoPatchSettings\"").nth(1).unwrap();
                 assert_eq!(pane.contains("data-patch01=\"true\""), set.contains(PatchId::IntegratedSearchProviderSwitch), "{}", set.id());
                 assert_eq!(pane.contains("data-patch02=\"true\""), adult, "{}", set.id());
-                assert_eq!(pane.contains("data-patch03=\"true\""), patch03, "{}", set.id());
+                assert!(
+                    pane.contains("data-patch03=\"false\""),
+                    "new Patch 03 runtime state must not be inferred from the legacy patch ID: {}",
+                    set.id()
+                );
+                assert_eq!(pane.contains("data-dino-legacy-double-speed=\"true\""), patch03, "{}", set.id());
+                let expected_composition = match (patch01, adult) {
+                    (true, true) => "data-dino-composition=\"01+02\"",
+                    (true, false) => "data-dino-composition=\"01\"",
+                    (false, true) => "data-dino-composition=\"02\"",
+                    (false, false) => "data-dino-composition=\"NONE\"",
+                };
+                assert!(pane.contains(expected_composition), "{}", set.id());
+                assert!(pane.contains(&format!("data-dinopatch-version=\"{}\"", env!("CARGO_PKG_VERSION"))), "{}", set.id());
                 assert!(html.contains("aria-controls=\"dinoPatchSettings\""), "{}", set.id());
                 assert!(pane.contains("aria-labelledby=\"dinoPatchSettingsTab\""), "{}", set.id());
                 assert!(String::from_utf8(changes["src/dino-settings.js"].clone()).unwrap().contains("SETTINGS_KEY"));

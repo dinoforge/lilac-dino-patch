@@ -24,8 +24,13 @@
 #dinoPatchSettings .dino-settings-card{margin:16px 0;padding:18px;border:1px solid var(--line);border-radius:var(--ott-radius,14px);background:var(--dino-card)}
 #dinoPatchSettings .dino-settings-card h3{margin:0 0 6px;font-size:17px}
 #dinoPatchSettings .dino-settings-card>p{color:var(--muted)}
+#dinoPatchSettings .dino-settings-build{border-left:3px solid var(--lilac)}
 #dinoPatchSettings .dino-provider-list{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 #dinoPatchSettings .dino-provider{display:inline-flex;align-items:center;min-height:32px;padding:4px 11px;border:1px solid var(--line);border-radius:999px;color:var(--text);font-size:13px}
+#dinoPatchSettings .dino-provider-status-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px;padding:0;margin:10px 0;list-style:none}
+#dinoPatchSettings .dino-provider-status-list li{min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
+#dinoPatchSettings .dino-provider-status-list b{display:block;margin-bottom:3px}
+#dinoPatchSettings .dino-provider-status-list [data-state=failed],#dinoPatchSettings .dino-provider-status-list [data-state=partial]{border-color:var(--danger,#c34d5a)}
 #dinoPatchSettings .setting-switch{min-height:56px}
 #dinoPatchSettings .dino-settings-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 #dinoPatchSettings button{min-height:44px;max-width:100%;white-space:normal}
@@ -33,7 +38,7 @@
 #dinoPatchSettings .dino-module-row{padding:14px 0;border-top:1px solid var(--line)}
 #dinoPatchSettings .dino-module-state{display:inline-block;margin:6px 8px 0 0;padding:3px 8px;border-radius:999px;background:color-mix(in srgb,var(--lilac) 14%,transparent);font-size:12px}
 #dinoPatchSettings [role=status]{min-height:1.45em}
-@media(max-width:860px){#dinoPatchSettings .dino-settings-card{padding:14px;margin:12px 0}#dinoPatchSettings .dino-settings-actions>*{flex:1 1 180px}}
+@media(max-width:700px){#dinoPatchSettings .dino-settings-card{padding:14px;margin:12px 0}#dinoPatchSettings .dino-settings-actions>*{flex:1 1 180px}#dinoPatchSettings .dino-provider-status-list{grid-template-columns:1fr}}
 `;
 
   function cleanText(value, max = 240) {
@@ -63,9 +68,26 @@
     };
   }
 
+  function hasValidCurrentSettingsShape(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.schemaVersion !== SETTINGS_SCHEMA_VERSION) return false;
+    const validGroup = (value, accepted) => value === undefined || (
+      typeof value === 'object' && !Array.isArray(value)
+      && Object.entries(value).every(([key, item]) => accepted.includes(key) && typeof item === 'boolean')
+    );
+    if (!validGroup(raw.patch01, ['titleVariantSearch', 'crossProviderResume'])
+      || !validGroup(raw.patch02, ['autoMetadataLookup'])) return false;
+    if (raw.moduleSettings !== undefined && (typeof raw.moduleSettings !== 'object' || raw.moduleSettings === null || Array.isArray(raw.moduleSettings)
+      || Object.entries(raw.moduleSettings).some(([key, value]) => !/^[a-z0-9][a-z0-9._-]{1,119}$/i.test(key) || typeof value !== 'boolean'))) return false;
+    return true;
+  }
+
   function migrateSettings(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { settings: normalizeSettings(null), migrated: false, unsupported: false };
-    if (raw.schemaVersion === SETTINGS_SCHEMA_VERSION) return { settings: normalizeSettings(raw), migrated: false, unsupported: false };
+    if (raw.schemaVersion === SETTINGS_SCHEMA_VERSION) {
+      return hasValidCurrentSettingsShape(raw)
+        ? { settings: normalizeSettings(raw), migrated: false, unsupported: false }
+        : { settings: normalizeSettings(null), migrated: false, unsupported: false, corrupt: true };
+    }
     if (raw.schemaVersion === 0) {
       const old = raw.preferences && typeof raw.preferences === 'object' ? raw.preferences : raw;
       return { settings: normalizeSettings({
@@ -82,21 +104,33 @@
 
   function createController({ window: win = null, document: doc = null, storage = null } = {}) {
     let settings = normalizeSettings(null);
-    let loadState = typeof storage?.getItem === 'function'
-      && typeof storage?.setItem === 'function'
-      && typeof storage?.removeItem === 'function' ? 'default' : 'unavailable';
+    let loadState = typeof storage?.getItem === 'function' && typeof storage?.setItem === 'function' ? 'default' : 'unavailable';
     const listeners = new Set();
     const modules = new Map();
     const providerStatuses = new Map();
-    try {
-      const saved = storage?.getItem(SETTINGS_KEY);
-      if (saved != null) {
-        const result = migrateSettings(JSON.parse(saved));
-        settings = result.settings;
-        loadState = result.unsupported ? 'unsupported' : result.migrated ? 'migrated' : 'loaded';
-        if (result.migrated) storage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    const pathRevisions = new Map();
+    if (loadState !== 'unavailable') {
+      let saved = null;
+      try { saved = storage.getItem(SETTINGS_KEY); }
+      catch { loadState = 'unavailable'; }
+      if (saved != null && loadState !== 'unavailable') {
+        let raw = null;
+        try { raw = JSON.parse(saved); }
+        catch { loadState = 'corrupt'; }
+        if (loadState !== 'corrupt') {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) loadState = 'corrupt';
+          else {
+            const result = migrateSettings(raw);
+            settings = result.settings;
+            loadState = result.corrupt ? 'corrupt' : result.unsupported ? 'unsupported' : result.migrated ? 'migrated' : 'loaded';
+            if (result.migrated) {
+              try { storage.setItem(SETTINGS_KEY, JSON.stringify(settings)); }
+              catch { loadState = 'migration-save-failed'; }
+            }
+          }
+        }
       }
-    } catch { loadState = 'unavailable'; }
+    }
 
     function notify() {
       for (const listener of listeners) {
@@ -115,12 +149,13 @@
       for (const part of parts) value = value && Object.hasOwn(value, part) ? value[part] : undefined;
       return value;
     }
-    function persist(next) {
-      if (loadState === 'unsupported') return false;
+    function persist(next, changedPath = '') {
+      if (['unsupported', 'corrupt', 'unavailable'].includes(loadState)) return false;
       if (typeof storage?.setItem !== 'function') return false;
       try { storage.setItem(SETTINGS_KEY, JSON.stringify(next)); }
-      catch { return false; }
+      catch { loadState = 'save-failed'; return false; }
       settings = next;
+      if (changedPath) pathRevisions.set(changedPath, (pathRevisions.get(changedPath) || 0) + 1);
       loadState = 'saved';
       notify();
       return true;
@@ -136,16 +171,36 @@
         if (!descriptor) return false;
         next.moduleSettings[key] = value;
       } else return false;
-      return persist(normalizeSettings(next));
+      return persist(normalizeSettings(next), path);
     }
     function reset() {
+      if (loadState === 'unsupported') return false;
       if (typeof storage?.removeItem !== 'function') return false;
       try { storage.removeItem(SETTINGS_KEY); }
       catch { return false; }
       settings = normalizeSettings(null);
       loadState = 'default';
+      for (const path of ['patch01.titleVariantSearch', 'patch01.crossProviderResume', 'patch02.autoMetadataLookup', ...pathRevisions.keys()]) {
+        pathRevisions.set(path, (pathRevisions.get(path) || 0) + 1);
+      }
+      for (const module of modules.values()) for (const setting of module.settings) {
+        if (setting.runtimeMutable) {
+          const path = `moduleSettings.${setting.storageKey}`;
+          pathRevisions.set(path, (pathRevisions.get(path) || 0) + 1);
+        }
+      }
       notify();
       return true;
+    }
+    function resetWithConfirmation() {
+      if (loadState === 'unsupported') return { ok: false, reason: '더 새 설정 형식이 있어 기존 데이터를 보호했습니다. 이 버전에서는 초기화할 수 없습니다.' };
+      if (loadState === 'unavailable') return { ok: false, reason: '설정 저장소에 접근할 수 없어 기존 데이터를 유지했습니다.' };
+      if (typeof win?.confirm !== 'function') return { ok: false, reason: '확인 창을 열 수 없어 설정을 초기화하지 않았습니다.' };
+      const question = loadState === 'corrupt'
+        ? '읽을 수 없는 DinoPatch 설정 값만 삭제하고 기본값으로 시작할까요? 공식 설정, 시청 기록, 다운로드 및 분류 데이터는 건드리지 않습니다.'
+        : 'DinoPatch 설정만 기본값으로 초기화할까요? 검색 캐시, 공식 설정, 시청 기록, 다운로드 및 분류 데이터는 유지됩니다.';
+      if (!win.confirm(question)) return { ok: false, cancelled: true, reason: '설정 초기화를 취소했습니다. 기존 값을 유지했습니다.' };
+      return reset() ? { ok: true } : { ok: false, reason: 'DinoPatch 설정을 지우지 못했습니다. 저장 공간을 확인한 뒤 다시 시도하세요.' };
     }
     function registerPatch03Module(raw) {
       if (!raw || typeof raw !== 'object' || !/^[a-z0-9][a-z0-9._-]{1,79}$/i.test(String(raw.id || ''))) return false;
@@ -173,9 +228,11 @@
         if (setting.runtimeMutable && typeof next.moduleSettings[setting.storageKey] !== 'boolean') next.moduleSettings[setting.storageKey] = setting.defaultValue;
       }
       settings = normalizeSettings(next);
-      if (loadState !== 'unsupported' && settingsRows.some(item => item.runtimeMutable)) {
+      if (!['unsupported', 'corrupt', 'unavailable'].includes(loadState) && settingsRows.some(item => item.runtimeMutable)) {
         try { storage?.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {}
       }
+      const root = doc?.querySelector('#dinoPatchSettings');
+      if (root) root.dataset.patch03 = String([...modules.values()].some(item => item.state === 'APPLIED'));
       render();
       return true;
     }
@@ -189,17 +246,42 @@
       providerStatuses.clear();
       for (const row of Array.isArray(rows) ? rows : []) {
         if (!['reanime', 'miruro', 'animenosub'].includes(row?.provider)) continue;
-        providerStatuses.set(row.provider, ['ready', 'partial', 'failed', 'skipped'].includes(row.state) ? row.state : 'unknown');
+        providerStatuses.set(row.provider, {
+          state: ['ready', 'partial', 'failed', 'skipped'].includes(row.state) ? row.state : 'unknown',
+          results: Number.isSafeInteger(row.resultCount) && row.resultCount >= 0 ? row.resultCount
+            : Number.isSafeInteger(row.results) && row.results >= 0 ? row.results : 0,
+          pages: Number.isSafeInteger(row.pages) && row.pages >= 0 ? row.pages : 0,
+          failures: Number.isSafeInteger(row.failures) && row.failures >= 0 ? row.failures : 0,
+          pageLimitReached: row.pageLimitReached === true
+        });
       }
       updateProviderStatus();
     }
     function updateProviderStatus() {
       const target = doc?.querySelector('#dinoPatchProviderStatus');
-      if (!target) return;
-      if (!providerStatuses.size) { target.textContent = '통합 검색 후 공급원 응답 상태가 표시됩니다. 검색어는 저장하지 않습니다.'; return; }
-      const ready = [...providerStatuses.values()].filter(value => value === 'ready').length;
-      const issues = [...providerStatuses].filter(([, state]) => ['partial', 'failed'].includes(state)).length;
-      target.textContent = `최근 통합 검색: ${ready}/${providerStatuses.size}개 공급원 정상 응답${issues ? ` · 일부 실패 ${issues}개` : ''}`;
+      const list = doc?.querySelector('#dinoPatchProviderRows');
+      const labels = { reanime: 'RE:Anime', miruro: 'Miruro', animenosub: 'Animenosub' };
+      const stateLabels = { ready: '검색 완료', partial: '일부 응답 실패', failed: '요청 실패', skipped: '검색 생략', unknown: '아직 검색 전' };
+      const rows = ['reanime', 'miruro', 'animenosub'].map(provider => [provider,
+        providerStatuses.get(provider) || { state: 'unknown', results: 0, pages: 0, failures: 0, pageLimitReached: false }]);
+      if (target) {
+        const completed = rows.filter(([, status]) => status.state !== 'unknown').length;
+        target.textContent = completed ? `최근 통합 검색: ${completed}/3개 공급원 응답 · 검색어는 저장하지 않습니다.`
+          : '통합 검색 후 공급원별 결과와 오류 상태가 표시됩니다. 검색어는 저장하지 않습니다.';
+      }
+      if (list) {
+        list.replaceChildren();
+        for (const [provider, status] of rows) {
+          const item = doc.createElement('li'); item.dataset.state = status.state;
+          const name = doc.createElement('b'); name.textContent = labels[provider];
+          const details = doc.createElement('span');
+          const suffix = status.state === 'unknown' ? '' : ` · 결과 ${status.results}개 · 페이지 ${status.pages}개`;
+          const failure = status.failures ? ` · 실패 ${status.failures}` : '';
+          const limited = status.pageLimitReached ? ' · 검색 페이지 한도' : '';
+          details.textContent = `${stateLabels[status.state]}${suffix}${failure}${limited}`;
+          item.append(name, details); list.append(item);
+        }
+      }
     }
     function featureEnabled(key) {
       const root = doc?.querySelector('#dinoPatchSettings');
@@ -213,8 +295,12 @@
       const target = doc?.querySelector('#dinoPatchAdultStatus');
       const queueTarget = doc?.querySelector('#dinoPatchAdultQueue');
       const cacheTarget = doc?.querySelector('#dinoPatchAdultCache');
-      if (target) target.textContent = status || 'Adult Catalog를 열면 현재 분류 상태를 표시합니다.';
-      if (queueTarget) queueTarget.textContent = count ? `재확인 대기: ${count}` : '재확인 대기 상태는 Adult Catalog에서 확인할 수 있습니다.';
+      const state = cleanText(source?.dataset?.state, 24);
+      if (target) target.textContent = status
+        ? `분류 상태${state ? ` (${state})` : ''}: ${status}`
+        : 'Adult Catalog를 열면 현재 분류 상태를 표시합니다.';
+      if (queueTarget) queueTarget.textContent = count
+        ? `재확인 대기: ${count}` : '재확인 대기 상태는 Adult Catalog에서 확인할 수 있습니다.';
       if (cacheTarget) {
         try {
           const raw = storage?.getItem('dinoAdultCatalogVerifiedMetadata');
@@ -232,6 +318,17 @@
       if (!list) return;
       list.replaceChildren();
       empty && (empty.hidden = modules.size > 0);
+      const root = doc?.querySelector('#dinoPatchSettings');
+      const appliedCount = [...modules.values()].filter(item => item.state === 'APPLIED').length;
+      if (root) {
+        root.dataset.patch03 = String(appliedCount > 0);
+        root.dataset.dinoPatch03ModuleCount = String(modules.size);
+        root.dataset.dinoPatch03AppliedCount = String(appliedCount);
+      }
+      const registryStatus = doc?.querySelector('#dinoPatch03RegistryStatus');
+      if (registryStatus) registryStatus.textContent = modules.size
+        ? `현재 ASAR 런타임 등록 모듈 ${modules.size}개 · 실제 적용 ${appliedCount}개. 레거시 DoubleSpeedBuffering 기록은 이 목록에 포함하지 않습니다.`
+        : '현재 ASAR에 등록된 Patch 03 수정 모듈이 없습니다 · NOT_REQUIRED. 레거시 DoubleSpeedBuffering/Flix 기록은 별도입니다.';
       for (const module of modules.values()) {
         const row = doc.createElement('article'); row.className = 'dino-module-row';
         const title = doc.createElement('h4'); title.textContent = module.title;
@@ -260,19 +357,66 @@
     }
     function render() {
       if (!doc) return;
-      for (const input of doc.querySelectorAll('[data-dino-setting]')) input.checked = get(input.dataset.dinoSetting) === true;
+      const blocked = ['unsupported', 'corrupt', 'unavailable'].includes(loadState);
+      for (const input of doc.querySelectorAll('[data-dino-setting]')) {
+        input.checked = get(input.dataset.dinoSetting) === true;
+        input.disabled = blocked || (input.dataset.dinoSetting?.startsWith('moduleSettings.')
+          && ![...modules.values()].some(module => module.settings.some(setting => `moduleSettings.${setting.storageKey}` === input.dataset.dinoSetting && setting.runtimeMutable)));
+      }
       const summary = doc.querySelector('#dinoPatchSettingsStatus');
       if (summary) summary.textContent = loadState === 'unsupported'
         ? '지원하지 않는 설정 버전입니다. 기존 데이터는 보존하고 기본값으로 실행합니다.'
-        : loadState === 'unavailable' ? '설정을 읽거나 저장할 수 없습니다. 기존 사용자 데이터는 변경하지 않았습니다.'
-          : 'DinoPatch 설정만 별도 저장합니다. 설정 초기화는 이 저장소만 지웁니다.';
+        : loadState === 'corrupt' ? 'DinoPatch 설정을 읽을 수 없습니다. 손상된 원본을 보존하고 설정 변경을 막았습니다. 확인 후 DinoPatch 설정만 초기화할 수 있습니다.'
+          : loadState === 'unavailable' ? '설정 저장소에 접근할 수 없습니다. 설정 변경을 막고 기존 사용자 데이터를 보존합니다.'
+            : loadState === 'migration-save-failed' ? '이전 설정을 읽었지만 새 형식으로 저장하지 못했습니다. 기존 값을 보존했습니다.'
+              : loadState === 'migrated' ? '이전 DinoPatch 설정을 새 형식으로 변환해 저장했습니다.'
+                  : loadState === 'saved' ? 'DinoPatch 설정을 이 기기에 저장했습니다.'
+                    : loadState === 'save-failed' ? '설정을 저장하지 못했습니다. 기존 저장 값을 유지했습니다. 저장 공간이나 권한을 확인한 뒤 다시 시도하세요.'
+                  : loadState === 'loaded' ? '저장된 DinoPatch 설정을 불러왔습니다.'
+                    : '기본 DinoPatch 설정을 사용 중입니다. 변경한 값은 이 저장소에만 저장됩니다.';
+      const resetButton = doc.querySelector('[data-dino-action="reset"]');
+      if (resetButton) resetButton.disabled = loadState === 'unsupported' || loadState === 'unavailable';
+      updateBuildInfo();
       const p01 = doc.querySelector('[data-dino-settings-feature="01"]');
       const p02 = doc.querySelector('[data-dino-settings-feature="02"]');
-      const p03 = doc.querySelector('[data-dino-settings-feature="03"]');
       if (p01) p01.hidden = !featureEnabled('patch01');
       if (p02) p02.hidden = !featureEnabled('patch02');
-      if (p03) p03.hidden = !featureEnabled('patch03');
-      updateProviderStatus(); adultStatus(); renderModules();
+      updateProviderStatus(); updateSearchCacheStatus(); adultStatus(); renderModules(); updateBuildInfo();
+    }
+    function updateBuildInfo() {
+      const root = doc?.querySelector('#dinoPatchSettings');
+      const versionTarget = doc?.querySelector('#dinoPatchBuildInfo');
+      const compositionTarget = doc?.querySelector('#dinoPatchCompositionStatus');
+      if (!root) return;
+      const version = cleanText(root.dataset.dinopatchVersion, 32) || '확인 불가';
+      const composition = cleanText(root.dataset.dinoComposition, 16);
+      const selected = [['patch01', 'Patch 01'], ['patch02', 'Patch 02']]
+        .filter(([key]) => root.dataset[key] === 'true').map(([, label]) => label);
+      const compositionNames = { NONE: 'Patch 01·02 없음', '01': 'Patch 01', '02': 'Patch 02', '01+02': 'Patch 01 + Patch 02' };
+      const legacy = root.dataset.dinoLegacyDoubleSpeed === 'true';
+      if (versionTarget) versionTarget.textContent = `DinoPatch v${version}`;
+      if (compositionTarget) compositionTarget.textContent = `현재 ASAR 구성: ${compositionNames[composition] || (selected.length ? selected.join(' + ') : 'Patch 01·02 없음')} · Patch 03은 런타임 등록 모듈 상태로 따로 표시합니다.${legacy ? ' · 과거 DoubleSpeedBuffering 선택도 별도 표식입니다.' : ''}`;
+    }
+    function updateSearchCacheStatus(message = '') {
+      const target = doc?.querySelector('#dinoPatchCacheStatus');
+      if (!target) return;
+      if (message) { target.textContent = message; return; }
+      const bridge = win?.__dinoPatch03Bridge;
+      let stats = null;
+      try { stats = bridge?.getWorkIndexStats?.(); } catch {}
+      if (!stats || !Number.isSafeInteger(stats.searches) || !Number.isSafeInteger(stats.works)) {
+        target.textContent = '검색 결과 스냅샷 사용량을 아직 확인할 수 없습니다. 작품 연결과 시청 기록은 초기화 대상이 아닙니다.';
+        return;
+      }
+      target.textContent = `검색 결과 스냅샷 ${stats.searches}개 · 유지 중인 작품 연결 ${stats.works}개. 캐시 비우기는 검색 스냅샷만 대상으로 합니다.`;
+    }
+    function refreshRuntimeStatus() {
+      const bridge = win?.__dinoPatch03Bridge;
+      try {
+        const rows = bridge?.getSearchDiagnostics?.();
+        if (Array.isArray(rows)) recordProviderStatuses(rows);
+      } catch {}
+      updateSearchCacheStatus(); adultStatus(); updateBuildInfo();
     }
     function navigateTo(view, focusSelector = '', scrollSelector = '') {
       const button = doc?.querySelector(`[data-view="${view}"]`);
@@ -318,10 +462,16 @@
         const button = event.target?.closest?.('[data-dino-action]'); if (!button) return;
         const action = button.dataset.dinoAction;
         if (action === 'reset') {
-          if (reset()) { const status = doc.querySelector('#dinoPatchSettingsStatus'); if (status) status.textContent = 'DinoPatch 설정을 기본값으로 돌렸습니다. 캐시, 시청 기록 및 분류 데이터는 건드리지 않았습니다.'; }
+          const outcome = resetWithConfirmation();
+          const status = doc.querySelector('#dinoPatchSettingsStatus');
+          if (status) status.textContent = outcome.ok
+            ? 'DinoPatch 설정을 기본값으로 초기화했습니다. 검색 캐시·공식 설정·시청 기록·다운로드·분류 데이터는 유지했습니다.'
+            : outcome.reason || '설정을 초기화하지 못했습니다.';
         } else if (action === 'clear-search-cache') {
-          const result = clearSearchCache(), status = doc.querySelector('#dinoPatchCacheStatus');
-          if (status) status.textContent = result?.ok ? `통합 검색 결과 스냅샷 ${Number(result.cleared) || 0}개를 지웠습니다. 작품 연결과 시청 기록은 유지됩니다.` : result?.reason || '검색 캐시를 지울 수 없습니다.';
+          const result = clearSearchCache();
+          updateSearchCacheStatus(result?.ok
+            ? `통합 검색 결과 스냅샷 ${Number(result.cleared) || 0}개를 지웠습니다${result.cancelled ? ' · 진행 중 검색도 취소했습니다' : ''}. 작품 연결과 시청 기록은 유지됩니다.`
+            : result?.reason || '검색 캐시를 지울 수 없습니다.');
         } else if (action === 'adult') {
           if (!openAdultCatalog(false)) { const status = doc.querySelector('#dinoPatchAdultStatus'); if (status) status.textContent = '이 조합에는 Patch 02 Adult Catalog가 없습니다.'; }
         } else if (action === 'adult-queue') {
@@ -330,7 +480,7 @@
       });
       doc.addEventListener('click', event => {
         const tab = event.target?.closest?.('[data-settings-tab]');
-        if (tab?.dataset.settingsTab === 'dino') { render(); }
+        if (tab?.dataset.settingsTab === 'dino') { render(); refreshRuntimeStatus(); }
       }, true);
       doc.addEventListener('keydown', event => {
         const current = event.target?.closest?.('[data-settings-tab]');
@@ -362,13 +512,15 @@
       render();
       setTimeout(syncObserver, 0);
     }
-    const controller = { key: SETTINGS_KEY, schemaVersion: SETTINGS_SCHEMA_VERSION, get, set, reset, snapshot,
+    const controller = { key: SETTINGS_KEY, schemaVersion: SETTINGS_SCHEMA_VERSION, get, set, reset, resetWithConfirmation, snapshot,
+      revision(path) { return pathRevisions.get(path) || 0; }, storageState: () => loadState,
       subscribe(listener) { if (typeof listener !== 'function') return () => {}; listeners.add(listener); return () => listeners.delete(listener); },
       registerPatch03Module, modules: () => [...modules.values()].map(module => ({ ...module, settings: module.settings.map(item => ({ ...item })) })),
-      recordProviderStatuses, clearSearchCache, featureEnabled, openAdultCatalog, openAdultCatalogQueue: () => openAdultCatalog(true), render };
+      recordProviderStatuses, providerStatusSnapshot: () => [...providerStatuses].map(([provider, value]) => ({ provider, ...value })),
+      clearSearchCache, featureEnabled, openAdultCatalog, openAdultCatalogQueue: () => openAdultCatalog(true), render };
     bind();
     return controller;
   }
 
-  return { SETTINGS_KEY, SETTINGS_SCHEMA_VERSION, DEFAULTS, normalizeSettings, migrateSettings, createController };
+  return { SETTINGS_KEY, SETTINGS_SCHEMA_VERSION, DEFAULTS, normalizeSettings, migrateSettings, hasValidCurrentSettingsShape, createController };
 });

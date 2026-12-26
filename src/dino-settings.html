@@ -1,7 +1,13 @@
 <button id="dinoPatchSettingsTab" type="button" role="tab" data-settings-tab="dino" aria-controls="dinoPatchSettings" aria-selected="false">DinoPatch</button>
-<section id="dinoPatchSettings" class="settings-group" data-settings-pane="dino" role="tabpanel" aria-labelledby="dinoPatchSettingsTab" tabindex="0" data-patch01="true" data-patch02="true" data-patch03="true">
+<section id="dinoPatchSettings" class="settings-group" data-settings-pane="dino" role="tabpanel" aria-labelledby="dinoPatchSettingsTab" tabindex="0" data-patch01="true" data-patch02="true" data-patch03="false" data-dinopatch-version="0.0.0" data-dino-composition="UNSET" data-dino-legacy-double-speed="false">
   <h2>DinoPatch 설정</h2>
   <p id="dinoPatchSettingsStatus" class="dino-settings-intro" role="status" aria-live="polite"></p>
+  <section class="dino-settings-card dino-settings-build" aria-labelledby="dinoPatchBuildTitle">
+    <h3 id="dinoPatchBuildTitle">현재 설치 구성</h3>
+    <p id="dinoPatchBuildInfo" role="status" aria-live="polite">DinoPatch 구성 정보를 확인하는 중입니다.</p>
+    <p id="dinoPatchCompositionStatus"></p>
+    <p id="dinoPatch03RegistryStatus" role="status" aria-live="polite">Patch 03 모듈 상태를 확인하는 중입니다.</p>
+  </section>
   <section class="dino-settings-card" data-dino-settings-feature="01">
     <h3>Patch 01 · 통합 검색과 공급원 전환</h3>
     <p>통합 검색에서 사용하는 공급원입니다. 이 설정은 공식 개별 공급원 기능을 바꾸지 않습니다.</p>
@@ -9,6 +15,7 @@
     <label class="setting-switch"><span><b>제목 변형 검색</b><small>한국어 검색 결과가 부족하면 확인된 원제·번역 제목으로 부족한 공급원만 추가 검색합니다.</small></span><input type="checkbox" data-dino-setting="patch01.titleVariantSearch"></label>
     <label class="setting-switch"><span><b>공급원 전환 시 이어보기</b><small>같은 작품과 회차이며 영상 길이 차이를 안전하게 확인할 수 있을 때 재생 위치를 전달합니다.</small></span><input type="checkbox" data-dino-setting="patch01.crossProviderResume"></label>
     <p id="dinoPatchProviderStatus" role="status" aria-live="polite"></p>
+    <ul id="dinoPatchProviderRows" class="dino-provider-status-list" aria-label="최근 통합 검색 공급원 결과"></ul>
     <div class="dino-settings-actions"><button type="button" data-dino-action="clear-search-cache">통합 검색 결과 캐시 지우기</button></div>
     <p id="dinoPatchCacheStatus" role="status" aria-live="polite">검색 결과 스냅샷만 지웁니다. 작품 연결, 최근 검색 기록 및 시청 기록은 유지됩니다.</p>
   </section>
