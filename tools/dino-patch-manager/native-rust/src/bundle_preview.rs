@@ -905,8 +905,8 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
     asar::dir_only(parent)?;
     fs::create_dir(output)?;
     let original = output.join("original.asar");
-    let original_is_hard_link = link_or_copy_original(input, &original)?;
-    verify_preview_original_unchanged(input, &original, &original_sha, original_is_hard_link)?;
+    link_or_copy_original(input, &original)?;
+    verify_preview_original_unchanged(input, &original, &original_sha)?;
     let archive = Archive::open(&original)?;
     transaction::verify_identity(&archive, &version)?;
     let changes = compose_selection(&archive, set)?;
@@ -944,11 +944,10 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
         "changedFiles":changes.keys().collect::<Vec<_>>(),
         "revision": revision
     });
-    // `original.asar` may be a hard link. Recheck the source after the full
-    // archive read/write so an in-place source change cannot be receipted as
-    // a verified preview. A successful hard link shares one file identity, so
-    // one digest check covers both paths; copy fallback checks each path.
-    verify_preview_original_unchanged(input, &original, &original_sha, original_is_hard_link)?;
+    // Recheck both paths after the full archive read/write. Either directory
+    // entry can be replaced during export, even when it was a hard link at the
+    // start, so neither path inherits verification from the earlier check.
+    verify_preview_original_unchanged(input, &original, &original_sha)?;
     fs::write(
         output.join("receipt.json"),
         serde_json::to_vec_pretty(&receipt)?,
@@ -972,11 +971,12 @@ fn verify_preview_original_unchanged(
     input: &Path,
     preview: &Path,
     expected_sha: &str,
-    preview_is_hard_link: bool,
 ) -> Result<()> {
-    if transaction::sha(input)? != expected_sha
-        || (!preview_is_hard_link && transaction::sha(preview)? != expected_sha)
-    {
+    // A hard link shares bytes while both directory entries still identify the
+    // same file, but the preview path can be replaced after link creation. Check
+    // both paths on every boundary so a replaced original.asar cannot inherit
+    // the earlier hard-link flag and pass receipt generation unchecked.
+    if transaction::sha(input)? != expected_sha || transaction::sha(preview)? != expected_sha {
         return Err(fail(
             "프리뷰 생성 중 공식 원본 ASAR가 변경되어 결과를 확정하지 않았습니다.",
         ));
@@ -1292,8 +1292,7 @@ mod tests {
         let original_sha = transaction::sha(&source).unwrap();
         let original_is_hard_link = link_or_copy_original(&source, &output).unwrap();
         assert_eq!(original_is_hard_link, hard_links_supported);
-        verify_preview_original_unchanged(&source, &output, &original_sha, original_is_hard_link)
-            .unwrap();
+        verify_preview_original_unchanged(&source, &output, &original_sha).unwrap();
         assert_eq!(fs::read(&output).unwrap(), b"immutable test archive");
         fs::write(&source, b"changed temporary source").unwrap();
         assert_eq!(
@@ -1304,13 +1303,93 @@ mod tests {
                 b"immutable test archive".as_slice()
             }
         );
-        assert!(verify_preview_original_unchanged(
-            &source,
-            &output,
-            &original_sha,
-            original_is_hard_link
-        )
-        .is_err());
+        assert!(verify_preview_original_unchanged(&source, &output, &original_sha).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preview_original_path_replacement_is_rejected_even_after_hard_link_creation() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "dinopatch-preview-path-replacement-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.asar");
+        let output = root.join("original.asar");
+        fs::write(&source, b"verified official archive").unwrap();
+        let expected = transaction::sha(&source).unwrap();
+        let was_hard_link = link_or_copy_original(&source, &output).unwrap();
+        assert!(was_hard_link, "this regression must exercise an actual hard link");
+        verify_preview_original_unchanged(&source, &output, &expected).unwrap();
+
+        // Replacing the path removes its relationship to the verified source.
+        // The old check trusted the stale `was_hard_link` boolean and skipped
+        // this path's contents, allowing different bytes to be receipted.
+        fs::remove_file(&output).unwrap();
+        fs::write(&output, b"unverified replacement").unwrap();
+        assert!(verify_preview_original_unchanged(&source, &output, &expected).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deleting_and_recreating_the_source_path_requires_verified_contents() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "dinopatch-preview-source-delete-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.asar");
+        let output = root.join("original.asar");
+        fs::write(&source, b"verified official archive").unwrap();
+        let expected = transaction::sha(&source).unwrap();
+        let _was_hard_link = link_or_copy_original(&source, &output).unwrap();
+        fs::remove_file(&source).unwrap();
+        assert!(verify_preview_original_unchanged(&source, &output, &expected).is_err());
+
+        // A recreated path is acceptable only when both it and the preview
+        // still contain the exact verified source bytes.
+        fs::write(&source, b"verified official archive").unwrap();
+        verify_preview_original_unchanged(&source, &output, &expected).unwrap();
+        fs::write(&source, b"replacement source generation").unwrap();
+        assert!(verify_preview_original_unchanged(&source, &output, &expected).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn source_path_recreation_and_copy_fallback_keep_content_integrity_checks() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "dinopatch-preview-source-recreation-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.asar");
+        let old_source = root.join("source.old.asar");
+        let output = root.join("original.asar");
+        fs::write(&source, b"verified official archive").unwrap();
+        let expected = transaction::sha(&source).unwrap();
+        let _was_hard_link = link_or_copy_original(&source, &output).unwrap();
+        fs::rename(&source, &old_source).unwrap();
+        fs::write(&source, b"different source generation").unwrap();
+        assert!(verify_preview_original_unchanged(&source, &output, &expected).is_err());
+
+        let fallback = root.join("copy-fallback.asar");
+        fs::copy(&old_source, &fallback).unwrap();
+        assert_eq!(transaction::sha(&fallback).unwrap(), expected);
+        verify_preview_original_unchanged(&old_source, &fallback, &expected).unwrap();
+        fs::write(&fallback, b"copy path replacement").unwrap();
+        assert!(verify_preview_original_unchanged(&old_source, &fallback, &expected).is_err());
         let _ = fs::remove_dir_all(&root);
     }
 

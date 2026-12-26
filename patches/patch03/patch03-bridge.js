@@ -938,10 +938,22 @@
       button.dataset.provider = provider;
       button.dataset.state = state;
       button.setAttribute('aria-pressed', String(currentFilter === provider));
-      const suffix = state === 'failed' ? ' · 실패'
-        : state === 'partial' ? ' · 일부 실패'
-        : count === 0 ? ' · 미발견' : ` · ${count}`;
-      button.textContent = `${label}${suffix}`;
+      const stateLabel = state === 'failed' ? '확인 실패'
+        : state === 'partial' ? '일부 실패'
+        : state === 'skipped' ? '검색 생략'
+        : count === 0 ? '미발견' : '검색 완료';
+      const labelNode = document.createElement('span');
+      labelNode.className = 'search-provider-chip-label';
+      labelNode.textContent = label;
+      const detailNode = document.createElement('span');
+      detailNode.className = 'search-provider-chip-detail';
+      detailNode.textContent = state === 'failed' ? stateLabel
+        : state === 'partial' ? `${count}개 · ${stateLabel}`
+        : state === 'skipped' ? stateLabel
+        : count === 0 ? stateLabel : `${count}개`;
+      button.title = `${label} · ${stateLabel} · ${count}개 작품`;
+      button.setAttribute('aria-label', `${label} 공급원 필터 · ${stateLabel} · ${count}개 작품`);
+      button.append(labelNode, detailNode);
       button.addEventListener('click', () => {
         currentFilter = provider;
         container.querySelectorAll('button').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
@@ -1000,7 +1012,7 @@
     window.switchView('search');
     document.querySelector('#pageSearch').value = query;
     document.querySelector('#globalSearch').value = query;
-    document.querySelector('#searchStatus').textContent = '통합 공급원에서 검색 중...';
+    document.querySelector('#searchStatus').textContent = 'RE:Anime · Miruro · Animenosub에서 검색 중...';
     document.querySelector('#searchGrid').replaceChildren();
     document.querySelector('#filterMore')?.classList.add('hidden');
     document.querySelector('#filterBar')?.classList.add('hidden');
@@ -1183,7 +1195,9 @@
     const dialog = document.querySelector('#detailDialog');
     if (!dialog?.open || !content?.querySelector('.detail-actions')) return;
     const oldPicker = content.querySelector('.detail-source-picker');
-    const previousScroll = oldPicker?.querySelector('.dino-source-track')?.scrollLeft || 0;
+    const oldSourceChoices = Array.from(oldPicker?.querySelectorAll?.('[data-provider-source]') || []);
+    const focusedSourceId = oldSourceChoices.includes(document.activeElement)
+      ? String(document.activeElement?.dataset?.providerSource || '') : '';
     // Episode counts arrive asynchronously. Preserve an unsaved title draft
     // and keyboard caret when the three-source rail is re-rendered.
     const oldInput = oldPicker?.querySelector('.dino-work-title-input');
@@ -1571,8 +1585,8 @@
       button.dataset.latest = latest && latestAvailable && latest === latestAvailable ? 'true' : 'false';
       button.dataset.newEpisodes = String(info?.newEpisodes || 0);
       const displayName = labels[item.provider] || item.provider;
-      // One compact two-line tab; the track itself stays on a single
-      // horizontal row even when all three integrated providers are available.
+      // Three source cards fit as a grid at normal detail widths; CSS reduces
+      // to two columns and then one without requiring horizontal scrolling.
       button.textContent = displayName + '\n' + count + comparison + update + ' · ' + resolution;
       button.title = displayName + ' · ' + count + comparison + update + ' · ' + resolution;
       button.setAttribute('aria-label', button.title + (id === String(activeId) ? ' · 선택됨' : ''));
@@ -1716,9 +1730,14 @@
     }
     const anchor = content.querySelector('.detail-meta') || content.querySelector('.detail-actions');
     anchor?.before(section);
-    // Each verified count refresh recreates the picker. Keep the user's
-    // horizontal position rather than jumping back to the first supplier.
-    choices.scrollLeft = previousScroll;
+    // Count refreshes recreate the picker. Keep keyboard users on the same
+    // supplier choice rather than dropping focus when the grid is rebuilt.
+    if (focusedSourceId) {
+      const focusedChoice = Array.from(choices.querySelectorAll('[data-provider-source]'))
+        .find(button => String(button.dataset.providerSource) === focusedSourceId);
+      try { focusedChoice?.focus?.({ preventScroll: true }); }
+      catch { focusedChoice?.focus?.(); }
+    }
   }
 
   async function loadVerifiedEpisodeCounts(group, activeId, sequence) {

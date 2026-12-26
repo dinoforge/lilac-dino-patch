@@ -269,23 +269,28 @@ test('translated aliases recover ID-less providers only for the same season and 
 });
 
 
-test('integrated picker keeps providers on one horizontally scrollable row and preserves scroll during updates',async()=>{
+test('three-source integrated picker uses a responsive grid without horizontal scrolling',async()=>{
   const style=fs.readFileSync(path.join(__dirname,'../src/integrated-search.css'),'utf8');
-  assert.match(style,/\.detail-source-picker \.dino-source-track\s*\{[^}]*display:flex;[^}]*flex-wrap:nowrap;[^}]*overflow-x:auto;/s);
-  assert.match(style,/\.dino-source-option\s*\{[^}]*flex:0 0 218px;/s);
-  assert.doesNotMatch(style,/\.detail-source-picker \.dino-source-track\s*\{[^}]*grid-template-columns:/s,
-    'the source tabs must remain a horizontal rail even if diagnostics use a responsive grid');
+  assert.match(style,/\.search-provider-filters\{display:grid;grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
+  assert.match(style,/@media\(max-width:650px\)\s*\{\s*\.search-provider-filters\{\s*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(style,/@media\(max-width:360px\)\s*\{\s*\.search-provider-filters\{\s*grid-template-columns:1fr\}/);
+  assert.match(style,/\.detail-source-picker \.dino-source-track\s*\{[^}]*display:grid;[^}]*grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,218px\),1fr\)\);/s);
+  assert.match(style,/@media\(max-width:460px\)\s*\{\.detail-source-picker \.dino-source-track\s*\{grid-template-columns:1fr\}\}/s);
+  assert.doesNotMatch(style,/\.detail-source-picker \.dino-source-track\s*\{[^}]*overflow-x:auto;/s,
+    'three integrated suppliers must fit without a horizontal scroll rail');
+  assert.match(bridge,/search-provider-chip-label/);
+  assert.match(bridge,/search-provider-chip-detail/);
+  assert.match(bridge,/공급원 필터 · \$\{stateLabel\} · \$\{count\}개 작품/);
   const app=harness();
   await app.window.openDetail(app.home.mal_id);
   await settle();await settle();
   const picker=app.nodes.get('#detailContent').querySelector('.detail-source-picker');
   const rail=picker.querySelector('.dino-source-track');
-  assert.ok(rail,'source tabs must render in one horizontal scroll track');
+  assert.ok(rail,'source cards must render in the integrated source grid');
   assert.equal(buttons(app).length,2);
-  assert.ok(buttons(app).every(button=>button.textContent.includes("\n")),'source labels use compact two-line tabs');
-  rail.scrollLeft=113;
+  assert.ok(buttons(app).every(button=>button.textContent.includes("\n")),'source cards retain readable two-line status');
   await app.window.openDetail(app.home.mal_id);
-  assert.equal(app.nodes.get('#detailContent').querySelector('.dino-source-track').scrollLeft,113);
+  assert.equal(buttons(app).length,2);
 });
 
 test('a paginated provider search finds the second page and keeps first-page hits on a later failure', async()=>{
@@ -1489,7 +1494,7 @@ test('integrated UI allows long work titles and responsive supplier cards withou
   assert.match(style,/\.detail-source-picker \.dino-source-option\s*\{[^}]*overflow-wrap:anywhere;/s);
   assert.match(style,/@media\(max-width:580px\)\s*\{[^]*?\.dino-provider-connection-diagnostics\s*\{\s*grid-template-columns:repeat\(2,minmax\(0,1fr\)\);/s);
   assert.match(style,/@media\(max-width:380px\)\s*\{[^]*?\.detail-source-picker \.dino-provider-connection-diagnostics\s*\{\s*grid-template-columns:1fr;/s);
-  assert.match(style,/\.detail-source-picker \.dino-source-track\s*\{[^}]*display:flex;[^}]*flex-wrap:nowrap;/s);
+  assert.match(style,/\.detail-source-picker \.dino-source-track\s*\{[^}]*display:grid;[^}]*grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,218px\),1fr\)\);/s);
   assert.equal((style.match(/\/\* Beta 8: integrated-only compact supplier status cards/g)||[]).length,1);
 });
 
