@@ -120,6 +120,36 @@ test('adult catalog title normalization is reused until source title data change
     'changing normalizer identity rebuilds normalized terms');
 });
 
+test('adult catalog cached title fields invalidate independently without rebuilding query snapshots', () => {
+  let normalizeCalls = 0;
+  const normalize = value => { normalizeCalls++; return String(value || '').toLocaleLowerCase(); };
+  const filterItems = extractFunction('filterAdultCatalogItems', 'renderAdultCatalog', {
+    titleOf: value => value.title_korean || value.title,
+    normalizeSearchText: normalize
+  });
+  const work = { title: 'Display', title_english: 'English', title_japanese: 'Japanese',
+    title_native: 'Native', title_original: 'Original', romaji: 'Romaji', synonyms: ['Alias'] };
+
+  assert.deepEqual(filterItems([work], 'display', normalize), [work]);
+  const initialNormalizeCalls = normalizeCalls;
+  assert.deepEqual(filterItems([work], 'english', normalize), [work]);
+  assert.equal(normalizeCalls, initialNormalizeCalls, 'unchanged cached title fields are not normalized again');
+
+  for (const [field, value, query] of [
+    ['title', 'Changed display', 'changed display'],
+    ['title_english', 'Changed English', 'changed english'],
+    ['title_japanese', 'Changed Japanese', 'changed japanese'],
+    ['title_native', 'Changed Native', 'changed native'],
+    ['title_original', 'Changed Original', 'changed original'],
+    ['romaji', 'Changed Romaji', 'changed romaji']
+  ]) {
+    work[field] = value;
+    assert.deepEqual(filterItems([work], query, normalize), [work], `${field} changes invalidate the cached terms`);
+  }
+  work.synonyms[0] = 'Changed alias';
+  assert.deepEqual(filterItems([work], 'changed alias', normalize), [work], 'in-place alias edits invalidate cached terms');
+});
+
 test('adult catalog manual inclusion preserves sanitized title aliases and work identity after settings reload', { skip: runtimeAsar && !runtimeHasManualTitleSnapshot ? 'candidate ASAR predates manual title snapshot support' : false }, () => {
   const identity = identityFunction();
   const snapshot = extractFunction('adultCatalogSnapshot', 'normalizeAdultCatalogMetadataRecord', {
