@@ -2076,7 +2076,9 @@ impl DinoUi {
                 .iter()
                 .map(|feature| feature.availability),
         );
-        let module_status = crate::patch03_registry::production_registry().status_label();
+        let module_registry = crate::patch03_registry::production_registry();
+        let module_status = module_registry.status_label();
+        let module_details = module_registry.status_json();
         ui.add_sized(
             Vec2::new(ui.available_width(), 16.0),
             egui::Label::new(
@@ -2098,7 +2100,81 @@ impl DinoUi {
             )
             .wrap(),
         )
-        .on_hover_text("Patch 03 요청 모듈이 등록되지 않았습니다. 현재 신규 모듈 설치는 제공하지 않으며 기존 Flix 기록은 별도로 보존합니다.");
+        .on_hover_text("사용자 요청뿐 아니라 공식 원본에서 재현되고 검증된 LilacAnime 결함도 Patch 03 검토 대상입니다. 과거 Flix 기록은 별도로 보존합니다.");
+        egui::CollapsingHeader::new(format!(
+            "Patch 03 수정 모듈 · {}개",
+            module_details["registeredModuleCount"].as_u64().unwrap_or(0)
+        ))
+        .id_salt("patch03-module-settings")
+        .default_open(false)
+        .show(ui, |details| {
+            details.label("등록 기준: 사용자 요청 또는 공식 LilacAnime 원본에서 재현된 결함");
+            details.label("등록 전 확인: 적용 구조, 의존성·충돌, 수정 전후 검사, 공식 해결 기준 및 복원 조건");
+            details.label("ASAR 수정은 관리자 공통 트랜잭션으로 적용·제거해야 합니다. 런타임 토글은 제공하지 않습니다.");
+            details.label("설치 호환 및 실제 활성 상태는 선택한 설치본의 구조·ledger 검사에서 판정합니다.");
+            let modules = module_details["registeredModules"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if modules.is_empty() {
+                details.label("검증을 통과해 운영 등록된 수정 모듈이 없습니다. 현재 Patch 03 신규 적용은 보류 중이며 기존 Flix 기록은 별도로 보존됩니다.");
+                details.label("관리자 모듈 선택·적용 컨트롤도 아직 제공하지 않습니다.");
+            } else {
+                for module in modules {
+                    details.group(|module_ui| {
+                        let title = module["title"].as_str().unwrap_or("이름 없는 모듈");
+                        let id = module["id"].as_str().unwrap_or("알 수 없는 ID");
+                        let revision = module["revision"].as_u64().unwrap_or(0);
+                        module_ui.strong(format!("{title} · r{revision}"));
+                        module_ui.label(format!("ID: {id}"));
+                        if let Some(target) = module["target"].as_str() {
+                            module_ui.label(format!("수정 대상: {target}"));
+                        }
+                        if let Some(purpose) = module["purpose"].as_str() {
+                            module_ui.label(format!("목적: {purpose}"));
+                        }
+                        let files = module["changedFiles"]
+                            .as_array()
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(serde_json::Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(" · ")
+                            })
+                            .unwrap_or_default();
+                        module_ui.label(format!("변경 파일: {files}"));
+                        module_ui.label("적용 상태와 공식 해결 여부는 설치본 구조 검사 후 별도로 판정합니다.");
+                        for (field, heading) in [
+                            ("discoveryReference", "발견 근거"),
+                            ("reproductionConditions", "재현 조건"),
+                            ("applicabilityConditions", "적용 조건"),
+                            ("preVerification", "수정 전 확인"),
+                            ("postVerification", "수정 후 확인"),
+                            ("officialResolutionCriteria", "공식 해결 판정"),
+                            ("removalRestoreConditions", "제거·복원 조건"),
+                        ] {
+                            let value = module[field]
+                                .as_str()
+                                .map(str::to_owned)
+                                .or_else(|| {
+                                    module[field].as_array().map(|items| {
+                                        items
+                                            .iter()
+                                            .filter_map(serde_json::Value::as_str)
+                                            .collect::<Vec<_>>()
+                                            .join(" · ")
+                                    })
+                                })
+                                .unwrap_or_default();
+                            if !value.is_empty() {
+                                module_ui.label(format!("{heading}: {value}"));
+                            }
+                        }
+                    });
+                }
+            }
+        });
         let compact = compact_layout(ui.ctx().content_rect().height());
         egui::ScrollArea::vertical()
             .id_salt("native-patch-catalog-list")

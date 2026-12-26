@@ -1,9 +1,9 @@
-//! Request-scoped Patch 03 module foundation.
+//! Verified official-app fix modules and user-requested Patch 03 modules.
 //!
 //! This namespace is deliberately independent of `PatchId::DoubleSpeedBuffering`
-//! and its historical Flix install records. The production registry remains
-//! empty until a user has requested a specific fix and its acceptance criteria
-//! are known.
+//! and its historical Flix install records. A production module may come from
+//! an explicit user request or a defect reproduced during code review, testing,
+//! or real-use validation. Every module must carry review and acceptance data.
 
 #![allow(dead_code)]
 
@@ -14,6 +14,46 @@ use std::fmt;
 
 pub const STORAGE_NAMESPACE: &str = "dino-patch03-request-modules-v1";
 const MODULE_ID_PREFIX: &str = "dino.patch03.module.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ModuleDiscoverySource {
+    UserRequest,
+    CodeReview,
+    RegressionTest,
+    IsolatedRuntime,
+    LiveUse,
+}
+
+impl ModuleDiscoverySource {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::UserRequest => "USER_REQUEST",
+            Self::CodeReview => "CODE_REVIEW",
+            Self::RegressionTest => "REGRESSION_TEST",
+            Self::IsolatedRuntime => "ISOLATED_RUNTIME",
+            Self::LiveUse => "LIVE_USE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleReview {
+    pub discovery_sources: Vec<ModuleDiscoverySource>,
+    /// Stable evidence ID or repository-relative evidence path; never a user profile path.
+    pub discovery_reference: String,
+    /// Short description of the official app area and behavior being changed.
+    pub target: String,
+    /// User-facing explanation of the verified defect and the intended correction.
+    pub purpose: String,
+    pub reproduction_conditions: Vec<String>,
+    /// Must exactly match the module's executable file scope.
+    pub changed_files: Vec<String>,
+    pub applicability_conditions: Vec<String>,
+    pub pre_verification: Vec<String>,
+    pub post_verification: Vec<String>,
+    pub official_resolution_criteria: Vec<String>,
+    pub removal_restore_conditions: Vec<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleManifest {
@@ -26,6 +66,7 @@ pub struct ModuleManifest {
     pub conflicts: Vec<String>,
     /// Stable structural anchors required to make a safe patch.
     pub required_anchors: Vec<String>,
+    pub review: ModuleReview,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -253,6 +294,18 @@ impl<'a> ModuleRegistry<'a> {
         for module in modules {
             let manifest = module.manifest();
             validate_manifest(manifest)?;
+            let mut executable_scope = module.file_scope();
+            executable_scope.sort();
+            let mut documented_scope = manifest.review.changed_files.clone();
+            documented_scope.sort();
+            if executable_scope != documented_scope
+                || executable_scope.iter().collect::<BTreeSet<_>>().len() != executable_scope.len()
+            {
+                return Err(ModuleError::InvalidManifest(format!(
+                    "{}: 문서의 변경 파일과 실제 모듈 파일 범위가 다릅니다.",
+                    manifest.id
+                )));
+            }
             if registry
                 .modules
                 .insert(manifest.id.clone(), module)
@@ -333,17 +386,50 @@ impl<'a> ModuleRegistry<'a> {
 
     pub fn status_label(&self) -> &'static str {
         if self.modules.is_empty() {
-            "03 신규 요청 없음 · 기존 Flix 기록 보존"
+            "03 검증 모듈 없음 · 기존 Flix 기록 보존"
         } else {
-            "요청 기반 03 모듈 등록됨 · 선택한 모듈만 검사"
+            "03 검증 모듈 등록됨 · 설치 상태 검사 필요"
         }
     }
 
     pub fn status_json(&self) -> Value {
+        let registered_modules = self
+            .modules
+            .iter()
+            .map(|(id, module)| {
+                let manifest = module.manifest();
+                let review = &manifest.review;
+                json!({
+                    "id": id,
+                    "title": manifest.title,
+                    "revision": manifest.revision,
+                    "dependencies": manifest.dependencies,
+                    "conflicts": manifest.conflicts,
+                    "requiredAnchors": manifest.required_anchors,
+                    "changedFiles": review.changed_files,
+                    "discoverySources": review.discovery_sources.iter().map(|source| source.code()).collect::<Vec<_>>(),
+                    "discoveryReference": review.discovery_reference,
+                    "target": review.target,
+                    "purpose": review.purpose,
+                    "reproductionConditions": review.reproduction_conditions,
+                    "applicabilityConditions": review.applicability_conditions,
+                    "preVerification": review.pre_verification,
+                    "postVerification": review.post_verification,
+                    "officialResolutionCriteria": review.official_resolution_criteria,
+                    "removalRestoreConditions": review.removal_restore_conditions,
+                    "runtimeToggle": false,
+                    "activationPath": "MANAGER_COMMON_TRANSACTION"
+                })
+            })
+            .collect::<Vec<_>>();
         json!({
-            "status": if self.modules.is_empty() { "NOT_REQUIRED" } else { "REQUEST_MODULES_REGISTERED" },
+            "status": if self.modules.is_empty() { "NOT_REQUIRED" } else { "VERIFIED_FIX_MODULES_REGISTERED" },
+            "registrationScope": "USER_REQUESTS_AND_REPRODUCED_OFFICIAL_DEFECTS",
             "registeredModuleCount": self.modules.len(),
+            "registeredModules": registered_modules,
             "newInstallEnabled": false,
+            "sharedTransactionPathImplemented": true,
+            "managerModuleSelectionAvailable": false,
             "storageNamespace": STORAGE_NAMESPACE,
             "legacyFlixRecords": "PRESERVED_SEPARATELY"
         })
@@ -738,7 +824,7 @@ impl Default for ModuleRegistry<'_> {
     }
 }
 
-/// The requested-module registry starts empty; this must not create a Patch 03
+/// The verified-fix registry starts empty; this must not create a Patch 03
 /// ASAR, install record, or alter historical Flix PatchId records.
 pub fn production_registry() -> ModuleRegistry<'static> {
     ModuleRegistry::empty()
@@ -777,7 +863,7 @@ fn inspect_module(manifest: &ModuleManifest, evidence: &ModuleEvidence) -> Modul
 
 fn inspection_reason(manifest: &ModuleManifest, evidence: &ModuleEvidence) -> String {
     match inspect_module(manifest, evidence) {
-        ModuleStatus::NotRequired => "요청된 문제가 재현되지 않았습니다.".into(),
+        ModuleStatus::NotRequired => "등록된 공식 앱 문제가 현재 원본에서 재현되지 않았습니다.".into(),
         ModuleStatus::OfficiallySolved => "공식 구조와 수용 기준에서 해결을 확인했습니다.".into(),
         ModuleStatus::Incompatible => "필수 구조 연결점이 없거나 유일하지 않습니다.".into(),
         ModuleStatus::Needed => "문제가 재현됐고 필수 구조 연결점이 유일합니다.".into(),
@@ -801,6 +887,41 @@ fn validate_manifest(manifest: &ModuleManifest) -> Result<(), ModuleError> {
             "모듈 식별자, 이름, 개정 또는 구조 연결점이 올바르지 않습니다.".into(),
         ));
     }
+    let review = &manifest.review;
+    let review_lists = [
+        &review.reproduction_conditions,
+        &review.applicability_conditions,
+        &review.pre_verification,
+        &review.post_verification,
+        &review.official_resolution_criteria,
+        &review.removal_restore_conditions,
+    ];
+    let valid_review_text = |value: &str| {
+        !value.trim().is_empty()
+            && value.chars().count() <= 512
+            && !value.chars().any(char::is_control)
+    };
+    if review.discovery_sources.is_empty()
+        || review.discovery_sources.iter().collect::<BTreeSet<_>>().len()
+            != review.discovery_sources.len()
+        || !valid_review_reference(&review.discovery_reference)
+        || !valid_review_text(&review.target)
+        || !valid_review_text(&review.purpose)
+        || review.changed_files.is_empty()
+        || review.changed_files.len() > 128
+        || review.changed_files.iter().any(|path| !valid_artifact_path(path))
+        || review.changed_files.iter().collect::<BTreeSet<_>>().len() != review.changed_files.len()
+        || review_lists.iter().any(|items| {
+            items.is_empty()
+                || items.len() > 32
+                || items.iter().any(|item| !valid_review_text(item))
+        })
+    {
+        return Err(ModuleError::InvalidManifest(format!(
+            "{}: 결함 발견 근거, 적용 조건, 전후 검사, 공식 해결 기준 또는 복원 정보가 비어 있거나 올바르지 않습니다.",
+            manifest.id
+        )));
+    }
     for list in [&manifest.dependencies, &manifest.conflicts] {
         let mut unique = BTreeSet::new();
         if list
@@ -814,6 +935,22 @@ fn validate_manifest(manifest: &ModuleManifest) -> Result<(), ModuleError> {
         }
     }
     Ok(())
+}
+
+fn valid_review_reference(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 512
+        && !value.starts_with('/')
+        && !value.starts_with('\\')
+        && !value.contains('\\')
+        && !value.chars().any(char::is_control)
+        && !value
+            .as_bytes()
+            .get(1)
+            .is_some_and(|byte| *byte == b':')
+        && value
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 pub(crate) fn valid_module_id(id: &str) -> bool {
@@ -892,6 +1029,22 @@ impl std::error::Error for ModuleError {}
 mod tests {
     use super::*;
 
+    fn test_review(changed_file: String) -> ModuleReview {
+        ModuleReview {
+            discovery_sources: vec![ModuleDiscoverySource::RegressionTest],
+            discovery_reference: "tests/patch03-module-review-fixture".into(),
+            target: "격리 fixture의 app renderer anchor".into(),
+            purpose: "검증된 회귀를 고치고 기존 동작을 보존합니다.".into(),
+            reproduction_conditions: vec!["고정 fixture에서 기준 동작을 재현합니다.".into()],
+            changed_files: vec![changed_file],
+            applicability_conditions: vec!["필수 구조 연결점이 정확히 한 번 존재합니다.".into()],
+            pre_verification: vec!["공식 원본 fixture의 기준 결과를 기록합니다.".into()],
+            post_verification: vec!["수정 후 기대 결과와 기존 동작 보존을 확인합니다.".into()],
+            official_resolution_criteria: vec!["원본 구조와 수용 검사가 함께 통과하면 제외합니다.".into()],
+            removal_restore_conditions: vec!["공식 원본에서 재생성하고 공통 트랜잭션으로 복원합니다.".into()],
+        }
+    }
+
     struct VirtualModule {
         manifest: ModuleManifest,
         marker: &'static str,
@@ -907,6 +1060,7 @@ mod tests {
             conflicts: &[&str],
             marker: &'static str,
         ) -> Self {
+            let changed_file = format!("virtual/{id}");
             Self {
                 manifest: ModuleManifest {
                     id: id.into(),
@@ -916,6 +1070,7 @@ mod tests {
                     dependencies: dependencies.iter().map(|item| (*item).into()).collect(),
                     conflicts: conflicts.iter().map(|item| (*item).into()).collect(),
                     required_anchors: vec!["src/app.js:requested-anchor".into()],
+                    review: test_review(changed_file),
                 },
                 marker,
                 fail_preview: false,
@@ -1019,14 +1174,110 @@ mod tests {
         assert_eq!(registry.module_count(), 0);
         assert_eq!(
             registry.status_label(),
-            "03 신규 요청 없음 · 기존 Flix 기록 보존"
+            "03 검증 모듈 없음 · 기존 Flix 기록 보존"
         );
         assert_eq!(registry.status_json()["status"], "NOT_REQUIRED");
+        assert_eq!(
+            registry.status_json()["registrationScope"],
+            "USER_REQUESTS_AND_REPRODUCED_OFFICIAL_DEFECTS"
+        );
+        assert_eq!(registry.status_json()["registeredModules"], json!([]));
         assert_eq!(registry.status_json()["newInstallEnabled"], false);
+        assert_eq!(registry.status_json()["sharedTransactionPathImplemented"], true);
+        assert_eq!(registry.status_json()["managerModuleSelectionAvailable"], false);
         assert_eq!(ModuleLedger::default().to_json(), None);
         assert!(
             ModuleLedger::from_json(&json!({"compositionId":"03","status":"APPLIED"})).is_err()
         );
+    }
+
+    #[test]
+    fn registry_exports_review_and_transaction_metadata_without_runtime_toggles() {
+        let module = VirtualModule::new("dino.patch03.module.seek-fix", 1, &[], &[], "fix");
+        let registry = make_registry(&[&module]);
+        let status = registry.status_json();
+        assert_eq!(status["status"], "VERIFIED_FIX_MODULES_REGISTERED");
+        assert_eq!(status["registeredModuleCount"], 1);
+        assert_eq!(status["registeredModules"][0]["id"], module.manifest.id);
+        assert_eq!(status["registeredModules"][0]["changedFiles"][0], module.file_scope()[0]);
+        assert_eq!(
+            status["registeredModules"][0]["discoverySources"][0],
+            "REGRESSION_TEST"
+        );
+        assert!(status["registeredModules"][0]["preVerification"].is_array());
+        assert!(status["registeredModules"][0]["postVerification"].is_array());
+        assert_eq!(status["registeredModules"][0]["target"], module.manifest.review.target);
+        assert_eq!(status["registeredModules"][0]["purpose"], module.manifest.review.purpose);
+        assert_eq!(status["registeredModules"][0]["runtimeToggle"], false);
+        assert_eq!(
+            status["registeredModules"][0]["activationPath"],
+            "MANAGER_COMMON_TRANSACTION"
+        );
+        assert_eq!(status["sharedTransactionPathImplemented"], true);
+        assert_eq!(status["managerModuleSelectionAvailable"], false);
+    }
+
+    #[test]
+    fn registry_rejects_modules_without_complete_review_or_exact_file_scope() {
+        let mut missing_target =
+            VirtualModule::new("dino.patch03.module.missing-target", 1, &[], &[], "x");
+        missing_target.manifest.review.target.clear();
+        assert!(matches!(
+            ModuleRegistry::new(vec![&missing_target]),
+            Err(ModuleError::InvalidManifest(_))
+        ));
+
+        let mut missing_purpose =
+            VirtualModule::new("dino.patch03.module.missing-purpose", 1, &[], &[], "x");
+        missing_purpose.manifest.review.purpose.clear();
+        assert!(matches!(
+            ModuleRegistry::new(vec![&missing_purpose]),
+            Err(ModuleError::InvalidManifest(_))
+        ));
+
+        let mut missing_review = VirtualModule::new(
+            "dino.patch03.module.missing-review",
+            1,
+            &[],
+            &[],
+            "x",
+        );
+        missing_review.manifest.review.post_verification.clear();
+        assert!(matches!(
+            ModuleRegistry::new(vec![&missing_review]),
+            Err(ModuleError::InvalidManifest(_))
+        ));
+
+        let mut wrong_scope = VirtualModule::new(
+            "dino.patch03.module.wrong-scope",
+            1,
+            &[],
+            &[],
+            "x",
+        );
+        wrong_scope
+            .manifest
+            .review
+            .changed_files
+            .push("src/other.js".into());
+        assert!(matches!(
+            ModuleRegistry::new(vec![&wrong_scope]),
+            Err(ModuleError::InvalidManifest(_))
+        ));
+
+        let mut private_reference = VirtualModule::new(
+            "dino.patch03.module.private-reference",
+            1,
+            &[],
+            &[],
+            "x",
+        );
+        private_reference.manifest.review.discovery_reference =
+            "C:/Users/test/AppData/Roaming/LilacAnime".into();
+        assert!(matches!(
+            ModuleRegistry::new(vec![&private_reference]),
+            Err(ModuleError::InvalidManifest(_))
+        ));
     }
 
     #[test]
@@ -1283,6 +1534,22 @@ mod asar_backend_tests {
 
     const RESOURCE_ROOT: &str = "resources/dino-patch03-test/";
 
+    fn test_review(changed_file: String) -> ModuleReview {
+        ModuleReview {
+            discovery_sources: vec![ModuleDiscoverySource::RegressionTest],
+            discovery_reference: "tests/patch03-asar-backend-fixture".into(),
+            target: "격리 ASAR fixture 파일".into(),
+            purpose: "모듈 출력과 공식 원본 복원을 검사합니다.".into(),
+            reproduction_conditions: vec!["고정 ASAR fixture에서 기준 동작을 재현합니다.".into()],
+            changed_files: vec![changed_file],
+            applicability_conditions: vec!["필수 구조 연결점이 정확히 한 번 존재합니다.".into()],
+            pre_verification: vec!["공식 원본 fixture와 파일 범위를 기록합니다.".into()],
+            post_verification: vec!["결과 ASAR와 원본 복원을 검사합니다.".into()],
+            official_resolution_criteria: vec!["원본 구조 및 수용 검사를 함께 통과하면 제외합니다.".into()],
+            removal_restore_conditions: vec!["공통 transaction으로 제거하고 원본 SHA를 확인합니다.".into()],
+        }
+    }
+
     struct Sandbox(PathBuf);
 
     impl Sandbox {
@@ -1329,6 +1596,11 @@ mod asar_backend_tests {
 
     impl TestModule {
         fn new(id: &str, dependency: Option<&str>, anchor: &str, operation: Operation) -> Self {
+            let changed_file = match operation {
+                Operation::Replace { path, .. }
+                | Operation::AddResource { path, .. }
+                | Operation::RemoveResource { path } => path.to_string(),
+            };
             Self {
                 manifest: ModuleManifest {
                     id: id.into(),
@@ -1338,6 +1610,7 @@ mod asar_backend_tests {
                     dependencies: dependency.into_iter().map(str::to_owned).collect(),
                     conflicts: Vec::new(),
                     required_anchors: vec![anchor.into()],
+                    review: test_review(changed_file),
                 },
                 operation,
             }
