@@ -180,7 +180,9 @@ test('patch catalog exposes stable IDs and labels while blocking uninstalled pre
   assert.match(patchModel,/enum FeatureAvailability\s*\{[\s\S]*?ManagerSelectable[\s\S]*?PreviewOnly/);
   assert.match(patchActions,/let actual_status = if self\.inspection_running[\s\S]*?actual_patch_status\(feature\.id, &self\.status\)\.0/);
   assert.match(patchActions,/patch_row_status\(feature, &self\.status\)/);
-  assert.match(patchActions,/상태 자동 갱신/);
+  assert.match(patchActions,/patch_support_summary_inline/);
+  assert.match(patchActions,/실제 설치 상태는 자동으로 읽기 전용 확인합니다/);
+  assert.match(gui,/labels\.push\(format!\("관리자 설치 \{install_supported\}"\)\)/);
   assert.match(patchActions,/FeatureAvailability::PreviewOnly => "미리보기 전용 · 설치 미지원"/);
   assert.match(gui,/FeatureAvailability::PreviewOnly => \("미리보기", StatusTone::Preview\)/,
     'compact row badge fits the narrow layout while the tooltip retains the full support label');
@@ -215,17 +217,17 @@ test('update section is compact and keeps long release details in its own window
 
 test('main footer exposes auto-monitor toggle, recent work, log copy and diagnostic access',()=>{
   assert.match(patchActions,/heading\(ui, "패치 관리"\)/);
-  assert.match(patchActions,/상태 자동 갱신/);
+  assert.match(patchActions,/실제 설치 상태는 자동으로 읽기 전용 확인합니다/);
   assert.match(settingsScreen,/egui::Checkbox::new\(\s*&mut self\.auto_enabled/);
   assert.match(settingsScreen,/RichText::new\("자동 적용"\)/);
-  assert.match(settingsScreen,/호환되는 공식 v0\.5\.65 원본을 확인하면 저장된 선택 구성을 자동으로 유지합니다/);
-  assert.match(settingsScreen,/신규 설치는 01·02·01\+02 조합만 지원합니다/);
+  assert.match(settingsScreen,/앱 식별 정보와 ASAR 구조, 선택한 패치의 유일한 연결 지점 및 생성 결과를 검사합니다/);
+  assert.match(settingsScreen,/호환되는 01·02·01\+02 조합만 새로 적용하며 03 신규 적용은 보류 중입니다/);
   assert.match(settingsScreen,/기존 03 포함 조합은 검사 후 해제하거나 지원 조합으로 변경할 수 있습니다/);
   assert.doesNotMatch(settingsScreen,/compact_pill\(ui, "원본 확인 대기"/,
     'source waiting is consolidated into the single header status badge');
   const renderMain=method('    fn render_main(&mut self, ctx: &egui::Context) {',
     'impl eframe::App for DinoUi');
-  assert.match(renderMain,/Vec2::new\(6\.0, if compact \{ 2\.0 \} else \{ 6\.0 \}\)/,
+  assert.match(renderMain,/Vec2::new\(6\.0, if compact \{ 1\.0 \} else \{ 6\.0 \}\)/,
     'standard windows use more breathing room while the minimum viewport stays compact');
   assert.doesNotMatch(settingsScreen,/화면 표시/);
   assert.match(footer,/진단 · 복구/);
@@ -264,7 +266,9 @@ test('compact window truncates long paths and keeps copy and change actions sepa
   assert.match(gui,/return \(DISABLED_FILL, DISABLED_TEXT, DISABLED_BORDER\)/,
     'disabled controls use a named light neutral palette with readable labels');
   assert.match(gui,/const MUTED: u32 = 0x4C596E/);
-  assert.match(gui,/let compact = ctx\.content_rect\(\)\.height\(\) <= 400\.0;[\s\S]*?let vertical_inset = if compact[\s\S]*?inner_margin\(Margin\s*\{\s*left:\s*14,\s*right:\s*14,\s*top:\s*vertical_inset,\s*bottom:\s*18,\s*\}\)/);
+  assert.match(gui,/const COMPACT_LAYOUT_MAX_HEIGHT: f32 = 440\.0/);
+  assert.match(gui,/fn compact_layout\(viewport_height: f32\)/);
+  assert.match(gui,/let compact = compact_layout\(ctx\.content_rect\(\)\.height\(\)\);[\s\S]*?let vertical_inset = if compact[\s\S]*?inner_margin\(Margin\s*\{\s*left:\s*14,\s*right:\s*14,\s*top:\s*vertical_inset,\s*bottom:\s*18,\s*\}\)/);
   assert.doesNotMatch(method('    fn render_main(&mut self, ctx: &egui::Context) {',
     'impl eframe::App for DinoUi'),/ScrollArea::/);
   assert.match(gui,/tooltip_width = PATH_TOOLTIP_MAX_SIZE\.x/);
@@ -317,7 +321,7 @@ test('patch selection, actual installation status and support status are distinc
 test('the footer uses leftover height without hiding main controls',()=>{
   const renderMain=method('    fn render_main(&mut self, ctx: &egui::Context) {',
     'impl eframe::App for DinoUi');
-  assert.match(renderMain,/let footer_reserve = BUTTON_HEIGHT \+ 12\.0 \+ ui\.spacing\(\)\.item_spacing\.y/);
+  assert.match(renderMain,/let footer_reserve =\s*BUTTON_HEIGHT \+ 12\.0 \+ ui\.spacing\(\)\.item_spacing\.y \+ compact_footer_clearance/);
   assert.match(renderMain,/let flexible_gap = \(ui\.available_height\(\) - footer_reserve\)\.max\(0\.0\)/);
   assert.match(renderMain,/ui\.add_space\(flexible_gap\)/);
   assert.match(patchActions,/interact_size\.y = if compact \{ 20\.0 \} else \{ 22\.0 \}/);
