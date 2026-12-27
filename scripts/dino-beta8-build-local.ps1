@@ -33,8 +33,15 @@ try {
   } finally {
     Pop-Location
   }
-  $binary = Join-Path $crate 'target/release/dino-native-manager.exe'
-  $updaterBinary = Join-Path $crate 'target/release/dino-native-updater.exe'
+  $metadataJson = & cargo metadata --manifest-path (Join-Path $crate 'Cargo.toml') --format-version 1 --no-deps --locked --offline
+  if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed while resolving the build output directory (exit $LASTEXITCODE)." }
+  $metadata = ($metadataJson | Out-String) | ConvertFrom-Json
+  if ([string]::IsNullOrWhiteSpace([string]$metadata.target_directory)) {
+    throw 'Cargo metadata did not report a target directory; no EXE was packaged.'
+  }
+  $cargoTargetDirectory = [System.IO.Path]::GetFullPath([string]$metadata.target_directory)
+  $binary = Join-Path $cargoTargetDirectory 'release/dino-native-manager.exe'
+  $updaterBinary = Join-Path $cargoTargetDirectory 'release/dino-native-updater.exe'
   if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'Windows EXE was not produced.' }
   if (-not (Test-Path -LiteralPath $updaterBinary -PathType Leaf)) { throw 'Windows updater EXE was not produced.' }
 
