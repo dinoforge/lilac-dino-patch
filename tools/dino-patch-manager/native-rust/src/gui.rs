@@ -6,6 +6,7 @@ use eframe::egui::{
     Response, RichText, Stroke, Ui, Vec2,
 };
 use std::path::PathBuf;
+use std::collections::BTreeSet;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
@@ -30,6 +31,7 @@ const ACTIVE_SURFACE: u32 = 0xDAD0F0;
 const ADVANCED_PANEL_KEY: &str = "dino.manager.ui.advancedOpen.v1";
 const AUTO_APPLY_KEY: &str = "dino.manager.autoApply.v1";
 const CONFIRMED_PATCH_SELECTION_KEY: &str = "dino.manager.confirmedPatchSelection.v1";
+const CONFIRMED_PATCH03_MODULES_KEY: &str = "dino.manager.confirmedPatch03Modules.v1";
 const GUI_PERSISTENCE_VERSION: &str = "ui-v2";
 const PATH_TOOLTIP_MAX_CHARS: usize = 88;
 const PATH_TOOLTIP_MAX_SIZE: Vec2 = Vec2::new(320.0, 100.0);
@@ -45,6 +47,10 @@ const COMPACT_LAYOUT_MAX_HEIGHT: f32 = 440.0;
 
 fn compact_layout(viewport_height: f32) -> bool {
     viewport_height <= COMPACT_LAYOUT_MAX_HEIGHT
+}
+
+fn patch03_details_window_max_size(viewport: Vec2) -> Vec2 {
+    Vec2::new((viewport.x - 24.0).max(360.0), (viewport.y - 24.0).max(240.0))
 }
 
 fn card_vertical_overhead(viewport_height: f32) -> f32 {
@@ -92,6 +98,29 @@ fn parse_confirmed_patch_selection(value: Option<&str>) -> patch_set::PatchSelec
         .unwrap_or(patch_set::PatchSelection::DEFAULT)
 }
 
+fn parse_module_selection(value: Option<&str>) -> BTreeSet<String> {
+    value.unwrap_or_default().split(',').filter_map(|raw| {
+        let id = raw.trim();
+        (id.starts_with("dino.patch03.module.") && id.len() <= 96
+            && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'.' || byte == b'-'))
+            .then(|| id.to_owned())
+    }).collect()
+}
+
+fn serialize_module_selection(value: &BTreeSet<String>) -> String {
+    value.iter().cloned().collect::<Vec<_>>().join(",")
+}
+
+fn module_status_selectable(module: &transaction::RequestModuleStatus) -> bool {
+    matches!(module.status, "NEEDED" | "APPLIED" | "UPDATE_AVAILABLE")
+        || (module.status == "OFFICIAL_SOLVED" && module.applied_in_ledger)
+}
+
+fn default_module_selection(status: &transaction::Status) -> BTreeSet<String> {
+    status.request_modules.iter().filter(|item| module_status_selectable(item))
+        .map(|item| item.id.clone()).collect()
+}
+
 fn automatic_apply_config_block(
     enabled: bool,
     busy: bool,
@@ -119,9 +148,6 @@ fn automatic_apply_config_block(
         return Some("선택된 패치 없음 · 자동 적용하지 않습니다");
     }
     if !confirmed.manager_install_supported() {
-        if confirmed.contains(patch_set::PatchId::DoubleSpeedBuffering) {
-            return Some("03 신규 적용 보류 · 자동 적용 보류");
-        }
         return Some("선택 조합 설치 미지원 · 자동 적용 보류");
     }
     None
@@ -143,6 +169,7 @@ fn automatic_apply_status_block(status: &str) -> Option<&'static str> {
 fn automatic_apply_needed(
     status: &transaction::Status,
     desired: patch_set::PatchSelection,
+    desired_modules: &BTreeSet<String>,
 ) -> bool {
     let Some(desired_set) = desired.as_patch_set() else { return false; };
     if !desired.manager_install_supported() {
@@ -152,7 +179,9 @@ fn automatic_apply_needed(
         "UNPATCHED" | "ALREADY_UNPATCHED" => !status.manually_uninstalled,
         "APPLIED" | "ALREADY_APPLIED" => status.composition_id.as_deref()
             .and_then(|id| patch_set::PatchSet::parse_id(id).ok())
-            .is_some_and(|installed| installed != desired_set),
+            .is_some_and(|installed| installed != desired_set)
+            || (desired.contains(patch_set::PatchId::DoubleSpeedBuffering)
+                && status.requested_module_ids != *desired_modules),
         _ => false,
     }
 }
@@ -192,6 +221,36 @@ fn actual_patch_status(
     id: patch_set::PatchId,
     status: &transaction::Status,
 ) -> (&'static str, StatusTone) {
+    if id == patch_set::PatchId::DoubleSpeedBuffering {
+        if status.request_module_composition {
+            if status.request_modules.iter().any(|module| module.applied_in_ledger) {
+                return ("수정 모듈 적용됨", StatusTone::Good);
+            }
+            if !status.requested_module_ids.is_empty() {
+                return ("공식 해결로 모듈 제외", StatusTone::Neutral);
+            }
+        }
+        if matches!(status.status.as_str(), "APPLIED" | "ALREADY_APPLIED" | "REVISION_UPDATE_AVAILABLE")
+            && status.composition_id.as_deref()
+                .and_then(|value| patch_set::PatchSet::parse_id(value).ok())
+                .is_some_and(|set| set.contains(id))
+        {
+            return ("레거시 기록 보존", StatusTone::Warning);
+        }
+        if matches!(status.status.as_str(), "UNPATCHED" | "ALREADY_UNPATCHED") {
+            if status.request_modules.iter().any(module_status_selectable) {
+                return ("적용 가능한 모듈 있음", StatusTone::Good);
+            }
+            if !status.request_modules.is_empty()
+                && status.request_modules.iter().all(|module| module.status == "OFFICIAL_SOLVED")
+            {
+                return ("공식 해결됨", StatusTone::Neutral);
+            }
+            if !status.request_modules.is_empty() {
+                return ("구조 검사 필요", StatusTone::Warning);
+            }
+        }
+    }
     match status.status.as_str() {
         "APPLIED" | "ALREADY_APPLIED" | "REVISION_UPDATE_AVAILABLE" => {
             if let Some(set) = status.composition_id.as_deref()
@@ -946,6 +1005,10 @@ struct DinoUi {
     auto_enabled: bool,
     draft_patch_selection: patch_set::PatchSelection,
     confirmed_patch_selection: patch_set::PatchSelection,
+    draft_patch03_modules: BTreeSet<String>,
+    confirmed_patch03_modules: BTreeSet<String>,
+    patch03_modules_customized: bool,
+    confirmed_patch03_modules_customized: bool,
     busy: bool,
     operation_state: String,
     task_generation: u64,
@@ -964,6 +1027,7 @@ struct DinoUi {
     path_draft: String,
     show_advanced: bool,
     show_update_details: bool,
+    show_patch03_details: bool,
     pending_action: Option<&'static str>,
     update_state: UpdateState,
     update_receiver: Option<Receiver<UpdateMessage>>,
@@ -1022,6 +1086,10 @@ impl Default for DinoUi {
             auto_enabled: true,
             draft_patch_selection: patch_set::PatchSelection::DEFAULT,
             confirmed_patch_selection: patch_set::PatchSelection::DEFAULT,
+            draft_patch03_modules: BTreeSet::new(),
+            confirmed_patch03_modules: BTreeSet::new(),
+            patch03_modules_customized: false,
+            confirmed_patch03_modules_customized: false,
             busy: false,
             operation_state: "대기 중".into(),
             task_generation: 0,
@@ -1040,6 +1108,7 @@ impl Default for DinoUi {
             path_draft,
             show_advanced: update_result.is_some(),
             show_update_details: false,
+            show_patch03_details: false,
             pending_action: None,
             update_state: UpdateState::Checking,
             update_receiver: None,
@@ -1065,6 +1134,16 @@ impl DinoUi {
                 storage.get_string(CONFIRMED_PATCH_SELECTION_KEY).as_deref(),
             );
             app.draft_patch_selection = app.confirmed_patch_selection;
+            let stored_custom = storage.get_string(CONFIRMED_PATCH03_MODULES_KEY);
+            app.patch03_modules_customized = stored_custom.as_deref().is_some_and(|raw| raw.starts_with("custom:"));
+            app.confirmed_patch03_modules_customized = app.patch03_modules_customized;
+            app.confirmed_patch03_modules = parse_module_selection(
+                stored_custom.as_deref().and_then(|raw| raw.strip_prefix("custom:")),
+            );
+            if !app.patch03_modules_customized {
+                app.confirmed_patch03_modules = crate::patch03_registry::production_registry().registered_ids();
+            }
+            app.draft_patch03_modules = app.confirmed_patch03_modules.clone();
         }
         app
     }
@@ -1130,47 +1209,89 @@ impl DinoUi {
             self.root_selected_by_user,
             self.draft_patch_selection,
             self.confirmed_patch_selection,
-        )
+        ).or_else(|| {
+            (self.confirmed_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering)
+                && self.confirmed_patch03_modules.is_empty())
+                .then_some("Patch 03에서 적용할 수정 모듈을 하나 이상 선택하세요")
+        })
+    }
+
+    fn patch_selection_pending(&self) -> bool {
+        self.draft_patch_selection != self.confirmed_patch_selection
+            || (self.draft_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering)
+                && self.confirmed_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering)
+                && self.draft_patch03_modules != self.confirmed_patch03_modules)
+    }
+
+    fn selected_request_modules_compatible(&self) -> bool {
+        if !self.confirmed_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering) {
+            return true;
+        }
+        !self.confirmed_patch03_modules.is_empty()
+            && self.confirmed_patch03_modules.iter().all(|id| {
+                self.status.request_modules.iter().find(|item| &item.id == id)
+                    .is_some_and(module_status_selectable)
+            })
+            && self.confirmed_patch03_modules.iter().all(|id| {
+                let Some(module) = self.status.request_modules.iter().find(|item| &item.id == id) else {
+                    return false;
+                };
+                module.dependencies.iter().all(|dependency| {
+                    self.confirmed_patch03_modules.contains(dependency)
+                        || self.status.request_modules.iter().any(|item| {
+                            item.id == *dependency && item.status == "OFFICIAL_SOLVED"
+                        })
+                }) && module.conflicts.iter().all(|conflict| {
+                    !self.confirmed_patch03_modules.contains(conflict)
+                })
+            })
     }
 
     fn can_apply_confirmed_selection(&self) -> bool {
         let Some(desired) = self.confirmed_patch_selection.as_patch_set() else { return false; };
-        let structurally_applicable = selected_set_compatibility(&self.status, desired)
-            .is_some_and(|item| item.state == "APPLICABLE");
+        let base_applicable = self.confirmed_patch_selection.base_patch_set().is_none_or(|base| {
+            selected_set_compatibility(&self.status, base).is_some_and(|item| item.state == "APPLICABLE")
+        });
+        let modules_applicable = if self.confirmed_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering) {
+            self.selected_request_modules_compatible()
+        } else {
+            true
+        };
         let different_from_installed = self.status.status == "UNPATCHED"
-            || (self.status.status == "REVISION_UPDATE_AVAILABLE"
-                && self.status.composition_id.as_deref()
-                    .and_then(|id| patch_set::PatchSet::parse_id(id).ok()) == Some(desired))
-            || (self.status.status == "APPLIED"
+            || matches!(self.status.status.as_str(), "REVISION_UPDATE_AVAILABLE" | "APPLIED")
                 && self.status.composition_id.as_deref()
                     .and_then(|id| patch_set::PatchSet::parse_id(id).ok())
-                    .is_some_and(|installed| installed != desired));
+                    .is_some_and(|installed| installed != desired
+                        || (self.confirmed_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering)
+                            && self.status.requested_module_ids != self.confirmed_patch03_modules)
+                        || self.status.status == "REVISION_UPDATE_AVAILABLE");
         !self.busy
             && !self.root.trim().is_empty()
-            && self.draft_patch_selection == self.confirmed_patch_selection
+            && !self.patch_selection_pending()
             && self.confirmed_patch_selection.manager_install_supported()
-            && structurally_applicable
+            && base_applicable
+            && modules_applicable
             && different_from_installed
     }
 
     fn apply_button_reason(&self) -> &'static str {
         if self.busy {
             "현재 작업이 끝난 뒤 다시 시도하세요."
-        } else if self.draft_patch_selection != self.confirmed_patch_selection {
+        } else if self.patch_selection_pending() {
             "선택 구성을 먼저 확정하세요. 확정만으로 파일을 변경하지 않습니다."
         } else if self.confirmed_patch_selection.is_empty() {
             "선택된 패치가 없습니다. 전체 해제는 별도 해제 버튼에서 확인하세요."
         } else if !self.confirmed_patch_selection.manager_install_supported() {
-            if self.confirmed_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering) {
-                "03 신규 적용은 보류 중입니다. 기존 적용본은 01·02 조합으로 변경할 수 있습니다."
-            } else {
-                "선택한 패치 조합은 검증된 관리자 설치 대상이 아닙니다."
-            }
+            "선택한 패치 조합은 관리자 설치 대상이 아닙니다."
+        } else if self.confirmed_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering)
+            && !self.selected_request_modules_compatible() {
+            "선택한 Patch 03 모듈이 비호환·공식 해결 상태이거나 선택되지 않았습니다. 상세 사유를 확인하세요."
         } else if let Some(set) = self.confirmed_patch_selection.as_patch_set() {
-            if let Some(item) = selected_set_compatibility(&self.status, set) {
+            let compatibility_set = self.confirmed_patch_selection.base_patch_set().unwrap_or(set);
+            if let Some(item) = selected_set_compatibility(&self.status, compatibility_set) {
                 if item.state != "APPLICABLE" {
                     return if item.state == "INCOMPATIBLE" {
-                        "선택한 패치의 구조 연결이 현재 설치본과 호환되지 않습니다. 상세 사유를 확인하세요."
+                        "선택한 기본 패치의 구조 연결이 현재 설치본과 호환되지 않습니다. 상세 사유를 확인하세요."
                     } else {
                         "현재 설치본의 구조 호환 검사가 아직 끝나지 않았습니다."
                     };
@@ -1215,13 +1336,17 @@ impl DinoUi {
     }
 
     fn confirm_draft_selection(&mut self) {
-        if self.busy || self.draft_patch_selection == self.confirmed_patch_selection {
+        if self.busy || !self.patch_selection_pending() {
             return;
         }
         self.confirmed_patch_selection = self.draft_patch_selection;
+        self.confirmed_patch03_modules = self.draft_patch03_modules.clone();
+        self.confirmed_patch03_modules_customized = self.patch03_modules_customized;
         let id = self.confirmed_patch_selection.id();
         self.record(format!("목표 패치 구성 {id}을(를) 확정했습니다. 파일은 변경하지 않았습니다."));
-        self.operation_state = if self.confirmed_patch_selection.manager_install_supported() {
+        self.operation_state = if self.confirmed_patch_selection.manager_install_supported()
+            && (!self.confirmed_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering)
+                || !self.confirmed_patch03_modules.is_empty()) {
             "목표 구성 저장 · 패치 적용은 별도 확인이 필요합니다".into()
         } else if self.confirmed_patch_selection.is_empty() {
             "목표 구성 저장 · 자동 해제는 실행하지 않습니다".into()
@@ -1297,6 +1422,7 @@ impl DinoUi {
         let root = PathBuf::from(&root_label);
         let backup_id = self.requested_backup_id(kind);
         let confirmed_selection = self.confirmed_patch_selection;
+        let confirmed_modules = self.confirmed_patch03_modules.clone();
         if kind != "백업 목록 새로 고침" {
             self.selected_backup_id = None;
         }
@@ -1316,23 +1442,21 @@ impl DinoUi {
                         "원본 다시 확인" | "백업 목록 새로 고침" => Ok(None),
                         "자동 검사" => {
                             let checked = transaction::inspect(&root);
-                            if automatic_apply_needed(&checked, confirmed_selection) {
+                            if automatic_apply_needed(&checked, confirmed_selection, &confirmed_modules) {
                                 // The transaction engine repeats its complete SHA-256 and
                                 // recovery checks before writing; this read-only inspect keeps
                                 // automatic application from doing work for an already patched,
                                 // unsupported, conflicting, or manually uninstalled source.
-                                match confirmed_selection.as_patch_set() {
-                                    Some(set) => transaction::apply_selection(&root, set, false).map(Some),
-                                    None => Err(crate::fail("자동 적용할 패치 조합이 확정되지 않았습니다.")),
-                                }
+                                transaction::apply_patch_selection(
+                                    &root, confirmed_selection, false, Some(&confirmed_modules),
+                                ).map(Some)
                             } else {
                                 Ok(None)
                             }
                         }
-                        "디노 패치 수동 적용" => match confirmed_selection.as_patch_set() {
-                            Some(set) => transaction::apply_selection(&root, set, true).map(Some),
-                            None => Err(crate::fail("적용할 패치 조합이 선택되지 않았습니다.")),
-                        },
+                        "디노 패치 수동 적용" => transaction::apply_patch_selection(
+                            &root, confirmed_selection, true, Some(&confirmed_modules),
+                        ).map(Some),
                         "디노 패치 해제" => transaction::uninstall(&root).map(Some),
                         "복구 상태 검사" => transaction::review_recovery(&root).map(Some),
                         "복구 기록 정리" => transaction::recover(&root).map(Some),
@@ -1428,6 +1552,14 @@ impl DinoUi {
                                 "PARTIAL_OR_UNKNOWN", &self.status.version,
                                 "작업은 종료됐지만 현재 파일 상태를 다시 확인하지 못했습니다. 진단 로그를 확인하세요."
                             );
+                        }
+                        if !self.patch03_modules_customized
+                            && self.confirmed_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering)
+                            && !self.status.request_modules.is_empty()
+                        {
+                            let defaults = default_module_selection(&self.status);
+                            self.confirmed_patch03_modules = defaults.clone();
+                            self.draft_patch03_modules = defaults;
                         }
                         self.update_backup_list(&event.root, event.backups);
                         if let Some(error) = event.operation_error {
@@ -1870,7 +2002,11 @@ impl DinoUi {
         let automatic_apply_ready = self.auto_enabled
             && self.auto_apply_config_block().is_none()
             && automatic_apply_status_block(&self.status.status).is_none()
-            && automatic_apply_needed(&self.status, self.confirmed_patch_selection);
+            && automatic_apply_needed(
+                &self.status,
+                self.confirmed_patch_selection,
+                &self.confirmed_patch03_modules,
+            );
         match automatic_monitor_operation(&self.status.status, changed, automatic_apply_ready) {
             Some("원본 다시 확인") => self.enqueue("원본 다시 확인"),
             Some("자동 검사") => self.enqueue("자동 검사"),
@@ -2079,6 +2215,12 @@ impl DinoUi {
         let module_registry = crate::patch03_registry::production_registry();
         let module_status = module_registry.status_label();
         let module_details = module_registry.status_json();
+        let applicable_modules = self.status.request_modules.iter()
+            .filter(|item| module_status_selectable(item)).count();
+        let applied_modules = self.status.request_modules.iter()
+            .filter(|item| item.applied_in_ledger).count();
+        let solved_modules = self.status.request_modules.iter()
+            .filter(|item| item.status == "OFFICIAL_SOLVED").count();
         ui.add_sized(
             Vec2::new(ui.available_width(), 16.0),
             egui::Label::new(
@@ -2101,79 +2243,31 @@ impl DinoUi {
             .wrap(),
         )
         .on_hover_text("사용자 요청뿐 아니라 공식 원본에서 재현되고 검증된 LilacAnime 결함도 Patch 03 검토 대상입니다. 과거 Flix 기록은 별도로 보존합니다.");
-        egui::CollapsingHeader::new(format!(
-            "Patch 03 수정 모듈 · {}개",
-            module_details["registeredModuleCount"].as_u64().unwrap_or(0)
-        ))
-        .id_salt("patch03-module-settings")
-        .default_open(false)
-        .show(ui, |details| {
-            details.label("등록 기준: 사용자 요청 또는 공식 LilacAnime 원본에서 재현된 결함");
-            details.label("등록 전 확인: 적용 구조, 의존성·충돌, 수정 전후 검사, 공식 해결 기준 및 복원 조건");
-            details.label("ASAR 수정은 관리자 공통 트랜잭션으로 적용·제거해야 합니다. 런타임 토글은 제공하지 않습니다.");
-            details.label("현재 관리자 GUI에는 Patch 03 모듈 선택·적용 버튼이 없습니다.");
-            details.label("설치 호환 및 실제 활성 상태는 선택한 설치본의 구조·ledger 검사에서 판정합니다.");
-            let modules = module_details["registeredModules"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            if modules.is_empty() {
-                details.label("검증을 통과해 운영 등록된 수정 모듈이 없습니다. 현재 Patch 03 신규 적용은 보류 중이며 기존 Flix 기록은 별도로 보존됩니다.");
-                details.label("관리자 모듈 선택·적용 컨트롤도 아직 제공하지 않습니다.");
-            } else {
-                for module in modules {
-                    details.group(|module_ui| {
-                        let title = module["title"].as_str().unwrap_or("이름 없는 모듈");
-                        let id = module["id"].as_str().unwrap_or("알 수 없는 ID");
-                        let revision = module["revision"].as_u64().unwrap_or(0);
-                        module_ui.strong(format!("{title} · r{revision}"));
-                        module_ui.label(format!("ID: {id}"));
-                        if let Some(target) = module["target"].as_str() {
-                            module_ui.label(format!("수정 대상: {target}"));
-                        }
-                        if let Some(purpose) = module["purpose"].as_str() {
-                            module_ui.label(format!("목적: {purpose}"));
-                        }
-                        let files = module["changedFiles"]
-                            .as_array()
-                            .map(|items| {
-                                items
-                                    .iter()
-                                    .filter_map(serde_json::Value::as_str)
-                                    .collect::<Vec<_>>()
-                                    .join(" · ")
-                            })
-                            .unwrap_or_default();
-                        module_ui.label(format!("변경 파일: {files}"));
-                        module_ui.label("적용 상태와 공식 해결 여부는 설치본 구조 검사 후 별도로 판정합니다.");
-                        for (field, heading) in [
-                            ("discoveryReference", "발견 근거"),
-                            ("reproductionConditions", "재현 조건"),
-                            ("applicabilityConditions", "적용 조건"),
-                            ("preVerification", "수정 전 확인"),
-                            ("postVerification", "수정 후 확인"),
-                            ("officialResolutionCriteria", "공식 해결 판정"),
-                            ("removalRestoreConditions", "제거·복원 조건"),
-                        ] {
-                            let value = module[field]
-                                .as_str()
-                                .map(str::to_owned)
-                                .or_else(|| {
-                                    module[field].as_array().map(|items| {
-                                        items
-                                            .iter()
-                                            .filter_map(serde_json::Value::as_str)
-                                            .collect::<Vec<_>>()
-                                            .join(" · ")
-                                    })
-                                })
-                                .unwrap_or_default();
-                            if !value.is_empty() {
-                                module_ui.label(format!("{heading}: {value}"));
-                            }
-                        }
-                    });
-                }
+        ui.horizontal_wrapped(|row| {
+            row.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "Patch 03 · 등록 {} · 가능 {} · 적용 {} · 해결 {}",
+                        module_details["registeredModuleCount"].as_u64().unwrap_or(0),
+                        applicable_modules,
+                        applied_modules,
+                        solved_modules,
+                    ))
+                    .size(HELP_TEXT_SIZE)
+                    .color(rgb(MUTED)),
+                )
+                .wrap(),
+            );
+            if action_button(
+                row,
+                "모듈 상세",
+                ButtonTone::Secondary,
+                true,
+                Vec2::new(78.0, BUTTON_HEIGHT),
+            )
+            .clicked()
+            {
+                self.show_patch03_details = true;
             }
         });
         let compact = compact_layout(ui.ctx().content_rect().height());
@@ -2231,20 +2325,33 @@ impl DinoUi {
                     if selected != selected_before {
                         self.draft_patch_selection =
                             self.draft_patch_selection.with(feature.id, selected);
+                        if feature.id == patch_set::PatchId::DoubleSpeedBuffering
+                            && selected
+                            && !self.patch03_modules_customized
+                        {
+                            let defaults = default_module_selection(&self.status);
+                            self.draft_patch03_modules = if defaults.is_empty()
+                                && self.status.request_modules.is_empty()
+                            {
+                                crate::patch03_registry::production_registry().registered_ids()
+                            } else {
+                                defaults
+                            };
+                        }
                     }
                 }
             });
         let selection_id = self.draft_patch_selection.id();
-        let selection_state = if self.draft_patch_selection != self.confirmed_patch_selection {
+        let selection_state = if self.patch_selection_pending() {
             "변경 대기"
         } else if self.draft_patch_selection.is_empty() {
             "저장됨 · 적용 안 함"
+        } else if self.draft_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering)
+            && self.draft_patch03_modules.is_empty()
+        {
+            "저장됨 · Patch 03 모듈 선택 필요"
         } else if !self.draft_patch_selection.manager_install_supported() {
-            if self.draft_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering) {
-                "저장됨 · 03 신규 적용 보류"
-            } else {
-                "저장됨 · 설치 미지원"
-            }
+            "저장됨 · 설치 미지원"
         } else {
             "저장됨"
         };
@@ -2268,17 +2375,17 @@ impl DinoUi {
             selection_id
         ));
         let has_root = !self.root.trim().is_empty();
-        let selection_is_pending = self.draft_patch_selection != self.confirmed_patch_selection;
+        let selection_is_pending = self.patch_selection_pending();
         let apply_label = if selection_is_pending {
             "선택 저장"
         } else if self.confirmed_patch_selection.is_empty() {
             "선택 없음"
+        } else if self.confirmed_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering)
+            && self.confirmed_patch03_modules.is_empty()
+        {
+            "Patch 03 모듈 선택"
         } else if !self.confirmed_patch_selection.manager_install_supported() {
-            if self.confirmed_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering) {
-                "03 적용 보류"
-            } else {
-                "설치 미지원"
-            }
+            "설치 미지원"
         } else {
             "패치 적용"
         };
@@ -2336,6 +2443,139 @@ impl DinoUi {
                 self.ask("디노 패치 해제");
             }
         });
+    }
+
+    fn patch03_details_window(&mut self, ctx: &egui::Context) {
+        if !self.show_patch03_details {
+            return;
+        }
+        let viewport = ctx.content_rect().size();
+        let module_details = crate::patch03_registry::production_registry().status_json();
+        let modules = module_details["registeredModules"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut module_toggle: Option<(String, bool)> = None;
+        let mut open = self.show_patch03_details;
+        egui::Window::new("Patch 03 수정 모듈")
+            .id(egui::Id::new("dino-manager-patch03-module-details"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(Vec2::new(520.0, 350.0))
+            .min_size(Vec2::new(360.0, 240.0))
+            .max_size(patch03_details_window_max_size(viewport))
+            .show(ctx, |window| {
+                label(window, "검증된 모듈만 선택할 수 있습니다. 선택 변경은 구성 초안에 반영되고, 실제 파일은 아래 관리자 적용 동작에서만 변경됩니다.");
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(window, |details| {
+                        details.label("등록 기준: 사용자 요청 또는 공식 LilacAnime 원본에서 재현된 결함");
+                        details.label("등록 전 확인: 적용 구조, 의존성·충돌, 수정 전후 검사, 공식 해결 기준 및 복원 조건");
+                        details.label("ASAR 수정은 관리자 공통 트랜잭션으로 적용·제거합니다. 런타임 토글은 제공하지 않습니다.");
+                        details.label(format!(
+                            "현재 목표: {} · ledger 적용 {}개 · 목표에 선택 {}개",
+                            self.draft_patch_selection.id(),
+                            self.status.request_modules.iter().filter(|item| item.applied_in_ledger).count(),
+                            self.draft_patch03_modules.len(),
+                        ));
+                        details.label("공식 해결이 검증된 모듈만 새 ASAR에서 제외하며, 알 수 없는 구조에서는 적용을 보류합니다.");
+                        if modules.is_empty() {
+                            details.label("검증된 운영 모듈이 없습니다. 기존 Flix 기록은 별도로 보존됩니다.");
+                        } else {
+                            for module in modules {
+                                details.group(|module_ui| {
+                                    let title = module["title"].as_str().unwrap_or("이름 없는 모듈");
+                                    let id = module["id"].as_str().unwrap_or("알 수 없는 ID");
+                                    let revision = module["revision"].as_u64().unwrap_or(0);
+                                    module_ui.strong(format!("{title} · r{revision}"));
+                                    module_ui.label(format!("ID: {id}"));
+                                    let current = self.status.request_modules.iter().find(|item| item.id == id);
+                                    let current_state = current.map(|item| match item.status {
+                                        "NEEDED" => "현재 적용 가능",
+                                        "APPLIED" => "현재 ledger 적용됨",
+                                        "UPDATE_AVAILABLE" => "모듈 갱신 가능",
+                                        "OFFICIAL_SOLVED" => "공식 해결됨",
+                                        "INCOMPATIBLE" => "구조 비호환",
+                                        "NOT_REQUIRED" => "현재 원본에서 대상 결함이 재현되지 않음",
+                                        _ => "상태 확인 불가",
+                                    }).unwrap_or("설치본 상태 검사 전");
+                                    module_ui.label(format!("현재 설치본: {current_state}"));
+                                    let mut selected = self.draft_patch03_modules.contains(id);
+                                    let selectable = current.is_some_and(module_status_selectable);
+                                    let response = module_ui.add_enabled(
+                                        !self.busy
+                                            && self.draft_patch_selection.contains(patch_set::PatchId::DoubleSpeedBuffering)
+                                            && selectable,
+                                        egui::Checkbox::new(&mut selected, "이 모듈을 목표 구성에 포함"),
+                                    );
+                                    if response.changed() {
+                                        module_toggle = Some((id.to_owned(), selected));
+                                    }
+                                    if let Some(current) = current {
+                                        module_ui.label(format!("호환 판정: {}", current.reason));
+                                        if current.applied_in_ledger {
+                                            module_ui.label("실제 적용: 현재 ledger에 기록되어 있습니다.");
+                                        }
+                                        if !current.dependencies.is_empty() {
+                                            module_ui.label(format!("필요 모듈: {}", current.dependencies.join(" · ")));
+                                        }
+                                        if !current.conflicts.is_empty() {
+                                            module_ui.label(format!("충돌 모듈: {}", current.conflicts.join(" · ")));
+                                        }
+                                    }
+                                    if let Some(target) = module["target"].as_str() {
+                                        module_ui.label(format!("수정 대상: {target}"));
+                                    }
+                                    if let Some(purpose) = module["purpose"].as_str() {
+                                        module_ui.label(format!("목적: {purpose}"));
+                                    }
+                                    if let Some(performance) = module["performanceEvidence"].as_str() {
+                                        module_ui.label(format!("성능 근거: {performance}"));
+                                    }
+                                    let files = module["changedFiles"]
+                                        .as_array()
+                                        .map(|items| items.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>().join(" · "))
+                                        .unwrap_or_default();
+                                    module_ui.label(format!("변경 파일: {files}"));
+                                    for (field, heading) in [
+                                        ("discoveryReference", "발견 근거"),
+                                        ("reproductionConditions", "재현 조건"),
+                                        ("applicabilityConditions", "적용 조건"),
+                                        ("preVerification", "수정 전 확인"),
+                                        ("postVerification", "수정 후 확인"),
+                                        ("officialResolutionCriteria", "공식 해결 판정"),
+                                        ("removalRestoreConditions", "제거·복원 조건"),
+                                    ] {
+                                        let value = module[field]
+                                            .as_str()
+                                            .map(str::to_owned)
+                                            .or_else(|| module[field].as_array().map(|items| {
+                                                items.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>().join(" · ")
+                                            }))
+                                            .unwrap_or_default();
+                                        if !value.is_empty() {
+                                            module_ui.label(format!("{heading}: {value}"));
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    });
+            });
+        self.show_patch03_details = open;
+        if let Some((module_id, selected)) = module_toggle {
+            if selected {
+                self.draft_patch03_modules.insert(module_id);
+            } else {
+                self.draft_patch03_modules.remove(&module_id);
+            }
+            self.patch03_modules_customized = true;
+            if self.draft_patch03_modules.is_empty() {
+                self.draft_patch_selection = self.draft_patch_selection
+                    .with(patch_set::PatchId::DoubleSpeedBuffering, false);
+            }
+        }
     }
 
     fn backup_item_row(&mut self, ui: &mut Ui, backup: &BackupItem) {
@@ -3409,6 +3649,7 @@ impl DinoUi {
                 }
                 self.settings_diagnostics_section(ui, ctx);
             });
+        self.patch03_details_window(ctx);
         self.path_editor_window(ctx);
         self.update_details_window(ctx);
         self.diagnostics_window(ctx);
@@ -3430,6 +3671,11 @@ impl eframe::App for DinoUi {
         storage.set_string(
             CONFIRMED_PATCH_SELECTION_KEY,
             self.confirmed_patch_selection.id(),
+        );
+        storage.set_string(
+            CONFIRMED_PATCH03_MODULES_KEY,
+            format!("{}{}", if self.confirmed_patch03_modules_customized { "custom:" } else { "default:" },
+                serialize_module_selection(&self.confirmed_patch03_modules)),
         );
     }
 
@@ -3586,15 +3832,29 @@ mod backup_list_tests {
         persistence_path_for, status_style, ArchiveWatch, RecordWatch,
         BackupItem, ButtonTone, ConfirmationChoice, DinoUi, GUI_PERSISTENCE_VERSION, StatusTone,
         update_summary_action_enabled, UpdateState,
+        patch03_details_window_max_size,
     };
     use crate::transaction;
     use eframe::egui::{
         epaint::ClippedShape, Context, Pos2, RawInput, Rect, Shape, Vec2, ViewportId,
     };
     use serde_json::json;
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
     use std::sync::{atomic::AtomicBool, Arc};
     use std::time::Instant;
+
+    #[test]
+    fn patch03_details_window_fits_minimum_and_default_manager_viewports() {
+        let default_dialog = Vec2::new(520.0, 350.0);
+        for viewport in [Vec2::new(600.0, 380.0), Vec2::new(680.0, 420.0)] {
+            let maximum = patch03_details_window_max_size(viewport);
+            assert!(maximum.x <= viewport.x - 24.0);
+            assert!(maximum.y <= viewport.y - 24.0);
+            assert!(default_dialog.x <= maximum.x);
+            assert!(default_dialog.y <= maximum.y);
+        }
+    }
 
     fn test_ui(root: &str) -> DinoUi {
         DinoUi {
@@ -3604,6 +3864,10 @@ mod backup_list_tests {
             auto_enabled: false,
             draft_patch_selection: crate::patch_set::PatchSelection::DEFAULT,
             confirmed_patch_selection: crate::patch_set::PatchSelection::DEFAULT,
+            draft_patch03_modules: BTreeSet::new(),
+            confirmed_patch03_modules: BTreeSet::new(),
+            patch03_modules_customized: false,
+            confirmed_patch03_modules_customized: false,
             busy: false,
             operation_state: "완료 · 패치 상태 확인".into(),
             task_generation: 1,
@@ -3622,6 +3886,7 @@ mod backup_list_tests {
             path_draft: root.to_owned(),
             show_advanced: false,
             show_update_details: false,
+            show_patch03_details: false,
             pending_action: None,
             update_state: super::UpdateState::UpToDate,
             update_receiver: None,
@@ -3825,14 +4090,15 @@ mod backup_list_tests {
         let desired = crate::patch_set::PatchSelection::DEFAULT;
         assert!(super::automatic_apply_needed(
             &transaction::Status::new("UNPATCHED", "0.5.65", "verified"),
-            desired
+            desired,
+            &BTreeSet::new(),
         ));
         let mut same = transaction::Status::new("APPLIED", "0.5.65", "already patched");
         same.composition_id = Some("01".into());
-        assert!(!super::automatic_apply_needed(&same, desired));
+        assert!(!super::automatic_apply_needed(&same, desired, &BTreeSet::new()));
         let mut different = transaction::Status::new("APPLIED", "0.5.65", "other composition");
         different.composition_id = Some("02".into());
-        assert!(super::automatic_apply_needed(&different, desired));
+        assert!(super::automatic_apply_needed(&different, desired, &BTreeSet::new()));
         let mut revision_update = transaction::Status::new(
             "REVISION_UPDATE_AVAILABLE",
             "0.5.65",
@@ -3840,14 +4106,14 @@ mod backup_list_tests {
         );
         revision_update.composition_id = Some("01".into());
         revision_update.revision_id = Some("r1".into());
-        assert!(!super::automatic_apply_needed(&revision_update, desired));
+        assert!(!super::automatic_apply_needed(&revision_update, desired, &BTreeSet::new()));
         assert_eq!(
             super::automatic_apply_status_block(&revision_update.status),
             Some("검증된 개정판 업데이트 가능 · 수동 적용 확인 필요")
         );
         let mut manually_removed = transaction::Status::new("UNPATCHED", "0.5.65", "manual");
         manually_removed.manually_uninstalled = true;
-        assert!(!super::automatic_apply_needed(&manually_removed, desired));
+        assert!(!super::automatic_apply_needed(&manually_removed, desired, &BTreeSet::new()));
     }
 
     #[test]
@@ -3876,10 +4142,19 @@ mod backup_list_tests {
     fn patch_rows_show_support_scope_while_preserving_actual_state_separately() {
         let mut selected = transaction::Status::new("APPLIED", "0.5.65", "verified");
         selected.composition_id = Some("02+03".into());
+        selected.request_module_composition = true;
+        selected.requested_module_ids.insert("dino.patch03.module.fixture".into());
+        selected.request_modules.push(transaction::RequestModuleStatus {
+            id: "dino.patch03.module.fixture".into(), title: "Verified fixture".into(), revision: 1,
+            status: "APPLIED", reason: "applied in ledger".into(), target: "fixture target".into(),
+            purpose: "fixture module".into(), discovery_reference: "src/player.js".into(),
+            changed_files: vec!["src/player.js".into()], dependencies: Vec::new(), conflicts: Vec::new(),
+            official_resolution_criteria: Vec::new(), applied_in_ledger: true,
+        });
         assert_eq!(super::patch_row_status(crate::patch_set::PATCH_CATALOG[1], &selected),
             ("적용됨", super::StatusTone::Good));
         assert_eq!(super::patch_row_status(crate::patch_set::PATCH_CATALOG[2], &selected),
-            ("적용됨", super::StatusTone::Good));
+            ("수정 모듈 적용됨", super::StatusTone::Good));
         assert_eq!(super::patch_row_status(crate::patch_set::PATCH_CATALOG[0], &selected),
             ("미적용", super::StatusTone::Neutral));
         let missing = transaction::Status::new("SOURCE_MISSING", "0.5.65", "missing");
@@ -3890,37 +4165,77 @@ mod backup_list_tests {
     }
 
     #[test]
-    fn paused_patch03_can_be_removed_but_not_newly_selected_and_legacy_state_stays_visible() {
+    fn patch03_modules_are_selectable_but_legacy_flix_state_stays_separate() {
         use crate::patch_set::{FeatureAvailability, PatchId};
 
-        assert!(!super::patch_selection_enabled(FeatureAvailability::NewInstallPaused, false));
-        assert!(super::patch_selection_enabled(FeatureAvailability::NewInstallPaused, true));
+        assert!(super::patch_selection_enabled(FeatureAvailability::ManagerSelectable, false));
+        assert!(super::patch_selection_enabled(FeatureAvailability::ManagerSelectable, true));
         assert!(super::patch_selection_enabled(FeatureAvailability::ManagerSelectable, false));
 
         let mut legacy = transaction::Status::new("APPLIED", "0.5.65", "verified legacy composition");
         legacy.composition_id = Some("01+02+03".into());
         assert_eq!(
             super::patch_row_status(crate::patch_set::PATCH_CATALOG[2], &legacy),
-            ("적용됨", super::StatusTone::Good)
+            ("레거시 기록 보존", super::StatusTone::Warning)
         );
 
-        let unpatched = transaction::Status::new("UNPATCHED", "0.5.65", "official source");
+        let mut unpatched = transaction::Status::new("UNPATCHED", "0.5.67", "official source");
+        let module_id = "dino.patch03.module.remote-focus-mutation-scope".to_owned();
+        unpatched.request_modules.push(transaction::RequestModuleStatus {
+            id: module_id.clone(), title: "Remote focus mutation scope".into(), revision: 1,
+            status: "NEEDED", reason: "official defect anchor reproduced".into(),
+            target: "player focus observer".into(), purpose: "scope one mutation batch".into(),
+            discovery_reference: "src/player.js".into(), changed_files: vec!["src/player.js".into()],
+            dependencies: Vec::new(), conflicts: Vec::new(),
+            official_resolution_criteria: vec!["upstream scan no longer traverses list per node".into()],
+            applied_in_ledger: false,
+        });
+        unpatched.compatibility.push(transaction::PatchCompatibility {
+            composition_id: "03".into(), state: "APPLICABLE".into(),
+            reason: "one request module passed structural inspection".into(),
+            changed_files: vec!["src/dino-settings.js".into(), "src/player.js".into()],
+        });
         assert_eq!(
             super::patch_row_status(crate::patch_set::PATCH_CATALOG[2], &unpatched),
-            ("신규 적용 보류", super::StatusTone::Warning)
+            ("적용 가능한 모듈 있음", super::StatusTone::Good)
         );
 
         let mut ui = test_ui(r"C:\test\LilacAnime");
-        ui.confirmed_patch_selection = ui.confirmed_patch_selection.with(PatchId::DoubleSpeedBuffering, true);
+        ui.confirmed_patch_selection = crate::patch_set::PatchSelection::parse_id("03").unwrap();
         ui.draft_patch_selection = ui.confirmed_patch_selection;
-        ui.status = legacy;
+        ui.confirmed_patch03_modules.insert(module_id.clone());
+        ui.draft_patch03_modules.insert(module_id.clone());
+        ui.status = unpatched;
         ui.auto_enabled = true;
+        assert!(ui.auto_apply_config_block().is_none());
+        assert!(ui.can_apply_confirmed_selection());
+        assert!(ui.apply_button_reason().is_empty());
+        let dependent_id = "dino.patch03.module.dependent-fixture".to_owned();
+        ui.status.request_modules.push(transaction::RequestModuleStatus {
+            id: dependent_id.clone(), title: "Dependent fixture".into(), revision: 1,
+            status: "NEEDED", reason: "requires the first module".into(), target: "fixture target".into(),
+            purpose: "dependency check".into(), discovery_reference: "src/player.js".into(),
+            changed_files: vec!["src/player.js".into()], dependencies: vec![module_id.clone()], conflicts: Vec::new(),
+            official_resolution_criteria: Vec::new(), applied_in_ledger: false,
+        });
+        ui.confirmed_patch03_modules = BTreeSet::from([dependent_id.clone()]);
+        assert!(!ui.selected_request_modules_compatible());
+        ui.confirmed_patch03_modules.insert(module_id.clone());
+        assert!(ui.selected_request_modules_compatible());
+        let conflict_id = "dino.patch03.module.conflict-fixture".to_owned();
+        ui.status.request_modules.push(transaction::RequestModuleStatus {
+            id: conflict_id.clone(), title: "Conflicting fixture".into(), revision: 1,
+            status: "NEEDED", reason: "conflicts with the first module".into(), target: "fixture target".into(),
+            purpose: "conflict check".into(), discovery_reference: "src/player.js".into(),
+            changed_files: vec!["src/player.js".into()], dependencies: Vec::new(), conflicts: vec![module_id],
+            official_resolution_criteria: Vec::new(), applied_in_ledger: false,
+        });
+        ui.confirmed_patch03_modules.insert(conflict_id);
+        assert!(!ui.selected_request_modules_compatible());
         assert_eq!(
-            ui.auto_apply_config_block(),
-            Some("03 신규 적용 보류 · 자동 적용 보류")
+            super::actual_patch_status(PatchId::DoubleSpeedBuffering, &legacy),
+            ("레거시 기록 보존", super::StatusTone::Warning)
         );
-        assert!(!ui.can_apply_confirmed_selection());
-        assert!(ui.apply_button_reason().contains("03 신규 적용은 보류"));
     }
 
     #[test]

@@ -76,6 +76,23 @@ fn status_json(value: transaction::Status) -> Value {
         "patchVersion":"1.0.0",
         "recoveryAvailable":value.recovery_available,
         "manualUninstall":value.manually_uninstalled,
+        "requestModuleComposition":value.request_module_composition,
+        "requestedModuleIds":value.requested_module_ids,
+        "requestModuleStates":value.request_modules.iter().map(|item| json!({
+            "id":item.id,
+            "title":item.title,
+            "revision":item.revision,
+            "status":item.status,
+            "reason":item.reason,
+            "target":item.target,
+            "purpose":item.purpose,
+            "discoveryReference":item.discovery_reference,
+            "changedFiles":item.changed_files,
+            "dependencies":item.dependencies,
+            "conflicts":item.conflicts,
+            "officialResolutionCriteria":item.official_resolution_criteria,
+            "appliedInLedger":item.applied_in_ledger
+        })).collect::<Vec<_>>(),
         "requestModules":patch03_registry::production_registry().status_json(),
         "patchCompatibility":value.compatibility.iter().map(|item| json!({
             "compositionId":item.composition_id,
@@ -83,7 +100,8 @@ fn status_json(value: transaction::Status) -> Value {
             "reason":item.reason,
             "changedFiles":item.changed_files
         })).collect::<Vec<_>>(),
-        "requestModuleCliSelectionAvailable": true
+        "requestModuleCliSelectionAvailable": true,
+        "managerModuleSelectionAvailable": true
     })
 }
 
@@ -185,7 +203,8 @@ fn execute(args: &[String]) -> Result<Value> {
             "engine":"RUST_NATIVE","originalIsBundled":false,
             "compatibility":"structural-anchors-and-generated-output-sha256",
             "registeredVersionsRequired":false,
-            "patch03NewInstall":"paused",
+            "patch03Selection":"registered-modules-with-structural-compatibility",
+            "legacyPatch03StaticInstall":"paused",
             "patch03RequestModules":patch03_registry::production_registry().status_json(),
             "regressionReferenceVersions":["0.5.65","0.5.67"],
             "historicalFingerprints":[
@@ -217,25 +236,19 @@ fn execute(args: &[String]) -> Result<Value> {
         "apply" => Ok(status_json(transaction::apply(&path,true)?)),
         "apply-selection" => {
             if args.len() != 3 {
-                return Err(fail("Usage: dino-native-manager apply-selection <install-root> <01|02|01+02>"));
+                return Err(fail("Usage: dino-native-manager apply-selection <01|02|03|01+02|01+03|02+03|01+02+03>"));
             }
-            let set = patch_set::PatchSet::parse_id(&args[2]).map_err(fail)?;
-            Ok(status_json(transaction::apply_selection(&path, set, true)?))
+            let selection = patch_set::PatchSelection::parse_id(&args[2]).map_err(fail)?;
+            Ok(status_json(transaction::apply_patch_selection(&path, selection, true, None)?))
         },
         "apply-selection-modules" => {
             if args.len() != 4 {
-                return Err(fail("Usage: dino-native-manager apply-selection-modules <install-root> <01|02|01+02> <module-id[,module-id...]>"));
+                return Err(fail("Usage: dino-native-manager apply-selection-modules <install-root> <03-capable-selection> <module-id[,module-id...]>"));
             }
-            let set = patch_set::PatchSet::parse_id(&args[2]).map_err(fail)?;
+            let selection = patch_set::PatchSelection::parse_id(&args[2]).map_err(fail)?;
             let module_selection = parse_request_module_ids(&args[3]).map_err(fail)?;
-            let registry = patch03_registry::production_registry();
-            Ok(status_json(transaction::apply_selection_with_request_modules(
-                &path,
-                set,
-                true,
-                &registry,
-                &module_selection,
-                &std::collections::BTreeMap::new(),
+            Ok(status_json(transaction::apply_patch_selection(
+                &path, selection, true, Some(&module_selection),
             )?))
         },
         "uninstall" => Ok(status_json(transaction::uninstall(&path)?)),
@@ -389,9 +402,9 @@ mod tests {
         let status = status_json(transaction::Status::new("UNPATCHED", "0.5.67", "read-only"));
         assert_eq!(status["requestModules"]["status"], "VERIFIED_FIX_MODULES_REGISTERED");
         assert_eq!(status["requestModules"]["registeredModuleCount"], 1);
-        assert_eq!(status["requestModules"]["newInstallEnabled"], false);
+        assert_eq!(status["requestModules"]["newInstallEnabled"], true);
         assert_eq!(status["requestModuleCliSelectionAvailable"], true);
-        assert_eq!(status["requestModules"]["managerModuleSelectionAvailable"], false);
+        assert_eq!(status["requestModules"]["managerModuleSelectionAvailable"], true);
         assert_eq!(status["requestModules"]["legacyFlixRecords"], "PRESERVED_SEPARATELY");
     }
 

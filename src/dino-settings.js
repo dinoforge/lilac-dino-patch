@@ -218,6 +218,7 @@
       const module = {
         id, title: cleanText(raw.title, 120) || id, summary: cleanText(raw.summary, 360),
         discovery: cleanText(raw.discovery, 360), target: cleanText(raw.target, 160),
+        performanceEvidence: cleanText(raw.performanceEvidence, 640),
         state, compatibility: cleanText(raw.compatibility, 240), reason: cleanText(raw.reason, 360),
         officialResolution: RESOLUTION_STATES.has(raw.officialResolution) ? raw.officialResolution : 'UNRESOLVED',
         settings: settingsRows, restartRequired: raw.restartRequired === true
@@ -337,6 +338,7 @@
         state.textContent = module.state === 'APPLIED' ? '실행 중 적용됨' : module.state === 'PENDING' ? '적용 대기' : module.state === 'INCOMPATIBLE' ? '호환되지 않음' : '공식 해결됨';
         row.append(title, summary, state);
         for (const detail of [module.discovery && `발견 경위: ${module.discovery}`, module.target && `수정 대상: ${module.target}`,
+          module.performanceEvidence && `성능 근거: ${module.performanceEvidence}`,
           module.compatibility && `호환성: ${module.compatibility}`, module.reason && `보류 사유: ${module.reason}`,
           `공식 해결 판정: ${module.officialResolution}`]) {
           if (!detail) continue;

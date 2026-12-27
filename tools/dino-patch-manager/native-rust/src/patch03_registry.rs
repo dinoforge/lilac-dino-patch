@@ -49,6 +49,8 @@ pub struct ModuleReview {
     /// Must exactly match the module's executable file scope.
     pub changed_files: Vec<String>,
     pub applicability_conditions: Vec<String>,
+    /// Measured or structurally-counted impact with its measurement boundary.
+    pub performance_evidence: Vec<String>,
     pub pre_verification: Vec<String>,
     pub post_verification: Vec<String>,
     pub official_resolution_criteria: Vec<String>,
@@ -352,6 +354,20 @@ impl<'a> ModuleRegistry<'a> {
         self.modules.len()
     }
 
+    /// Stable, sorted manifests used by the manager's per-module selection
+    /// screen. The registry remains the source of truth for executable scope,
+    /// dependency ordering and conflicts.
+    pub fn registered_modules(&self) -> Vec<ModuleManifest> {
+        self.modules
+            .values()
+            .map(|module| module.manifest().clone())
+            .collect()
+    }
+
+    pub fn registered_ids(&self) -> BTreeSet<String> {
+        self.modules.keys().cloned().collect()
+    }
+
     /// Returns the exact ASAR paths that must be loaded from the official
     /// source for this selection plus paths owned by the previous ledger.
     /// Previous-only paths are included so an omitted module is removed by
@@ -422,6 +438,7 @@ impl<'a> ModuleRegistry<'a> {
                     "purpose": review.purpose,
                     "reproductionConditions": review.reproduction_conditions,
                     "applicabilityConditions": review.applicability_conditions,
+                    "performanceEvidence": review.performance_evidence,
                     "preVerification": review.pre_verification,
                     "postVerification": review.post_verification,
                     "officialResolutionCriteria": review.official_resolution_criteria,
@@ -436,9 +453,10 @@ impl<'a> ModuleRegistry<'a> {
             "registrationScope": "USER_REQUESTS_AND_REPRODUCED_OFFICIAL_DEFECTS",
             "registeredModuleCount": self.modules.len(),
             "registeredModules": registered_modules,
-            "newInstallEnabled": false,
+            "newInstallEnabled": true,
+            "newInstallPolicy": "STRUCTURE_AND_MODULE_LEDGER_CHECKED",
             "sharedTransactionPathImplemented": true,
-            "managerModuleSelectionAvailable": false,
+            "managerModuleSelectionAvailable": true,
             "commandLineModuleSelectionAvailable": true,
             "storageNamespace": STORAGE_NAMESPACE,
             "legacyFlixRecords": "PRESERVED_SEPARATELY"
@@ -919,6 +937,9 @@ impl RemoteFocusBatchModule {
                         "결함 helper 및 observer 연결점이 모두 유일하고 UTF-8 JavaScript여야 합니다.".into(),
                         "구조가 바뀌었거나 일부만 일치하는 원본은 적용하지 않습니다.".into(),
                     ],
+                    performance_evidence: vec![
+                        "동일 합성 DOM 배치의 전체 형제 후보 방문은 수정 전 100/500/1000 추가 노드에서 20,000/500,000/2,000,000회로 계측됐습니다. 수정 후 부모 전체 목록 재탐색은 0회이며, 추가된 루트와 하위 대상의 국소 탐색은 유지합니다. 이는 구조 방문 수이며 Electron CPU·RAM·실제 화면 표시 시간 측정은 아닙니다.".into(),
+                    ],
                     pre_verification: vec![
                         "공식 v0.5.67 ASAR SHA-256 5C48586F0DC7A2F00A099315D8915813590DA25533B0E6861B32A6E139A89786의 카드와 회차 행이 각각 한 개씩인 격리 DOM에서 100/500/1000개 배치의 부모 후보 방문 수가 20000/500000/2000000임을 재현합니다.".into(),
                     ],
@@ -1099,7 +1120,7 @@ impl PatchModule for RemoteFocusBatchModule {
             return Err("DinoPatch 설정 모듈 연결점이 없거나 이미 등록돼 있습니다.".into());
         }
         let registration = format!(
-            "{REMOTE_FOCUS_SETTINGS_ANCHOR}\n    registerPatch03Module({{\n      id: '{REMOTE_FOCUS_MODULE_ID}',\n      title: '대량 화면 접근성 탐색 비용 개선',\n      summary: '대량 카드 추가 때 전체 목록을 반복 탐색하지 않고 새 노드만 처리합니다.',\n      discovery: '공식 v0.5.67 MutationObserver 배치 재현 및 방문 수 계측',\n      target: 'src/player.js의 동적 카드 접근성 탐색',\n      state: 'APPLIED',\n      compatibility: '검토한 player.js 연결점과 DinoPatch 설정 구조가 각각 한 번 존재',\n      reason: '',\n      officialResolution: 'NOT_SOLVED',\n      restartRequired: true\n    }});"
+            "{REMOTE_FOCUS_SETTINGS_ANCHOR}\n    registerPatch03Module({{\n      id: '{REMOTE_FOCUS_MODULE_ID}',\n      title: '대량 화면 접근성 탐색 비용 개선',\n      summary: '대량 카드 추가 때 전체 목록을 반복 탐색하지 않고 새 노드만 처리합니다.',\n      discovery: '공식 v0.5.67 MutationObserver 배치 재현 및 방문 수 계측',\n      target: 'src/player.js의 동적 카드 접근성 탐색',\n      performanceEvidence: '합성 DOM에서 전체 형제 후보 방문은 수정 전 100/500/1000 추가 노드에서 20000/500000/2000000회, 수정 후 부모 전체 목록 재탐색은 0회입니다. 추가 노드 하위 탐색은 유지되며 실제 Electron 시간·CPU·RAM 측정은 아닙니다.',\n      state: 'APPLIED',\n      compatibility: '검토한 player.js 연결점과 DinoPatch 설정 구조가 각각 한 번 존재',\n      reason: '',\n      officialResolution: 'NOT_SOLVED',\n      restartRequired: true\n    }});"
         );
         let settings_candidate = settings.replacen(REMOTE_FOCUS_SETTINGS_ANCHOR, &registration, 1);
         let mut artifact = source.clone();
@@ -1352,6 +1373,7 @@ mod tests {
             reproduction_conditions: vec!["고정 fixture에서 기준 동작을 재현합니다.".into()],
             changed_files: vec![changed_file],
             applicability_conditions: vec!["필수 구조 연결점이 정확히 한 번 존재합니다.".into()],
+            performance_evidence: Vec::new(),
             pre_verification: vec!["공식 원본 fixture의 기준 결과를 기록합니다.".into()],
             post_verification: vec!["수정 후 기대 결과와 기존 동작 보존을 확인합니다.".into()],
             official_resolution_criteria: vec!["원본 구조와 수용 검사가 함께 통과하면 제외합니다.".into()],
@@ -1501,9 +1523,12 @@ mod tests {
             REMOTE_FOCUS_MODULE_ID
         );
         assert_eq!(registry.status_json()["registeredModules"][0]["changedFiles"], json!([REMOTE_FOCUS_FILE, REMOTE_FOCUS_SETTINGS_FILE]));
-        assert_eq!(registry.status_json()["newInstallEnabled"], false);
+        assert!(registry.status_json()["registeredModules"][0]["performanceEvidence"][0]
+            .as_str().is_some_and(|value| value.contains("부모 전체 목록 재탐색은 0회")));
+        assert_eq!(registry.status_json()["newInstallEnabled"], true);
+        assert_eq!(registry.status_json()["newInstallPolicy"], "STRUCTURE_AND_MODULE_LEDGER_CHECKED");
         assert_eq!(registry.status_json()["sharedTransactionPathImplemented"], true);
-        assert_eq!(registry.status_json()["managerModuleSelectionAvailable"], false);
+        assert_eq!(registry.status_json()["managerModuleSelectionAvailable"], true);
         assert_eq!(registry.status_json()["commandLineModuleSelectionAvailable"], true);
         assert_eq!(ModuleLedger::default().to_json(), None);
         assert!(
@@ -1541,8 +1566,10 @@ mod tests {
             .prepare(&source, &selection, &BTreeMap::new(), None)
             .expect("reviewed upstream anchors should produce the module");
         let candidate = std::str::from_utf8(&prepared.artifact.files[REMOTE_FOCUS_FILE]).unwrap();
+        let settings_candidate = std::str::from_utf8(&prepared.artifact.files[REMOTE_FOCUS_SETTINGS_FILE]).unwrap();
         assert!(candidate.contains(REMOTE_FOCUS_FIXED_HELPER_ANCHOR));
         assert!(candidate.contains(REMOTE_FOCUS_FIXED_OBSERVER_ANCHOR));
+        assert!(settings_candidate.contains("performanceEvidence: '합성 DOM에서 전체 형제 후보 방문"));
         assert!(!candidate.contains("makeRemoteFocusable(node.parentElement || node)"));
         assert_eq!(prepared.ledger.records[REMOTE_FOCUS_MODULE_ID].revision, 1);
         assert_eq!(
@@ -1599,6 +1626,7 @@ mod tests {
             "REGRESSION_TEST"
         );
         assert!(status["registeredModules"][0]["preVerification"].is_array());
+        assert!(status["registeredModules"][0]["performanceEvidence"].is_array());
         assert!(status["registeredModules"][0]["postVerification"].is_array());
         assert_eq!(status["registeredModules"][0]["target"], module.manifest.review.target);
         assert_eq!(status["registeredModules"][0]["purpose"], module.manifest.review.purpose);
@@ -1608,7 +1636,7 @@ mod tests {
             "MANAGER_COMMON_TRANSACTION"
         );
         assert_eq!(status["sharedTransactionPathImplemented"], true);
-        assert_eq!(status["managerModuleSelectionAvailable"], false);
+        assert_eq!(status["managerModuleSelectionAvailable"], true);
     }
 
     #[test]
@@ -1937,6 +1965,7 @@ mod asar_backend_tests {
             reproduction_conditions: vec!["고정 ASAR fixture에서 기준 동작을 재현합니다.".into()],
             changed_files: vec![changed_file],
             applicability_conditions: vec!["필수 구조 연결점이 정확히 한 번 존재합니다.".into()],
+            performance_evidence: Vec::new(),
             pre_verification: vec!["공식 원본 fixture와 파일 범위를 기록합니다.".into()],
             post_verification: vec!["결과 ASAR와 원본 복원을 검사합니다.".into()],
             official_resolution_criteria: vec!["원본 구조 및 수용 검사를 함께 통과하면 제외합니다.".into()],

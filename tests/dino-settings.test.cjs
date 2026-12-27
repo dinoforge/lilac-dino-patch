@@ -159,6 +159,7 @@ test('Patch 03 status only lists runtime-registered modules and exposes runtime-
   assert.equal(settings.registerPatch03Module({
     id: 'layout.compact-status', title: '상태 줄 정리', summary: '공식 화면 상태 표시 수정',
     discovery: '공식 원본에서 재현된 상태 잘림', target: 'Renderer status row',
+    performanceEvidence: '동일 입력 기준 전체 목록 재탐색 0회',
     state: 'APPLIED', compatibility: '고유 렌더러 연결점 1개', officialResolution: 'NOT_SOLVED',
     settings: [
       { key: 'enabled', type: 'boolean', label: '상태 줄 정리', defaultValue: true, runtimeMutable: true },
@@ -166,6 +167,7 @@ test('Patch 03 status only lists runtime-registered modules and exposes runtime-
     ]
   }), true);
   assert.equal(settings.modules()[0].state, 'APPLIED');
+  assert.equal(settings.modules()[0].performanceEvidence, '동일 입력 기준 전체 목록 재탐색 0회');
   assert.equal(settings.get('moduleSettings.layout.compact-status.enabled'), true);
   assert.equal(settings.set('moduleSettings.layout.compact-status.enabled', false), true);
   assert.equal(settings.set('moduleSettings.layout.compact-status.rebuild', true), false);
@@ -203,10 +205,15 @@ test('Patch 03 UI distinguishes legacy build markers from actual applied runtime
   assert.equal(root.dataset.patch03, 'false');
   assert.equal(registry.textContent.includes('NOT_REQUIRED'), true);
   assert.equal(registry.textContent.includes('레거시 DoubleSpeedBuffering/Flix'), true);
-  assert.equal(settings.registerPatch03Module({ id: 'test.pending-module', state: 'PENDING' }), true);
+  assert.equal(settings.registerPatch03Module({
+    id: 'test.pending-module', state: 'PENDING',
+    performanceEvidence: '합성 DOM: 전체 부모 목록 재탐색 20회에서 0회로 감소'
+  }), true);
   assert.equal(root.dataset.patch03, 'false', 'a registered but pending module is not reported as applied');
   assert.equal(root.dataset.dinoPatch03ModuleCount, '1');
   assert.equal(root.dataset.dinoPatch03AppliedCount, '0');
+  assert.equal(list.rows.some(row => row.children.some(child => child.textContent
+    === '성능 근거: 합성 DOM: 전체 부모 목록 재탐색 20회에서 0회로 감소')), true);
   assert.equal(settings.registerPatch03Module({ id: 'test.applied-module', state: 'APPLIED' }), true);
   assert.equal(root.dataset.patch03, 'true', 'only an actually applied runtime module activates the marker');
   assert.equal(root.dataset.dinoPatch03ModuleCount, '2');

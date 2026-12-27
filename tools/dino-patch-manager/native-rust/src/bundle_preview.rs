@@ -410,10 +410,35 @@ fn add_dino_settings(
     changes: &mut BTreeMap<String, Vec<u8>>,
     set: PatchSet,
 ) -> Result<()> {
-    if !set.contains(PatchId::IntegratedSearchProviderSwitch)
-        && !set.contains(PatchId::AdultOnlyTab)
-        && !set.contains(PatchId::DoubleSpeedBuffering)
-    {
+    let patch01 = set.contains(PatchId::IntegratedSearchProviderSwitch);
+    let patch02 = set.contains(PatchId::AdultOnlyTab);
+    let composition = match (patch01, patch02) {
+        (true, true) => "01+02",
+        (true, false) => "01",
+        (false, true) => "02",
+        (false, false) => "NONE",
+    };
+    add_dino_settings_for_features(
+        html,
+        changes,
+        patch01,
+        patch02,
+        false,
+        set.contains(PatchId::DoubleSpeedBuffering),
+        composition,
+    )
+}
+
+fn add_dino_settings_for_features(
+    html: &mut String,
+    changes: &mut BTreeMap<String, Vec<u8>>,
+    patch01: bool,
+    patch02: bool,
+    request_modules: bool,
+    legacy_double_speed: bool,
+    composition: &str,
+) -> Result<()> {
+    if !patch01 && !patch02 && !request_modules && !legacy_double_speed {
         return Ok(());
     }
     const NAV_MARKER: &str = "data-settings-tab=\"dino\"";
@@ -442,14 +467,6 @@ fn add_dino_settings(
         return Err(fail("DinoPatch 설정 템플릿의 기능 영역을 확인할 수 없습니다."));
     }
     let mut pane = pane.to_owned();
-    let patch01 = set.contains(PatchId::IntegratedSearchProviderSwitch);
-    let patch02 = set.contains(PatchId::AdultOnlyTab);
-    let composition = match (patch01, patch02) {
-        (true, true) => "01+02",
-        (true, false) => "01",
-        (false, true) => "02",
-        (false, false) => "NONE",
-    };
     replace_unique(
         &mut pane,
         "data-patch01=\"true\"",
@@ -470,6 +487,15 @@ fn add_dino_settings(
     )?;
     replace_unique(
         &mut pane,
+        "data-patch03=\"false\"",
+        if request_modules {
+            "data-patch03=\"true\""
+        } else {
+            "data-patch03=\"false\""
+        },
+    )?;
+    replace_unique(
+        &mut pane,
         "data-dinopatch-version=\"0.0.0\"",
         &format!("data-dinopatch-version=\"{}\"", env!("CARGO_PKG_VERSION")),
     )?;
@@ -481,7 +507,7 @@ fn add_dino_settings(
     replace_unique(
         &mut pane,
         "data-dino-legacy-double-speed=\"false\"",
-        if set.contains(PatchId::DoubleSpeedBuffering) {
+        if legacy_double_speed {
             "data-dino-legacy-double-speed=\"true\""
         } else {
             "data-dino-legacy-double-speed=\"false\""
@@ -504,6 +530,60 @@ fn add_dino_settings(
     )?;
     changes.insert("src/dino-settings.js".into(), DINO_SETTINGS_MODULE.as_bytes().to_vec());
     Ok(())
+}
+
+/// Compose modern Patch 03 request modules on top of selected Patch 01/02
+/// static features. Its third bit must never enter `compose_selection`, where
+/// the historical Flix patch keeps its independent meaning.
+pub(crate) fn compose_request_selection(
+    archive: &Archive,
+    request_set: PatchSet,
+    base_set: Option<PatchSet>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let request_modules = request_set.contains(PatchId::DoubleSpeedBuffering);
+    let Some(base_set) = base_set else {
+        if !request_modules {
+            return Err(fail("선택 조합에 정적 패치 또는 요청 모듈이 없습니다."));
+        }
+        let mut changes = BTreeMap::from([(
+            "src/index.html".to_owned(),
+            archive.read("src/index.html")?,
+        )]);
+        let mut html = String::from_utf8(
+            changes.remove("src/index.html").expect("inserted above"),
+        )?;
+        add_dino_settings_for_features(
+            &mut html,
+            &mut changes,
+            false,
+            false,
+            true,
+            false,
+            &request_set.id(),
+        )?;
+        changes.insert("src/index.html".into(), html.into_bytes());
+        return Ok(changes);
+    };
+
+    let mut changes = compose_selection(archive, base_set)?;
+    if request_modules {
+        let html_bytes = changes
+            .get_mut("src/index.html")
+            .ok_or_else(|| fail("Patch 03 설정 통합용 HTML이 없습니다."))?;
+        let mut html = String::from_utf8(std::mem::take(html_bytes))?;
+        replace_unique(
+            &mut html,
+            &format!("data-dino-composition=\"{}\"", base_set.id()),
+            &format!("data-dino-composition=\"{}\"", request_set.id()),
+        )?;
+        replace_unique(
+            &mut html,
+            "data-patch03=\"false\"",
+            "data-patch03=\"true\"",
+        )?;
+        *html_bytes = html.into_bytes();
+    }
+    Ok(changes)
 }
 
 fn add_provider_resume_transfer(app: &mut String) -> Result<()> {

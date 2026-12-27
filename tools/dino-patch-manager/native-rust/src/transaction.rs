@@ -3,7 +3,7 @@
 //! explicitly selected local LilacAnime installation and its manager backup.
 
 use crate::asar::{self, Archive};
-use crate::patch_set::{self, PatchId, PatchRevision, PatchSet};
+use crate::patch_set::{self, PatchId, PatchRevision, PatchSelection, PatchSet};
 use crate::patch03_registry::{
     self, ModuleArtifact, ModuleEvidence, ModuleLedger, ModuleRegistry,
 };
@@ -46,6 +46,26 @@ pub struct Status {
     pub recovery_available: bool,
     pub manually_uninstalled: bool,
     pub compatibility: Vec<PatchCompatibility>,
+    pub request_modules: Vec<RequestModuleStatus>,
+    pub request_module_composition: bool,
+    pub requested_module_ids: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RequestModuleStatus {
+    pub id: String,
+    pub title: String,
+    pub revision: u32,
+    pub status: &'static str,
+    pub reason: String,
+    pub target: String,
+    pub purpose: String,
+    pub discovery_reference: String,
+    pub changed_files: Vec<String>,
+    pub dependencies: Vec<String>,
+    pub conflicts: Vec<String>,
+    pub official_resolution_criteria: Vec<String>,
+    pub applied_in_ledger: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +114,9 @@ impl Status {
             recovery_available: false,
             manually_uninstalled: false,
             compatibility: Vec::new(),
+            request_modules: Vec::new(),
+            request_module_composition: false,
+            requested_module_ids: BTreeSet::new(),
         }
     }
 
@@ -114,6 +137,18 @@ impl Status {
 
     fn with_compatibility(mut self, compatibility: Vec<PatchCompatibility>) -> Self {
         self.compatibility = compatibility;
+        self
+    }
+
+    fn with_request_modules(
+        mut self,
+        modules: Vec<RequestModuleStatus>,
+        active: bool,
+        selected_ids: BTreeSet<String>,
+    ) -> Self {
+        self.request_modules = modules;
+        self.request_module_composition = active;
+        self.requested_module_ids = selected_ids;
         self
     }
 }
@@ -387,9 +422,6 @@ fn dynamic_record_composition(state: &Value) -> Result<PatchSet> {
         .ok_or_else(|| fail("구조 검증 상태 기록의 앱 버전이 올바르지 않습니다."))?;
     let set = PatchSet::parse_id(state["compositionId"].as_str()
         .ok_or_else(|| fail("구조 검증 상태 기록의 조합이 없습니다."))?).map_err(fail)?;
-    if !patch_set::new_install_allowed(set) {
-        return Err(fail("03 구조 검증 기록은 신규 적용 상태로 인정하지 않습니다."));
-    }
     let original = state["originalSha256"].as_str().ok_or_else(|| fail("구조 검증 원본 SHA-256이 없습니다."))?;
     let patched = state["patchedSha256"].as_str().ok_or_else(|| fail("구조 검증 결과 SHA-256이 없습니다."))?;
     let source_generation = state["sourceGenerationSha256"].as_str().ok_or_else(|| fail("원본 세대 지문이 없습니다."))?;
@@ -419,6 +451,12 @@ fn dynamic_record_composition(state: &Value) -> Result<PatchSet> {
     let module_ledger = module_ledger_from_state(state)?;
     let removed = dynamic_removed_files(state)?;
     let officially_solved = dynamic_officially_solved_modules(state)?;
+    if set.contains(PatchId::DoubleSpeedBuffering)
+        && module_ledger.is_none()
+        && officially_solved.is_empty()
+    {
+        return Err(fail("새 Patch 03 구조 기록에 모듈 ledger 또는 공식 해결 제외 기록이 없습니다."));
+    }
     if removed.iter().any(|path| !files.contains_key(path)) {
         return Err(fail("구조 검증 삭제 파일과 변경 지문 목록이 일치하지 않습니다."));
     }
@@ -661,19 +699,161 @@ fn compatibility_for(archive: &Archive, set: PatchSet) -> PatchCompatibility {
 }
 
 pub fn compatibility_report(archive: &Archive) -> Vec<PatchCompatibility> {
+    compatibility_report_with_registry(archive, &patch03_registry::production_registry())
+}
+
+fn request_module_source_artifact(
+    archive: &Archive,
+    request_set: PatchSet,
+    base_set: Option<PatchSet>,
+    registry: &ModuleRegistry<'_>,
+    previous_ledger: Option<&ModuleLedger>,
+) -> Result<ModuleArtifact> {
+    let ids = registry.registered_ids();
+    if ids.is_empty() {
+        return Ok(ModuleArtifact { files: BTreeMap::new() });
+    }
+    let scaffold = crate::bundle_preview::compose_request_selection(archive, request_set, base_set)?;
+    let scope = registry.file_scope_for(&ids, previous_ledger)
+        .map_err(|error| fail(error.to_string()))?;
+    let mut files = BTreeMap::new();
+    for path in scope {
+        if let Some(contents) = scaffold.get(&path) {
+            files.insert(path, contents.clone());
+        } else if archive.contains(&path) {
+            files.insert(path.clone(), archive.read(&path)?);
+        }
+    }
+    Ok(ModuleArtifact { files })
+}
+
+fn request_module_statuses_for_source(
+    archive: &Archive,
+    request_set: PatchSet,
+    base_set: Option<PatchSet>,
+    registry: &ModuleRegistry<'_>,
+    previous_ledger: Option<&ModuleLedger>,
+) -> Result<(Vec<RequestModuleStatus>, BTreeMap<String, ModuleEvidence>)> {
+    if registry.module_count() == 0 {
+        return Ok((Vec::new(), BTreeMap::new()));
+    }
+    let source = request_module_source_artifact(
+        archive, request_set, base_set, registry, previous_ledger,
+    )?;
+    let evidence = registry.evidence_for_source(&source, previous_ledger);
+    let inspections = registry.inspect(&evidence);
+    let mut views = Vec::new();
+    for manifest in registry.registered_modules() {
+        let inspected = inspections.iter().find(|item| item.module_id == manifest.id)
+            .ok_or_else(|| fail("등록 모듈의 호환 검사 결과가 없습니다."))?;
+        let applied_in_ledger = previous_ledger
+            .is_some_and(|ledger| ledger.records.contains_key(&manifest.id));
+        views.push(RequestModuleStatus {
+            id: manifest.id,
+            title: manifest.title,
+            revision: manifest.revision,
+            status: inspected.status.code(),
+            reason: inspected.reason.clone(),
+            target: manifest.review.target,
+            purpose: manifest.review.purpose,
+            discovery_reference: manifest.review.discovery_reference,
+            changed_files: manifest.review.changed_files,
+            dependencies: manifest.dependencies,
+            conflicts: manifest.conflicts,
+            official_resolution_criteria: manifest.review.official_resolution_criteria,
+            applied_in_ledger,
+        });
+    }
+    Ok((views, evidence))
+}
+
+fn default_request_module_ids(views: &[RequestModuleStatus]) -> BTreeSet<String> {
+    views.iter().filter(|item| {
+        matches!(item.status, "NEEDED" | "APPLIED" | "UPDATE_AVAILABLE")
+            || (item.status == "OFFICIAL_SOLVED" && item.applied_in_ledger)
+    }).map(|item| item.id.clone()).collect()
+}
+
+fn request_compatibility_for(
+    archive: &Archive,
+    set: PatchSet,
+    registry: &ModuleRegistry<'_>,
+) -> PatchCompatibility {
+    let composition_id = set.id();
+    let base_set = PatchSelection::parse_id(&composition_id).ok().and_then(PatchSelection::base_patch_set);
+    if let Some(base) = base_set {
+        let base_report = compatibility_for(archive, base);
+        if base_report.state != "APPLICABLE" {
+            return PatchCompatibility {
+                composition_id,
+                state: base_report.state,
+                reason: format!("기본 조합 {}: {}", base.id(), base_report.reason),
+                changed_files: Vec::new(),
+            };
+        }
+    }
+    let request_set = set;
+    let (views, evidence) = match request_module_statuses_for_source(
+        archive, request_set, base_set, registry, None,
+    ) {
+        Ok(value) => value,
+        Err(error) => return PatchCompatibility {
+            composition_id, state: "INCOMPATIBLE".into(), reason: error.to_string(), changed_files: Vec::new(),
+        },
+    };
+    let selected = default_request_module_ids(&views);
+    if selected.is_empty() {
+        let all_solved = !views.is_empty() && views.iter().all(|item| item.status == "OFFICIAL_SOLVED");
+        return PatchCompatibility {
+            composition_id,
+            state: if all_solved { "OFFICIAL_SOLVED" } else { "INCOMPATIBLE" }.into(),
+            reason: if all_solved {
+                "모든 등록 모듈이 공식 앱에서 해결된 것으로 확인되어 적용 대상이 없습니다.".into()
+            } else if views.is_empty() {
+                "등록된 Patch 03 수정 모듈이 없습니다.".into()
+            } else {
+                views.iter().map(|item| format!("{}: {}", item.title, item.reason)).collect::<Vec<_>>().join(" · ")
+            },
+            changed_files: Vec::new(),
+        };
+    }
+    match compose_verified_selection_with_modules(
+        archive, &archive.path, set, registry, &selected, &evidence, None,
+    ) {
+        Ok(plan) => PatchCompatibility {
+            composition_id,
+            state: "APPLICABLE".into(),
+            reason: format!("기본 조합과 {}개 적용 가능 Patch 03 모듈의 연결·의존성·생성 결과를 검사했습니다.", selected.len()),
+            changed_files: plan.changes.keys().cloned().chain(plan.removals.iter().cloned()).collect(),
+        },
+        Err(error) => PatchCompatibility {
+            composition_id, state: "INCOMPATIBLE".into(), reason: error.to_string(), changed_files: Vec::new(),
+        },
+    }
+}
+
+fn compatibility_report_with_registry(
+    archive: &Archive,
+    registry: &ModuleRegistry<'_>,
+) -> Vec<PatchCompatibility> {
     let mut reports = Vec::new();
     for id in ["01", "02", "01+02"] {
         if let Ok(set) = PatchSet::parse_id(id) { reports.push(compatibility_for(archive, set)); }
     }
-    if let Ok(set) = PatchSet::parse_id("03") { reports.push(compatibility_for(archive, set)); }
+    if registry.module_count() > 0 {
+        for id in ["03", "01+03", "02+03", "01+02+03"] {
+            if let Ok(set) = PatchSet::parse_id(id) {
+                reports.push(request_compatibility_for(archive, set, registry));
+            }
+        }
+    }
     reports
 }
 
 fn structurally_refreshable(set: PatchSet, compatibility: &[PatchCompatibility]) -> bool {
-    patch_set::new_install_allowed(set)
-        && compatibility.iter().any(|item| {
-            item.composition_id == set.id() && item.state == "APPLICABLE"
-        })
+    compatibility.iter().any(|item| {
+        item.composition_id == set.id() && item.state == "APPLICABLE"
+    })
 }
 
 fn compose_verified_selection(archive: &Archive, archive_path: &Path, set: PatchSet) -> Result<GeneratedPatchPlan> {
@@ -692,11 +872,17 @@ fn compose_verified_selection_with_modules(
     evidence: &BTreeMap<String, ModuleEvidence>,
     previous_ledger: Option<&ModuleLedger>,
 ) -> Result<GeneratedPatchPlan> {
-    if !patch_set::new_install_allowed(set) { return Err(fail("03 포함 조합의 신규 적용은 보류 중입니다.")); }
+    if set.contains(PatchId::DoubleSpeedBuffering) && module_selection.is_empty() {
+        return Err(fail("Patch 03을 선택했지만 적용할 수정 모듈이 선택되지 않았습니다."));
+    }
     let version = archive.version()?;
     verify_identity(archive, &version)?;
     let original_sha256 = sha(archive_path)?;
-    let mut changes = crate::bundle_preview::compose_selection(archive, set)?;
+    let base_set = PatchSelection::parse_id(&set.id()).map_err(fail)?.base_patch_set();
+    if base_set.is_none() && !set.contains(PatchId::DoubleSpeedBuffering) {
+        return Err(fail("기본 패치 또는 Patch 03 요청 모듈이 선택되지 않았습니다."));
+    }
+    let mut changes = crate::bundle_preview::compose_request_selection(archive, set, base_set)?;
     let scope = registry.file_scope_for(module_selection, previous_ledger)
         .map_err(|error| fail(error.to_string()))?;
     let mut module_ledger = None;
@@ -885,7 +1071,19 @@ fn validate_dynamic_module_output(
     if candidate.version()? != version || source.version()? != version {
         return Err(fail("요청 모듈 ASAR의 앱 버전이 원본과 다릅니다."));
     }
-    let base = compose_verified_selection(source, &source.path, set)?;
+    // Patch 03 is a request-module layer, not a legacy static PatchSet. Build
+    // the shared settings/base composition without forwarding the legacy 03
+    // bit into the static installer; the module ledger is verified below.
+    let selection = PatchSelection::parse_id(&set.id()).map_err(fail)?;
+    let base_changes = crate::bundle_preview::compose_request_selection(
+        source,
+        set,
+        selection.base_patch_set(),
+    )?;
+    let base_changed_file_hashes = base_changes
+        .iter()
+        .map(|(path, bytes)| (path.clone(), format!("{:X}", Sha256::digest(bytes))))
+        .collect::<BTreeMap<_, _>>();
     let hashes = dynamic_changed_file_hashes(state)?;
     let module_paths = dynamic_module_file_paths(state)?;
     let removed = dynamic_removed_files(state)?;
@@ -897,7 +1095,7 @@ fn validate_dynamic_module_output(
         if record.file_paths.is_empty() || record.file_paths.iter().any(|path| !module_paths.contains(path)) {
             return Err(fail("요청 모듈 ledger에 유효한 파일 범위가 없습니다."));
         }
-        let source_slice = artifact_slice(source, &base.changes, &record.file_paths)?;
+        let source_slice = artifact_slice(source, &base_changes, &record.file_paths)?;
         let result_slice = candidate_artifact_slice(&candidate, &record.file_paths)?;
         if source_slice.sha256() != record.source_sha256 || result_slice.sha256() != record.result_sha256 {
             return Err(fail(format!("요청 모듈 {}의 원본 또는 결과 파일 지문이 일치하지 않습니다.", record.id)));
@@ -915,16 +1113,16 @@ fn validate_dynamic_module_output(
             if !candidate.contains(path) || format!("{:X}", Sha256::digest(candidate.read(path)?)) != *expected_hash {
                 return Err(fail(format!("요청 모듈 변경 파일 검증 실패: {path}")));
             }
-            if ledger.is_none() && base.changed_file_hashes.get(path) != Some(expected_hash) {
+            if ledger.is_none() && base_changed_file_hashes.get(path) != Some(expected_hash) {
                 return Err(fail(format!("모듈 원장이 없는 파일 변경은 기본 패치 결과와 일치하지 않습니다: {path}")));
             }
-        } else if base.changed_file_hashes.get(path) != Some(expected_hash)
+        } else if base_changed_file_hashes.get(path) != Some(expected_hash)
             || !candidate.contains(path)
             || format!("{:X}", Sha256::digest(candidate.read(path)?)) != *expected_hash {
             return Err(fail(format!("기본 패치 변경 파일 지문이 일치하지 않습니다: {path}")));
         }
     }
-    for (path, digest) in &base.changed_file_hashes {
+    for (path, digest) in &base_changed_file_hashes {
         if !module_paths.contains(path) && hashes.get(path) != Some(digest) {
             return Err(fail(format!("기본 패치 파일이 요청 모듈 기록에서 누락됐습니다: {path}")));
         }
@@ -1627,7 +1825,7 @@ fn inspect_with_registry(root:&Path, registry: &ModuleRegistry<'_>)->Status {
                 let still_recorded_patch = state["status"] == "APPLIED"
                     && state["patchedSha256"].as_str() == Some(actual.as_str());
                 if !still_recorded_patch && !has_patch_runtime_markers(&archive) {
-                    let compatibility=compatibility_report(&archive);
+                    let compatibility=compatibility_report_with_registry(&archive, registry);
                     if compatibility.iter().any(|item| item.state=="APPLICABLE") {
                         let mut updated=Status::new("UNPATCHED",&version,
                             format!("현재 ASAR가 이전 v{} 기록과 다른 원본 세대입니다. 현재 구조 검사를 다시 수행했고 이전 상태와 백업은 별도로 보존합니다.",
@@ -1656,7 +1854,7 @@ fn inspect_with_registry(root:&Path, registry: &ModuleRegistry<'_>)->Status {
             if state["status"]=="APPLIED"{
                 if actual!=patched {
                     if !has_patch_runtime_markers(&archive) {
-                        let compatibility=compatibility_report(&archive);
+                        let compatibility=compatibility_report_with_registry(&archive, registry);
                         if compatibility.iter().any(|item| item.state=="APPLICABLE") {
                             let mut updated=Status::new("UNPATCHED",&version,
                                 "현재 ASAR가 기록된 원본·패치본과 달라 새 원본 세대로 구조를 다시 검사했습니다. 새 세대는 자동 적용하지 않습니다.")
@@ -1684,7 +1882,7 @@ fn inspect_with_registry(root:&Path, registry: &ModuleRegistry<'_>)->Status {
                         return Ok(Status::new(status, &version, reason)
                             .with_composition(recorded_set)
                             .with_revision_id(plan.revision_id)
-                            .with_compatibility(compatibility_report(&source)));
+                            .with_compatibility(compatibility_report_with_registry(&source, registry)));
                     }
                     let revision = recorded_revision(&state, composition)?;
                     let latest = patch_set::latest_installable_revision_for(
@@ -1692,7 +1890,7 @@ fn inspect_with_registry(root:&Path, registry: &ModuleRegistry<'_>)->Status {
                         &version,
                         original,
                     );
-                    let compatibility = compatibility_report(&Archive::open(&backup)?);
+                    let compatibility = compatibility_report_with_registry(&Archive::open(&backup)?, registry);
                     let structural_refresh_available = structurally_refreshable(composition, &compatibility);
                     let update_available = structural_refresh_available
                         || (patch_set::new_install_allowed(composition)
@@ -1735,7 +1933,7 @@ fn inspect_with_registry(root:&Path, registry: &ModuleRegistry<'_>)->Status {
             if state["status"]=="UNPATCHED" {
                 if actual!=original {
                     if !has_patch_runtime_markers(&archive) {
-                        let compatibility=compatibility_report(&archive);
+                        let compatibility=compatibility_report_with_registry(&archive, registry);
                         if compatibility.iter().any(|item| item.state=="APPLICABLE") {
                             let mut updated=Status::new("UNPATCHED",&version,
                                 "수동 해제 기록 뒤 새 원본 SHA-256 세대를 감지했습니다. 저장된 설정에 따라 자동 재적용하지 않고 현재 구조만 판정했습니다.")
@@ -1765,7 +1963,7 @@ fn inspect_with_registry(root:&Path, registry: &ModuleRegistry<'_>)->Status {
                 if is_dynamic_record(&state) {
                     item.revision_id = state["revisionId"].as_str().map(str::to_owned);
                 }
-                item.compatibility=compatibility_report(&archive);
+                item.compatibility=compatibility_report_with_registry(&archive, registry);
                 return Ok(item);
             }
             return Ok(Status::new("PARTIAL_OR_UNKNOWN",&version,"패치 기록 상태 값이 올바르지 않습니다."));
@@ -1773,7 +1971,7 @@ fn inspect_with_registry(root:&Path, registry: &ModuleRegistry<'_>)->Status {
         if has_patch_runtime_markers(&archive) {
             return Ok(Status::new("PARTIAL_OR_UNKNOWN",&version,"기존 패치 모듈은 있으나 검증된 패치 기록이 없습니다."));
         }
-        let compatibility=compatibility_report(&archive);
+        let compatibility=compatibility_report_with_registry(&archive, registry);
         if compatibility.iter().any(|item| item.state=="APPLICABLE") {
             Ok(Status::new("UNPATCHED",&version,
                 "앱 식별과 ASAR 구조를 확인했습니다. 각 조합의 패치 연결 호환 상태를 검사했습니다.")
@@ -1785,10 +1983,46 @@ fn inspect_with_registry(root:&Path, registry: &ModuleRegistry<'_>)->Status {
             Ok(Status::new("UNSUPPORTED",&version,reason).with_compatibility(compatibility))
         }
     })();
-    match result {
+    let mut status = match result {
         Ok(value)=>value,
         Err(err)=>Status::new("PARTIAL_OR_UNKNOWN","",err.to_string()),
+    };
+    if let Ok(root) = installed_root(root) {
+        let state = read_state(&root).ok().flatten();
+        let ledger = state.as_ref().and_then(|record| module_ledger_from_state(record).ok().flatten());
+        let active_request_modules = state.as_ref().is_some_and(|record| {
+            is_dynamic_record(record)
+                && (record["moduleLedger"].is_object()
+                    || record["officiallySolvedModules"].as_array().is_some_and(|ids| !ids.is_empty()))
+        });
+        let archive_path = state.as_ref().and_then(|record| {
+            (record["status"] == "APPLIED"
+                && record["patchedSha256"].as_str().is_some_and(|digest| {
+                    sha(&archive_path(&root)).ok().as_deref() == Some(digest)
+                }))
+                .then(|| backup_for_state(&root, record).ok())
+                .flatten()
+        }).unwrap_or_else(|| archive_path(&root));
+        if let Ok(archive) = Archive::open(&archive_path) {
+            let module_request_set = PatchSet::parse_id("03").expect("static request-set id");
+            let base = None;
+            if let Ok((modules, _)) = request_module_statuses_for_source(
+                &archive, module_request_set, base, registry, ledger.as_ref(),
+            ) {
+                let requested_module_ids = state.as_ref().and_then(|record| {
+                    let mut ids = module_ledger_from_state(record).ok().flatten()
+                        .map(|ledger| ledger.records.keys().cloned().collect::<BTreeSet<_>>())
+                        .unwrap_or_default();
+                    if let Ok(excluded) = dynamic_officially_solved_modules(record) {
+                        ids.extend(excluded);
+                    }
+                    Some(ids)
+                }).unwrap_or_default();
+                status = status.with_request_modules(modules, active_request_modules, requested_module_ids);
+            }
+        }
     }
+    status
 }
 
 fn ensure_state_dir(root:&Path)->Result<PathBuf>{
@@ -1987,6 +2221,40 @@ pub fn apply_selection(root: &Path, set: PatchSet, manual: bool) -> Result<Statu
     )
 }
 
+/// Apply the manager's user selection. Selection bit 03 means verified
+/// Patch03 request modules; it is never forwarded to the legacy static Flix
+/// installer. `None` chooses every currently applicable registered module.
+pub fn apply_patch_selection(
+    root: &Path,
+    selection: PatchSelection,
+    manual: bool,
+    selected_modules: Option<&BTreeSet<String>>,
+) -> Result<Status> {
+    let set = selection.as_patch_set()
+        .ok_or_else(|| fail("적용할 패치 구성이 선택되지 않았습니다."))?;
+    let registry = patch03_registry::production_registry();
+    let module_ids = if selection.contains(PatchId::DoubleSpeedBuffering) {
+        let ids = if let Some(selected) = selected_modules {
+            selected.clone()
+        } else {
+            let status = inspect_with_registry(root, &registry);
+            default_request_module_ids(&status.request_modules)
+        };
+        if ids.is_empty() {
+            return Err(fail("현재 원본에서 선택 가능한 Patch 03 수정 모듈이 없습니다."));
+        }
+        ids
+    } else {
+        if selected_modules.is_some_and(|selected| !selected.is_empty()) {
+            return Err(fail("Patch 03을 선택하지 않은 구성에는 수정 모듈을 포함할 수 없습니다."));
+        }
+        BTreeSet::new()
+    };
+    apply_selection_with_request_modules(
+        root, set, manual, &registry, &module_ids, &BTreeMap::new(),
+    )
+}
+
 /// Apply Patch 01/02 and verified Patch 03 modules as one generated ASAR
 /// through the same pending journal, original-generation backup and atomic
 /// rename. The legacy PatchSet 03 remains independent from module selection.
@@ -1999,9 +2267,9 @@ pub fn apply_selection_with_request_modules(
     evidence: &BTreeMap<String, ModuleEvidence>,
 ) -> Result<Status> {
     let root = installed_root(root)?;
-    if !patch_set::new_install_allowed(set) {
+    if set.contains(PatchId::DoubleSpeedBuffering) && module_selection.is_empty() {
         return Err(fail(
-            "03 포함 조합의 신규 적용은 보류 중입니다. 기존 적용본은 해제하거나 01·02 지원 조합으로 변경할 수 있습니다.",
+            "Patch 03을 선택했지만 적용할 수정 모듈이 선택되지 않았습니다.",
         ));
     }
     let current = inspect_with_registry(&root, registry);
@@ -2020,15 +2288,33 @@ pub fn apply_selection_with_request_modules(
             return Err(fail("현재 설치 ASAR가 기존 적용 기록과 다릅니다. 조합 전환을 중단했습니다."));
         }
     }
-    let compatibility = current.compatibility.iter().find(|item| item.composition_id == set.id());
-    if !compatibility.is_some_and(|item| item.state == "APPLICABLE") {
-        let reason = compatibility.map(|item| item.reason.as_str())
-            .unwrap_or("현재 ASAR에서 선택 조합의 구조 호환 판정을 찾을 수 없습니다.");
-        return Err(fail(format!("선택한 조합 {}을 적용할 수 없습니다: {reason}", set.id())));
-    }
-    // The source hash is calculated again from the original bytes selected for
-    // this transaction. Registration history is informational; compatibility
-    // is decided from the actual unique anchors and generated output.
+    // Compatibility rows shown by inspect describe the default set of modules.
+    // A user may choose a valid subset in the manager, so validate that exact
+    // selection against the same verified source the transaction will use.
+    let state = read_state(&root)?;
+    let source_file = if matches!(current.status.as_str(), "APPLIED" | "REVISION_UPDATE_AVAILABLE") {
+        let state = state.as_ref().ok_or_else(|| fail("기존 적용 기록이 없습니다."))?;
+        let source = backup_for_state(&root, state)?;
+        if sha(&source)? != state["originalSha256"].as_str().unwrap_or("") {
+            return Err(fail("선택 조합의 원본 백업 SHA-256 검증에 실패했습니다."));
+        }
+        source
+    } else {
+        archive_file
+    };
+    let previous_ledger = state.as_ref().map(module_ledger_from_state).transpose()?.flatten();
+    let source = Archive::open(&source_file)?;
+    compose_verified_selection_with_modules(
+        &source,
+        &source_file,
+        set,
+        registry,
+        module_selection,
+        evidence,
+        previous_ledger.as_ref(),
+    )?;
+    // The generation identity is recalculated from the actual source and the
+    // selected modules; registration history is not an install authorization.
     let _ = installed_sha;
     install_verified_selection_with_modules(&root, set, manual, registry, module_selection, evidence)
 }
@@ -2146,6 +2432,9 @@ pub fn review_recovery_with_registry(root: &Path, registry: &ModuleRegistry<'_>)
             recovery_available: true,
             manually_uninstalled: false,
             compatibility: Vec::new(),
+            request_modules: Vec::new(),
+            request_module_composition: false,
+            requested_module_ids: BTreeSet::new(),
         });
     }
     let mode=if current_sha==patched {"APPLIED"} else if current_sha==original {"UNPATCHED"} else {
@@ -2186,7 +2475,8 @@ pub fn review_recovery_with_registry(root: &Path, registry: &ModuleRegistry<'_>)
         reason:format!("검증된 복구 기록입니다. 현재 ASAR는 {mode} 상태입니다. 확인된 임시 파일이 있으면 해당 작업의 해시 검증 후에만 정리합니다."),
         composition_id: recorded_composition(&pending)?.map(|set| set.id()),
         revision_id: None,
-        recovery_available:true, manually_uninstalled:mode=="UNPATCHED", compatibility:Vec::new() })
+        recovery_available:true, manually_uninstalled:mode=="UNPATCHED", compatibility:Vec::new(),
+        request_modules:Vec::new(), request_module_composition:false, requested_module_ids:BTreeSet::new() })
 }
 
 pub fn recover(root: &Path) -> Result<Status> {
@@ -2484,6 +2774,7 @@ mod versionless_tests {
             reproduction_conditions: vec!["공식 원본을 복제한 격리 fixture에서 module transaction을 실행합니다.".into()],
             changed_files,
             applicability_conditions: vec!["등록된 구조 anchor가 원본에서 정확히 한 번 일치합니다.".into()],
+            performance_evidence: Vec::new(),
             pre_verification: vec!["공식 원본 fixture와 격리 프로필 sentinel을 기록합니다.".into()],
             post_verification: vec!["생성 결과, ledger, 복구와 원본 복원을 검사합니다.".into()],
             official_resolution_criteria: vec!["실제 대상 anchor와 acceptance 검사가 모두 통과하면 제외합니다.".into()],
@@ -2534,6 +2825,17 @@ mod versionless_tests {
         fn manifest(&self) -> &ModuleManifest { &self.manifest }
         fn file_scope(&self) -> Vec<String> {
             transaction_module_file_scope()
+        }
+        fn inspect_source(&self, source: &ModuleArtifact) -> ModuleEvidence {
+            let occurrences = source.files.get("src/app.js")
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .map_or(0, |text| text.matches("transaction-module\n").count());
+            ModuleEvidence {
+                issue_reproduced: occurrences == 1,
+                source_structure_inspected: true,
+                anchor_occurrences: BTreeMap::from([("src/app.js:transaction-module".into(), occurrences)]),
+                ..ModuleEvidence::default()
+            }
         }
         fn preview(&self, source: &ModuleArtifact) -> std::result::Result<ModuleArtifact, String> {
             if self.fail_preview { return Err("test preview failure".into()); }
@@ -2596,6 +2898,17 @@ mod versionless_tests {
         fn manifest(&self) -> &ModuleManifest { &self.manifest }
         fn file_scope(&self) -> Vec<String> {
             vec!["resources/dino-module/dependent.txt".into()]
+        }
+        fn inspect_source(&self, source: &ModuleArtifact) -> ModuleEvidence {
+            let occurrences = source.files.get("src/app.js")
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .map_or(0, |text| text.matches("transaction-module\n").count());
+            ModuleEvidence {
+                issue_reproduced: occurrences == 1,
+                source_structure_inspected: true,
+                anchor_occurrences: BTreeMap::from([("src/app.js:transaction-module".into(), occurrences)]),
+                ..ModuleEvidence::default()
+            }
         }
         fn preview(&self, source: &ModuleArtifact) -> std::result::Result<ModuleArtifact, String> {
             if self.fail_preview { return Err("dependent module preview failure".into()); }
@@ -2738,6 +3051,197 @@ mod versionless_tests {
     }
 
     #[test]
+    fn patch03_module_only_and_all_supported_combinations_share_one_transaction() -> Result<()> {
+        let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
+        let base = env::temp_dir().join(format!(
+            "dino-patch03-seven-combinations-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let install = base.join("install-copy");
+        let resources = install.join("resources");
+        let profile = base.join("isolated-appdata");
+        fs::create_dir_all(&resources)?;
+        fs::create_dir_all(&profile)?;
+        fs::write(install.join("LilacAnime.exe"), b"isolated transaction fixture only")?;
+        let archive = resources.join("app.asar");
+        let sentinel = profile.join("profile-sentinel.json");
+        let sentinel_bytes = br#"{"keep":"patch03-seven-combinations"}"#;
+        fs::write(&sentinel, sentinel_bytes)?;
+        let result = (|| -> Result<()> {
+            let raw = base.join("official-base.asar");
+            let source = base.join("official-with-module-anchor.asar");
+            fixture(&raw, "0.5.999", false)?;
+            let mut setup_files = BTreeMap::from([
+                ("src/theme.css".into(), b".theme{color:white}\n".to_vec()),
+                ("resources/dino-module/remove.txt".into(), b"official resource".to_vec()),
+                ("resources/dino-module/replace.txt".into(), b"original resource".to_vec()),
+            ]);
+            let mut app = String::from_utf8(Archive::open(&raw)?.read("src/app.js")?)
+                .map_err(|error| fail(error.to_string()))?;
+            app.push_str("\n// transaction-module\n");
+            setup_files.insert("src/app.js".into(), app.into_bytes());
+            Archive::open(&raw)?.write_modified(&source, &setup_files)?;
+            fs::copy(&source, &archive)?;
+            let original = sha(&archive)?;
+            let previous_appdata = RestoreAppData(env::var_os("APPDATA"));
+            env::set_var("APPDATA", &profile);
+            let outcome = (|| -> Result<()> {
+                let install = installed_root(&install)?;
+                let primary = TransactionModule::new();
+                let dependent = DependentTransactionModule::new();
+                let registry = ModuleRegistry::new(vec![&primary, &dependent])
+                    .map_err(|error| fail(error.to_string()))?;
+                let selected_modules = BTreeSet::from([
+                    primary.manifest.id.clone(),
+                    dependent.manifest.id.clone(),
+                ]);
+                let evidence = selected_modules.iter().map(|id| {
+                    (id.clone(), ModuleEvidence {
+                        issue_reproduced: true,
+                        anchor_occurrences: BTreeMap::from([("src/app.js:transaction-module".into(), 1)]),
+                        ..ModuleEvidence::default()
+                    })
+                }).collect::<BTreeMap<_, _>>();
+
+                for (id, feature_flags) in [
+                    ("03", [false, false, true]),
+                    ("01+03", [true, false, true]),
+                    ("01+02+03", [true, true, true]),
+                    ("02+03", [false, true, true]),
+                ] {
+                    let set = PatchSet::parse_id(id).map_err(fail)?;
+                    let installed = apply_selection_with_request_modules(
+                        &install, set, true, &registry, &selected_modules, &evidence,
+                    )?;
+                    assert_eq!(installed.status, "APPLIED", "{id}: {}", installed.reason);
+                    let patched = Archive::open(&archive)?;
+                    let html = String::from_utf8(patched.read("src/index.html")?)
+                        .map_err(|error| fail(error.to_string()))?;
+                    for (feature, expected) in ["01", "02", "03"].into_iter().zip(feature_flags) {
+                        assert_eq!(html.contains(&format!("data-patch{feature}=\"true\"")), expected,
+                            "Patch {feature} feature marker for {id}");
+                    }
+                    assert!(html.contains(&format!("data-dino-composition=\"{id}\"")));
+                    assert!(html.contains("data-dino-legacy-double-speed=\"false\""));
+                    let state = read_state(&install)?.ok_or_else(|| fail("dynamic state missing"))?;
+                    assert_eq!(dynamic_record_composition(&state)?.id(), id);
+                    let ledger = ModuleLedger::from_json(&state["moduleLedger"])
+                        .map_err(|error| fail(error.to_string()))?;
+                    assert_eq!(ledger.records.len(), 2);
+                    assert_eq!(fs::read(&sentinel)?, sentinel_bytes);
+                }
+
+                for id in ["01+02", "01", "02"] {
+                    let set = PatchSet::parse_id(id).map_err(fail)?;
+                    let installed = apply_selection_with_request_modules(
+                        &install, set, true, &registry, &BTreeSet::new(), &BTreeMap::new(),
+                    )?;
+                    assert_eq!(installed.status, "APPLIED", "{id}: {}", installed.reason);
+                    let patched = Archive::open(&archive)?;
+                    let html = String::from_utf8(patched.read("src/index.html")?)
+                        .map_err(|error| fail(error.to_string()))?;
+                    assert!(html.contains(&format!("data-dino-composition=\"{id}\"")));
+                    assert!(html.contains("data-patch03=\"false\""));
+                    let state = read_state(&install)?.ok_or_else(|| fail("static composition state missing"))?;
+                    assert!(state["moduleLedger"].is_null(), "{id} must remove active request modules");
+                    assert_eq!(fs::read(&sentinel)?, sentinel_bytes);
+                }
+
+                let same = apply_selection_with_request_modules(
+                    &install,
+                    PatchSet::parse_id("02").map_err(fail)?,
+                    true,
+                    &registry,
+                    &BTreeSet::new(),
+                    &BTreeMap::new(),
+                )?;
+                assert_eq!(same.status, "ALREADY_APPLIED");
+                assert_eq!(uninstall_with_registry(&install, &registry)?.status, "UNPATCHED");
+                assert_eq!(sha(&archive)?, original);
+                assert_eq!(fs::read(&sentinel)?, sentinel_bytes);
+                Ok(())
+            })();
+            drop(previous_appdata);
+            outcome
+        })();
+        let _ = fs::remove_dir_all(&base);
+        result
+    }
+
+    #[test]
+    fn patch03_selected_subset_is_preflighted_instead_of_requiring_default_all_modules() -> Result<()> {
+        let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
+        let base = env::temp_dir().join(format!(
+            "dino-patch03-selected-subset-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let install = base.join("install-copy");
+        let resources = install.join("resources");
+        let profile = base.join("isolated-appdata");
+        fs::create_dir_all(&resources)?;
+        fs::create_dir_all(&profile)?;
+        fs::write(install.join("LilacAnime.exe"), b"isolated transaction fixture only")?;
+        let archive = resources.join("app.asar");
+        let result = (|| -> Result<()> {
+            let raw = base.join("official-base.asar");
+            let source = base.join("official-with-module-anchor.asar");
+            fixture(&raw, "0.5.999", false)?;
+            let mut app = String::from_utf8(Archive::open(&raw)?.read("src/app.js")?)
+                .map_err(|error| fail(error.to_string()))?;
+            app.push_str("\n// transaction-module\n");
+            Archive::open(&raw)?.write_modified(&source, &BTreeMap::from([
+                ("src/app.js".into(), app.into_bytes()),
+                ("src/theme.css".into(), b".theme{color:white}\n".to_vec()),
+                ("resources/dino-module/remove.txt".into(), b"official resource".to_vec()),
+                ("resources/dino-module/replace.txt".into(), b"original resource".to_vec()),
+            ]))?;
+            fs::copy(&source, &archive)?;
+            let original_sha = sha(&archive)?;
+            let previous_appdata = RestoreAppData(env::var_os("APPDATA"));
+            env::set_var("APPDATA", &profile);
+            let outcome = (|| -> Result<()> {
+                let install = installed_root(&install)?;
+                let primary = TransactionModule::new();
+                let mut conflicting = TransactionModule::new();
+                conflicting.manifest.id = "dino.patch03.module.transaction-conflict-fixture".into();
+                conflicting.manifest.title = "격리 충돌 모듈 검사".into();
+                conflicting.manifest.order = 2;
+                conflicting.manifest.conflicts = vec![primary.manifest.id.clone()];
+                let registry = ModuleRegistry::new(vec![&primary, &conflicting])
+                    .map_err(|error| fail(error.to_string()))?;
+                let checked = inspect_with_registry(&install, &registry);
+                let default_patch03 = checked.compatibility.iter()
+                    .find(|item| item.composition_id == "03")
+                    .ok_or_else(|| fail("Patch 03 기본 모듈 호환 검사가 없습니다."))?;
+                assert_eq!(default_patch03.state, "INCOMPATIBLE");
+                let selected = BTreeSet::from([primary.manifest.id.clone()]);
+                let applied = apply_selection_with_request_modules(
+                    &install,
+                    PatchSet::parse_id("03").map_err(fail)?,
+                    true,
+                    &registry,
+                    &selected,
+                    &BTreeMap::new(),
+                )?;
+                assert_eq!(applied.status, "APPLIED", "{}", applied.reason);
+                let state = read_state(&install)?.ok_or_else(|| fail("selected module state missing"))?;
+                let ledger = ModuleLedger::from_json(&state["moduleLedger"])
+                    .map_err(|error| fail(error.to_string()))?;
+                assert_eq!(ledger.records.keys().cloned().collect::<BTreeSet<_>>(), selected);
+                assert_eq!(uninstall_with_registry(&install, &registry)?.status, "UNPATCHED");
+                assert_eq!(sha(&archive)?, original_sha);
+                Ok(())
+            })();
+            drop(previous_appdata);
+            outcome
+        })();
+        let _ = fs::remove_dir_all(&base);
+        result
+    }
+
+    #[test]
     #[ignore = "requires the locally preserved official v0.5.67 ASAR; run explicitly for the production module smoke"]
     fn production_patch03_module_applies_and_restores_through_shared_transaction_on_official_copy() -> Result<()> {
         let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
@@ -2780,39 +3284,74 @@ mod versionless_tests {
                     .as_str()
                     .ok_or_else(|| fail("운영 모듈 ID가 없습니다."))?
                     .to_owned();
-                let applied = apply_selection_with_request_modules(
+                for (set_id, expect_patch01, expect_patch02) in [
+                    ("03", false, false),
+                    ("01+03", true, false),
+                    ("01+02+03", true, true),
+                    ("02+03", false, true),
+                ] {
+                    let applied = apply_selection_with_request_modules(
+                        &install,
+                        PatchSet::parse_id(set_id).map_err(fail)?,
+                        true,
+                        &registry,
+                        &BTreeSet::from([module_id.clone()]),
+                        &BTreeMap::new(),
+                    )?;
+                    assert_eq!(applied.status, "APPLIED", "{set_id}: {}", applied.reason);
+                    let patched = Archive::open(&archive)?;
+                    let html = String::from_utf8(patched.read("src/index.html")?)
+                        .map_err(|error| fail(error.to_string()))?;
+                    assert_eq!(html.contains("data-patch01=\"true\""), expect_patch01, "{set_id} Patch 01 marker");
+                    assert_eq!(html.contains("data-patch02=\"true\""), expect_patch02, "{set_id} Patch 02 marker");
+                    assert!(html.contains("data-patch03=\"true\""), "{set_id} Patch 03 marker");
+                    assert!(html.contains(&format!("data-dino-composition=\"{set_id}\"")));
+                    let player = String::from_utf8(patched.read("src/player.js")?)
+                        .map_err(|error| fail(error.to_string()))?;
+                    assert!(player.contains("if (root.nodeType === 1 && root.matches(selector)) mark(root);"));
+                    assert!(player.contains("makeRemoteFocusable(node);"));
+                    assert!(!player.contains("makeRemoteFocusable(node.parentElement || node)"));
+                    assert_eq!(patched.contains("electron/adult-catalog-metadata.cjs"), expect_patch02);
+                    assert_eq!(patched.contains("src/integrated-search.js"), expect_patch01);
+                    let installed_sha = sha(&archive)?;
+                    assert_ne!(installed_sha, original_sha);
+                    let settings = String::from_utf8(patched.read("src/dino-settings.js")?)
+                        .map_err(|error| fail(error.to_string()))?;
+                    assert_eq!(settings.matches(&module_id).count(), 1);
+                    assert!(settings.contains("performanceEvidence: '합성 DOM에서 전체 형제 후보 방문"));
+
+                    let state = read_state(&install)?.ok_or_else(|| fail("적용 상태 기록이 없습니다."))?;
+                    assert_eq!(state["originalSha256"].as_str(), Some(original_sha.as_str()));
+                    assert_eq!(state["patchedSha256"].as_str(), Some(installed_sha.as_str()));
+                    assert_eq!(dynamic_record_composition(&state)?.id(), set_id);
+                    let ledger = ModuleLedger::from_json(&state["moduleLedger"])
+                        .map_err(|error| fail(error.to_string()))?;
+                    assert_eq!(ledger.records.len(), 1);
+                    assert_eq!(ledger.records[&module_id].revision, 1);
+                    assert_eq!(ledger.records[&module_id].file_paths.len(), 2);
+                    assert_eq!(fs::read(&sentinel)?, br#"{"keep":"patch03-production-module-test"}"#);
+                    println!("Patch 03 official-copy {set_id} ASAR SHA-256: {installed_sha}");
+                }
+
+                let static_only = apply_selection_with_request_modules(
                     &install,
-                    PatchSet::parse_id("01+02").map_err(fail)?,
+                    PatchSet::parse_id("02").map_err(fail)?,
                     true,
                     &registry,
-                    &BTreeSet::from([module_id.clone()]),
+                    &BTreeSet::new(),
                     &BTreeMap::new(),
                 )?;
-                assert_eq!(applied.status, "APPLIED", "{}", applied.reason);
+                assert_eq!(static_only.status, "APPLIED", "{}", static_only.reason);
                 let patched = Archive::open(&archive)?;
-                let player = String::from_utf8(patched.read("src/player.js")?)
+                let html = String::from_utf8(patched.read("src/index.html")?)
                     .map_err(|error| fail(error.to_string()))?;
-                assert!(player.contains("if (root.nodeType === 1 && root.matches(selector)) mark(root);"));
-                assert!(player.contains("makeRemoteFocusable(node);"));
-                assert!(!player.contains("makeRemoteFocusable(node.parentElement || node)"));
+                assert!(html.contains("data-patch02=\"true\""));
+                assert!(html.contains("data-patch03=\"false\""));
                 assert!(patched.contains("electron/adult-catalog-metadata.cjs"));
-                assert!(patched.contains("src/integrated-search.js"));
-                let installed_sha = sha(&archive)?;
-                assert_ne!(installed_sha, original_sha);
-                let settings = String::from_utf8(patched.read("src/dino-settings.js")?)
-                    .map_err(|error| fail(error.to_string()))?;
-                assert_eq!(settings.matches(&module_id).count(), 1);
-
-                let state = read_state(&install)?.ok_or_else(|| fail("적용 상태 기록이 없습니다."))?;
-                assert_eq!(state["originalSha256"].as_str(), Some(original_sha.as_str()));
-                assert_eq!(state["patchedSha256"].as_str(), Some(installed_sha.as_str()));
-                let ledger = ModuleLedger::from_json(&state["moduleLedger"])
-                    .map_err(|error| fail(error.to_string()))?;
-                assert_eq!(ledger.records.len(), 1);
-                assert_eq!(ledger.records[&module_id].revision, 1);
-                assert_eq!(ledger.records[&module_id].file_paths.len(), 2);
+                assert!(!patched.contains("src/integrated-search.js"));
+                let state = read_state(&install)?.ok_or_else(|| fail("static-only state missing"))?;
+                assert!(state["moduleLedger"].is_null());
                 assert_eq!(fs::read(&sentinel)?, br#"{"keep":"patch03-production-module-test"}"#);
-                println!("Patch 03 isolated 01+02 ASAR SHA-256: {installed_sha}");
 
                 assert_eq!(uninstall_with_registry(&install, &registry)?.status, "UNPATCHED");
                 assert_eq!(sha(&archive)?, original_sha);
@@ -2924,8 +3463,8 @@ mod versionless_tests {
         }];
         assert!(!structurally_refreshable(set, &incompatible));
 
-        let paused = PatchSet::parse_id("03").expect("known patch set");
-        assert!(!structurally_refreshable(paused, &compatibility));
+        let request_modules = PatchSet::parse_id("03").expect("known request-module selection");
+        assert!(!structurally_refreshable(request_modules, &compatibility));
     }
 
     #[test]
@@ -3085,6 +3624,9 @@ mod versionless_tests {
         append_missing(&mut html, &[
             "</head>", "        <button class=\"nav\" data-view=\"search\"",
             "      <section id=\"historyView\"",
+            "<button type=\"button\" role=\"tab\" data-settings-tab=\"about\"",
+            "<section class=\"settings-group update-group\" data-settings-pane=\"about\"",
+            "<script src=\"app.js\"></script>",
         ]);
         if broken {html=html.replace("<script src=\"app.js\"></script>","<script src=\"new-app.js\"></script>");}
         let html=html.into_bytes();
@@ -3472,7 +4014,7 @@ mod versionless_tests {
         for id in unsupported {
             let set = PatchSet::parse_id(id).map_err(fail)?;
             let error = apply_selection(&base, set, true).expect_err("new Patch 03 install must be blocked");
-            assert!(error.to_string().contains("03 포함 조합의 신규 적용은 보류"), "{id}: {error}");
+            assert!(error.to_string().contains("적용할 수정 모듈이 선택되지 않았습니다"), "{id}: {error}");
             assert_eq!(fs::read(&archive)?, archive_before, "{id} must not change app.asar");
             assert_eq!(
                 fs::read_dir(&resources)?.count(),

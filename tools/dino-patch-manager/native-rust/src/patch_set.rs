@@ -524,7 +524,11 @@ impl PatchId {
         match self {
             Self::IntegratedSearchProviderSwitch => "통합 검색·공급원 전환",
             Self::AdultOnlyTab => "야애니 전용 탭",
-            Self::DoubleSpeedBuffering => "스트리밍 요청 최적화",
+            // In PatchSelection this slot represents the new request-module
+            // feature. PatchSet keeps the legacy Flix meaning for historical
+            // records; callers must not pass this selection to the legacy
+            // apply/export APIs.
+            Self::DoubleSpeedBuffering => "공식 앱 수정 모듈",
         }
     }
 
@@ -535,7 +539,7 @@ impl PatchId {
             }
             Self::AdultOnlyTab => "검증된 v0.5.65 조합에서 선택 적용할 수 있습니다.",
             Self::DoubleSpeedBuffering => {
-                "과거 Flix 최적화 설치 기록을 인식·해제·복원하는 항목입니다. 요청 기반 신규 03 모듈은 아직 없으며, 별도 검증 전까지 신규 적용은 보류합니다."
+                "검증된 공식 LilacAnime 수정 모듈을 공통 트랜잭션으로 적용합니다. 과거 Flix/DoubleSpeedBuffering 기록은 별도 식별자로 보존합니다."
             }
         }
     }
@@ -573,7 +577,7 @@ pub const PATCH_CATALOG: [PatchDefinition; 3] = [
         id: PatchId::DoubleSpeedBuffering,
         display_name: PatchId::DoubleSpeedBuffering.display_name(),
         description: PatchId::DoubleSpeedBuffering.description(),
-        availability: FeatureAvailability::NewInstallPaused,
+        availability: FeatureAvailability::ManagerSelectable,
     },
 ];
 
@@ -731,13 +735,22 @@ impl PatchSelection {
     }
 
     pub fn manager_install_supported(self) -> bool {
-        self.as_patch_set().is_some_and(|set| {
-            combination_capability(set).manager_install == ManagerInstallSupport::Supported
-        })
+        // PatchSelection bit 03 means the new request-module feature. Legacy
+        // PatchSet capability records remain unchanged and are never used to
+        // authorize a manager PatchSelection.
+        !self.is_empty()
     }
 
     pub fn as_patch_set(self) -> Option<PatchSet> {
         (!self.is_empty()).then_some(PatchSet(self.0))
+    }
+
+    /// The legacy PatchSet containing only static Patch 01/02 code for this
+    /// new manager selection. Patch 03 request modules are applied separately
+    /// by the shared structural transaction and never interpreted as Flix.
+    pub const fn base_patch_set(self) -> Option<PatchSet> {
+        let base = self.0 & (Self::PATCH_01 | Self::PATCH_02);
+        if base == 0 { None } else { Some(PatchSet(base)) }
     }
 }
 
@@ -2381,16 +2394,16 @@ mod tests {
         assert_eq!(PATCH_CATALOG.map(|entry| entry.id.code()), ["01", "02", "03"]);
         assert_eq!(
             PATCH_CATALOG.map(|entry| entry.display_name),
-            ["통합 검색·공급원 전환", "야애니 전용 탭", "스트리밍 요청 최적화"]
+            ["통합 검색·공급원 전환", "야애니 전용 탭", "공식 앱 수정 모듈"]
         );
-        assert!(PatchId::DoubleSpeedBuffering.description().contains("과거 Flix 최적화 설치 기록"));
-        assert!(PatchId::DoubleSpeedBuffering.description().contains("요청 기반 신규 03 모듈은 아직 없으며"));
+        assert!(PatchId::DoubleSpeedBuffering.description().contains("과거 Flix/DoubleSpeedBuffering 기록"));
+        assert!(PatchId::DoubleSpeedBuffering.description().contains("공통 트랜잭션"));
         assert_eq!(
             PATCH_CATALOG.map(|entry| entry.availability),
             [
                 FeatureAvailability::ManagerSelectable,
                 FeatureAvailability::ManagerSelectable,
-                FeatureAvailability::NewInstallPaused,
+                FeatureAvailability::ManagerSelectable,
             ]
         );
     }
@@ -3502,7 +3515,7 @@ mod tests {
     }
 
     #[test]
-    fn patch_selection_install_support_excludes_paused_patch03_compositions() {
+    fn manager_patch03_selection_is_separate_from_legacy_patchset_support() {
         let selection = PatchSelection::DEFAULT
             .with(PatchId::AdultOnlyTab, true)
             .with(PatchId::DoubleSpeedBuffering, true);
@@ -3510,7 +3523,12 @@ mod tests {
         assert!(selection.contains(PatchId::IntegratedSearchProviderSwitch));
         let set = selection.as_patch_set().expect("selection has a patch set");
         assert_eq!(set.id(), "01+02+03");
-        assert!(!selection.manager_install_supported());
+        assert!(selection.manager_install_supported());
+        assert_eq!(selection.base_patch_set().map(|base| base.id()), Some("01+02".into()));
+        let module_only = PatchSelection::parse_id("03").unwrap();
+        assert_eq!(module_only.base_patch_set(), None);
+        assert!(module_only.manager_install_supported());
+        assert!(!new_install_allowed(PatchSet::parse_id("03").unwrap()));
         assert!(PatchSelection::from_ids(&[PatchId::AdultOnlyTab]).unwrap().manager_install_supported());
         assert!(PatchSelection::from_ids(&[
             PatchId::IntegratedSearchProviderSwitch,
