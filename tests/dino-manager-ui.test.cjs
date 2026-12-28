@@ -11,6 +11,26 @@ const read = (relative) => fs.readFileSync(path.join(managerRoot, relative), 'ut
 const themeLevelDb = require(path.join(appRoot, 'theme-leveldb.cjs'));
 const { toExtendedWindowsPath, WINDOWS_EXTENDED_PATH_THRESHOLD } = require(path.join(appRoot, 'windows-path.cjs'));
 
+function withVirtualJunctionFs(junctionPath, targetPath) {
+  const junction = path.resolve(junctionPath).toLocaleLowerCase('en-US');
+  const target = path.resolve(targetPath);
+  const mapJunction = value => path.resolve(value).toLocaleLowerCase('en-US') === junction ? target : value;
+  const originalRealpath = fs.realpathSync;
+  const realpath = function (value, ...args) { return originalRealpath.call(fs, mapJunction(value), ...args); };
+  realpath.native = function (value, ...args) { return originalRealpath.native.call(originalRealpath, mapJunction(value), ...args); };
+  return new Proxy(fs, {
+    get(targetFs, property, receiver) {
+      if (property === 'lstatSync') {
+        return (value, ...args) => path.resolve(value).toLocaleLowerCase('en-US') === junction
+          ? { isDirectory: () => true, isSymbolicLink: () => false }
+          : targetFs.lstatSync(value, ...args);
+      }
+      if (property === 'realpathSync') return realpath;
+      return Reflect.get(targetFs, property, receiver);
+    }
+  });
+}
+
 test('Electron UI retains A layout tokens and lists only the real Dino Patch', () => {
   const html = read('electron-app/index.html');
   const css = read('electron-app/manager.css');
@@ -185,7 +205,8 @@ test('test profile validation rejects relative paths, traversal, and junctions b
   const linkedTarget = path.join(tempRoot, `dino-profile-target-${process.pid}-${Date.now()}`);
   try {
     fs.mkdirSync(linkedTarget);
-    const validatorContext = { fs, path, os: { tmpdir: () => tempRoot }, TEST_MODE: true, TEST_OS_TEMP_ROOT_VALUE: tempRoot };
+    const junction = path.join(scratch, 'junction');
+    const validatorContext = { fs: withVirtualJunctionFs(junction, linkedTarget), path, os: { tmpdir: () => tempRoot }, TEST_MODE: true, TEST_OS_TEMP_ROOT_VALUE: tempRoot };
     const { requireTempChild, resolveTestOsTempRoot } = vm.runInNewContext(`${validators}\n({ requireTempChild, resolveTestOsTempRoot })`, validatorContext);
     assert.equal(resolveTestOsTempRoot().toLocaleLowerCase(), tempRoot.toLocaleLowerCase());
     assert.throws(() => vm.runInNewContext(`${validators}\nresolveTestOsTempRoot()`, { fs, path, os: { tmpdir: () => tempRoot }, TEST_MODE: true, TEST_OS_TEMP_ROOT_VALUE: '' }), /OS Temp 기준 경로가 지정되지 않았습니다/);
@@ -194,8 +215,8 @@ test('test profile validation rejects relative paths, traversal, and junctions b
     assert.equal(fs.existsSync(outside), false);
     assert.throws(() => requireTempChild(outside, 'test profile'), /OS Temp/);
     assert.equal(fs.existsSync(outside), false, 'An invalid external path must not be created before rejection.');
-    const junction = path.join(scratch, 'junction');
-    fs.symlinkSync(linkedTarget, junction, 'junction');
+    // Model the junction through filesystem metadata so the security assertion
+    // runs even when Windows sandbox policy forbids creating a real junction.
     const escapedChild = path.join(junction, 'child');
     assert.throws(() => requireTempChild(escapedChild, 'test profile'), /링크|junction/i);
     assert.equal(fs.existsSync(path.join(linkedTarget, 'child')), false, 'A junction target must not receive files.');

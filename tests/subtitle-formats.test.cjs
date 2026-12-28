@@ -24,6 +24,30 @@ function withFixtureDirectory(run) {
   finally { fs.rmSync(directory, { recursive: true, force: true }); }
 }
 
+function withVirtualJunction(junctionPath, targetPath, run) {
+  const junction = path.resolve(junctionPath);
+  const target = path.resolve(targetPath);
+  const mapPath = value => {
+    const candidate = path.resolve(value);
+    if (candidate.toLocaleLowerCase('en-US') === junction.toLocaleLowerCase('en-US')) return target;
+    const relative = path.relative(junction, candidate);
+    return relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+      ? path.join(target, relative)
+      : value;
+  };
+  const originalRealpath = fs.realpathSync;
+  const originalExists = fs.existsSync;
+  const realpath = function (value, ...args) { return originalRealpath.call(fs, mapPath(value), ...args); };
+  realpath.native = function (value, ...args) { return originalRealpath.native.call(originalRealpath, mapPath(value), ...args); };
+  fs.realpathSync = realpath;
+  fs.existsSync = value => originalExists.call(fs, mapPath(value));
+  try { return run(); }
+  finally {
+    fs.realpathSync = originalRealpath;
+    fs.existsSync = originalExists;
+  }
+}
+
 test('SRT with a UTF-8 BOM keeps Korean cue text and converts comma timestamps', () => {
   withFixtureDirectory(directory => {
     const file = path.join(directory, 'episode.srt');
@@ -139,36 +163,40 @@ test('legacy subtitle migration preserves the old file and retries only inside m
       inside: [{ id: 'managed-old', source: 'kairan', label: 'Kairan', path: oldVtt }],
       outside: [{ id: 'external-old', source: 'user', label: 'User', path: externalVtt }]
     };
+    const junction = path.join(managed, 'redirected');
     let redirectedVtt = null;
     if (process.platform === 'win32') {
-      const junction = path.join(managed, 'redirected'); fs.symlinkSync(outside, junction, 'junction');
       redirectedVtt = path.join(junction, 'episode.vtt');
       data.redirected = [{ id: 'redirected-old', source: 'user', label: 'Redirected', path: redirectedVtt }];
     }
     fs.writeFileSync(storeFile, JSON.stringify(data));
     const app = { getPath: name => name === 'userData' ? userData : directory };
-    const context = vm.createContext({ fs, path, TextDecoder, app });
-    vm.runInContext(mainSource.slice(converterStart, converterEnd), context);
-    const store = new SubtitleStore({ app, reconvert: context.reconvertSubtitle });
-    const [migrated] = store.list('inside'), [keptExternal] = store.list('outside');
-    assert.notEqual(migrated.path, oldVtt);
-    assert.equal(fs.readFileSync(migrated.path, 'utf8').includes('첫 줄\n둘째 줄'), true);
-    assert.deepEqual(fs.readFileSync(oldVtt), oldBytes, 'the legacy converted file remains untouched');
-    assert.deepEqual(fs.readFileSync(sourceSrt), sourceBytes, 'the original subtitle remains untouched');
-    assert.equal(keptExternal.path, externalVtt, 'files outside managed storage are not migrated');
-    assert.deepEqual(fs.readFileSync(externalVtt), oldBytes);
-    if (redirectedVtt) {
-      const [keptRedirected] = store.list('redirected');
-      assert.equal(keptRedirected.path, redirectedVtt, 'a junction cannot redirect migration outside managed storage');
-      assert.deepEqual(fs.readdirSync(outside).sort(), ['episode.srt', 'episode.vtt']);
-    }
-    const saved = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
-    assert.equal(saved.inside[0].converter, 2);
-    assert.equal(saved.inside[0].id, 'managed-old');
-    assert.equal(saved.outside[0].converter, 2);
-    const second = new SubtitleStore({ app, reconvert: context.reconvertSubtitle }).list('inside')[0];
-    assert.equal(second.path, migrated.path, 'a restart reuses the converted file');
-    assert.equal(fs.readdirSync(managed).filter(name => name.includes('.lilac-v2-')).length, 1);
+    const runChecks = () => {
+      const context = vm.createContext({ fs, path, TextDecoder, app });
+      vm.runInContext(mainSource.slice(converterStart, converterEnd), context);
+      const store = new SubtitleStore({ app, reconvert: context.reconvertSubtitle });
+      const [migrated] = store.list('inside'), [keptExternal] = store.list('outside');
+      assert.notEqual(migrated.path, oldVtt);
+      assert.equal(fs.readFileSync(migrated.path, 'utf8').includes('첫 줄\n둘째 줄'), true);
+      assert.deepEqual(fs.readFileSync(oldVtt), oldBytes, 'the legacy converted file remains untouched');
+      assert.deepEqual(fs.readFileSync(sourceSrt), sourceBytes, 'the original subtitle remains untouched');
+      assert.equal(keptExternal.path, externalVtt, 'files outside managed storage are not migrated');
+      assert.deepEqual(fs.readFileSync(externalVtt), oldBytes);
+      if (redirectedVtt) {
+        const [keptRedirected] = store.list('redirected');
+        assert.equal(keptRedirected.path, redirectedVtt, 'a junction cannot redirect migration outside managed storage');
+        assert.deepEqual(fs.readdirSync(outside).sort(), ['episode.srt', 'episode.vtt']);
+      }
+      const saved = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
+      assert.equal(saved.inside[0].converter, 2);
+      assert.equal(saved.inside[0].id, 'managed-old');
+      assert.equal(saved.outside[0].converter, 2);
+      const second = new SubtitleStore({ app, reconvert: context.reconvertSubtitle }).list('inside')[0];
+      assert.equal(second.path, migrated.path, 'a restart reuses the converted file');
+      assert.equal(fs.readdirSync(managed).filter(name => name.includes('.lilac-v2-')).length, 1);
+    };
+    if (redirectedVtt) withVirtualJunction(junction, outside, runChecks);
+    else runChecks();
   });
 });
 
@@ -209,10 +237,12 @@ test('removing saved subtitles preserves similarly prefixed user files and clean
     assert.equal(store.remove('user-episode', userEntry.id), true);
     assert.equal(fs.readFileSync(userFile, 'utf8'), 'user data', 'a sibling prefix is outside managed storage');
     if (process.platform === 'win32') {
-      const junction = path.join(managed, 'redirected'); fs.symlinkSync(backup, junction, 'junction');
-      const redirectedEntry = store.save('redirected-user', { source: 'user', path: path.join(junction, path.basename(userFile)) });
-      assert.equal(store.remove('redirected-user', redirectedEntry.id), true);
-      assert.equal(fs.readFileSync(userFile, 'utf8'), 'user data', 'a junction cannot redirect deletion outside managed storage');
+      const junction = path.join(managed, 'redirected');
+      withVirtualJunction(junction, backup, () => {
+        const redirectedEntry = store.save('redirected-user', { source: 'user', path: path.join(junction, path.basename(userFile)) });
+        assert.equal(store.remove('redirected-user', redirectedEntry.id), true);
+        assert.equal(fs.readFileSync(userFile, 'utf8'), 'user data', 'a junction cannot redirect deletion outside managed storage');
+      });
     }
 
     const managedFile = path.join(managed, 'download.vtt'); fs.writeFileSync(managedFile, 'managed data');
