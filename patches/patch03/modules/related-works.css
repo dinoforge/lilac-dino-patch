@@ -1,0 +1,46 @@
+#relatedBlock.dino-patch03-related-works {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(14px, 2.4vw, 22px);
+  min-width: 0;
+}
+
+#relatedBlock.dino-patch03-related-works > .related-group {
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line, #2e2e2e);
+}
+
+#relatedBlock.dino-patch03-related-works > .related-group > h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 10px;
+  color: var(--text, #f0edf6);
+  font-size: clamp(14px, 1.8vw, 17px);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+#relatedBlock.dino-patch03-related-works > .related-group[data-relation-type="SEQUEL"] > h3 {
+  color: var(--lilac, #c8a2c8);
+}
+
+#relatedBlock.dino-patch03-related-works .poster-rail {
+  grid-auto-columns: minmax(132px, 156px);
+  gap: 12px;
+  scroll-padding-inline: 4px;
+}
+
+#relatedBlock.dino-patch03-related-works .poster-rail:focus-visible,
+#relatedBlock.dino-patch03-related-works .anime-card:focus-visible {
+  outline: 2px solid var(--lilac, #c8a2c8);
+  outline-offset: 3px;
+}
+
+@media (max-width: 680px) {
+  #relatedBlock.dino-patch03-related-works .poster-rail {
+    grid-auto-columns: minmax(118px, 38vw);
+    gap: 10px;
+  }
+}

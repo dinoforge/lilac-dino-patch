@@ -100,7 +100,7 @@ if(typeof MutationObserver==='function'&&document.body){
 function refreshTitleElements(keys=null){
   $$('[data-title-for]').forEach(el=>{const key=el.dataset.titleFor;if(keys&&!keys.includes(key))return;const a=titleAnime.get(key);if(a)el.textContent=titleOf(a)});
   $$('[data-original-title-for]').forEach(el=>{const key=el.dataset.originalTitleFor;if(keys&&!keys.includes(key))return;const a=titleAnime.get(key);if(a){const title=originalTitleOf(a);el.textContent=title;el.hidden=!title}});
-  $$('.anime-card').forEach(el=>{const key=el.querySelector('[data-title-for]')?.dataset.titleFor;if(!key||keys&&!keys.includes(key))return;const a=titleAnime.get(key);if(!a)return;updateAdultCatalogCardTitleDetails(el,a);const latest=Number(a.latestEpisodeNumber)||0,suffix=[latest?`${latest}화 ${a.latestEpisodeKind==='updated'?'최신 업데이트':'최신 방영'} 회차 재생`:'',a.libraryUpdateNew?'새 회차 있음':''].filter(Boolean),titleContext=el.classList.contains('adult-catalog-card')?adultCatalogTitleDetails(a).map(({label,value})=>`${label} ${value}`):[originalTitleOf(a)];el.setAttribute('aria-label',[titleOf(a),...titleContext,...suffix].filter(Boolean).join(' '))});
+  $$('.anime-card').forEach(el=>{const key=el.querySelector('[data-title-for]')?.dataset.titleFor;if(!key||keys&&!keys.includes(key))return;const a=titleAnime.get(key);if(!a)return;updateAdultCatalogCardTitleDetails(el,a);const latest=Number(a.latestEpisodeNumber)||0,suffix=[latest?`${latest}화 ${a.latestEpisodeKind==='updated'?'최신 업데이트':'최신 방영'} 회차 재생`:'',a.libraryUpdateNew?'새 회차 있음':''].filter(Boolean),titleContext=el.classList.contains('adult-catalog-card')?[...(a.adultCatalogManual?['직접 지정']:[]),...adultCatalogTitleDetails(a).map(({label,value})=>`${label} ${value}`)]:[originalTitleOf(a)];el.setAttribute('aria-label',[titleOf(a),...titleContext,...suffix].filter(Boolean).join(' '))});
   $$('#hero .hero-pick').forEach((el,index)=>{const a=heroPicks[index];if(a&&(!keys||keys.includes(animeTitleKey(a))))el.setAttribute('aria-label',titleOf(a))});
   refreshSearchAutocomplete();
   if(!keys||(currentPlaybackContext?.anime&&keys.includes(animeTitleKey(currentPlaybackContext.anime))))updatePlayerTitle();
@@ -130,7 +130,8 @@ function updateLibraryButton(button,isSaved,withLabel=true){if(!button)return;bu
 const knownAnime=new Map();
 const searchGroupsByKey=new Map();
 let currentSearchGroups=[],currentSearchStatuses=[],currentSearchFilter='all',currentSearchQuery='';
-function invalidateIntegratedSearch(){doSearch.token=(doSearch.token||0)+1}
+let activeIntegratedSearchController=null;
+function invalidateIntegratedSearch(){const status=$('#searchStatus'),wasBusy=status?.getAttribute?.('aria-busy')==='true';activeIntegratedSearchController?.abort();activeIntegratedSearchController=null;doSearch.token=(doSearch.token||0)+1;if(wasBusy)setIntegratedSearchStatus('검색이 취소되었습니다.','idle',false)}
 function rememberAnime(a){if(a?.mal_id!=null&&!knownAnime.has(String(a.mal_id)))knownAnime.set(String(a.mal_id),a);return a}
 function animeById(id) { return [...(state.quarterShows||[]),...(state.current||[]),...(state.airing||[]),...state.season,...state.top,...state.library].find(x=>String(x.mal_id)===String(id))||knownAnime.get(String(id)); }
 function toast(message) { const el=$('#toast'); el.textContent=message; el.classList.add('show'); clearTimeout(toast.t); toast.t=setTimeout(()=>el.classList.remove('show'),2200); }
@@ -155,6 +156,7 @@ function switchView(name) {
   if (name === 'adultCatalog') {
     document.querySelector('main').scrollTo({top:adultCatalog.scrollTop,behavior:'instant'});
     if(!adultCatalog.started)void loadAdultCatalogPage();
+    else renderAdultCatalog();
     return;
   }
   if (name === 'history') renderHistory();
@@ -169,7 +171,7 @@ function card(a) {
   const savedSource=a.sourceItems?.find(item=>state.library.some(savedItem=>String(savedItem.mal_id)===String(item.mal_id))),libraryNew=Boolean(a.libraryUpdateNew),libraryItem=savedSource||a.sourceItems?.find(item=>String(item.mal_id)===String(a.mal_id))||a,isCardSaved=Boolean(savedSource)||saved(a.mal_id);
   if(latestEpisode)el.classList.add('latest-episode-card');
   const episodeMeta=LilacAnimeMeta.episodeLabel(a),regularMeta=[a.year,a.type,episodeMeta].filter(Boolean).map(value=>escapeHtml(String(value))).join(' · '),latestMeta=[latestDate?`방영 ${latestDate}`:'',episodeMeta].filter(Boolean).map(value=>escapeHtml(String(value))).join(' · '),weekdayDate=Number(a.weekdayAiringAt)?new Intl.DateTimeFormat('ko-KR',{month:'numeric',day:'numeric'}).format(new Date(Number(a.weekdayAiringAt)*1000)):'',weekdayMeta=a.weekdayEpisodeNumber?[`EP.${Number(a.weekdayEpisodeNumber)}`,weekdayDate?`방영 ${weekdayDate}`:''].filter(Boolean).join(' · '):regularMeta;
-  el.innerHTML=`<div class="poster"><button class="heart ${isCardSaved?'saved':''}" title="내 목록">${heartIcon()}</button>${a.score?`<span class="score">★ ${escapeHtml(String(a.score))}</span>`:''}${a.adultCatalogManual?'<span class="adult-catalog-manual-badge">직접 지정</span>':''}${libraryNew?'<span class="library-new-badge">NEW</span>':''}${latestEpisode?`<span class="latest-episode-badge">EP.${escapeHtml(String(latestEpisode))}</span>`:''}${a.sourceCount>1?`<span class="source-count-badge">${a.sourceCount}개 소스</span>`:''}</div><h3 ${titleAttr(a)}>${escapeHtml(titleOf(a))}</h3>${originalTitleMarkup(a,'anime-card-native')}<p>${a.weekdaySchedule?weekdayMeta:latestEpisode?latestMeta:regularMeta}</p>`;
+  el.innerHTML=`<div class="poster"><button class="heart ${isCardSaved?'saved':''}" title="내 목록">${heartIcon()}</button>${a.score?`<span class="score">★ ${escapeHtml(String(a.score))}</span>`:''}${libraryNew?'<span class="library-new-badge">NEW</span>':''}${latestEpisode?`<span class="latest-episode-badge">EP.${escapeHtml(String(latestEpisode))}</span>`:''}${a.sourceCount>1?`<span class="source-count-badge">${a.sourceCount}개 소스</span>`:''}</div><h3 ${titleAttr(a)}>${escapeHtml(titleOf(a))}</h3>${originalTitleMarkup(a,'anime-card-native')}<p>${a.weekdaySchedule?weekdayMeta:latestEpisode?latestMeta:regularMeta}</p>`;
   const searchMatchLabel={alias:'별칭 일치',chosung:'초성 일치',typo:'오타 유사'}[a.searchMatchKind];
   if(searchMatchLabel){const badge=document.createElement('span');badge.className='search-match-badge';badge.textContent=searchMatchLabel;el.querySelector('.poster')?.append(badge)}
   setBackgroundImage(el.querySelector('.poster'),imageOf(a));
@@ -199,34 +201,105 @@ function adultCatalogTitleDetails(item, primary=titleOf(item)) {
   return details;
 }
 
-function updateAdultCatalogCardTitleDetails(element,item) {
+function updateAdultCatalogCardTitleDetails(element,item,details=adultCatalogTitleDetails(item)) {
   if(!element?.classList?.contains('adult-catalog-card'))return;
   const fallback=element.querySelector('.anime-card-native');
-  if(fallback){fallback.hidden=true;fallback.removeAttribute('data-original-title-for')}
+  if(fallback){
+    if(!fallback.hidden)fallback.hidden=true;
+    if(fallback.hasAttribute('data-original-title-for'))fallback.removeAttribute('data-original-title-for');
+  }
   let line=element.querySelector('.adult-catalog-title-details');
   if(!line){
     line=document.createElement('small');line.className='adult-catalog-title-details';
     const metadata=element.querySelector(':scope > p');
     element.insertBefore(line,metadata||null);
   }
-  const details=adultCatalogTitleDetails(item),text=details.map(({label,value})=>`${label} · ${value}`).join('  /  ');
-  line.textContent=text;line.title=text;line.hidden=!text;
-  const base=[titleOf(item),...details.map(({label,value})=>`${label} ${value}`)].filter(Boolean).join(' ');
-  element.setAttribute('aria-label',base);
+  const text=details.map(({label,value})=>`${label} · ${value}`).join('  /  ');
+  if(line.textContent!==text)line.textContent=text;
+  if(line.title!==text)line.title=text;
+  if(line.hidden!==!text)line.hidden=!text;
+  const base=[titleOf(item),item?.adultCatalogManual?'직접 지정':'',...details.map(({label,value})=>`${label} ${value}`)].filter(Boolean).join(' ');
+  if(element.getAttribute('aria-label')!==base)element.setAttribute('aria-label',base);
+}
+
+function adultCatalogLibraryMembershipChanged(previous,next) {
+  if(previous===next)return false;
+  const previousIds=new Set((Array.isArray(previous)?previous:[]).map(item=>item?.mal_id));
+  const nextIds=new Set((Array.isArray(next)?next:[]).map(item=>item?.mal_id));
+  return previousIds.size!==nextIds.size||[...nextIds].some(id=>!previousIds.has(id));
+}
+
+function updateAdultCatalogManualBadge(element,item) {
+  if(!element?.classList?.contains('adult-catalog-card'))return;
+  const poster=element.querySelector('.poster');
+  if(!poster)return;
+  let badge=poster.querySelector('.adult-catalog-manual-badge');
+  if(item?.adultCatalogManual===true){
+    if(!badge){badge=document.createElement('span');badge.className='adult-catalog-manual-badge';badge.textContent='직접 지정';poster.append(badge)}
+  }else if(badge)badge.remove();
+}
+
+function reconcileAdultCatalogCards(grid,elements) {
+  const active=document.activeElement,focusedCard=active?.closest?.('.adult-catalog-card')||null;
+  const focusedWorkKey=focusedCard?.dataset?.adultCatalogWorkKey||'';
+  const focusPart=active!==focusedCard&&active?.matches?.('.heart')?'.heart':'';
+  for(let index=0;index<elements.length;index++){
+    const element=elements[index],current=grid.children[index]||null;
+    if(current===element)continue;
+    if(element.parentNode===grid)grid.insertBefore(element,current);
+    else if(current)grid.replaceChild(element,current);
+    else grid.append(element);
+  }
+  while(grid.children.length>elements.length)grid.removeChild(grid.lastElementChild);
+  if(!focusedWorkKey)return;
+  const nextCard=elements.find(element=>element.dataset?.adultCatalogWorkKey===focusedWorkKey);
+  const focusTarget=focusPart?nextCard?.querySelector(focusPart):nextCard;
+  if(!focusTarget||document.activeElement===focusTarget)return;
+  try{focusTarget.focus({preventScroll:true})}catch{focusTarget.focus()}
 }
 
 function renderAdultCatalogCards(items) {
   const grid=$('#adultCatalogGrid');
   grid.classList.remove('loading-cards');
-  grid.replaceChildren(...items.map(item=>{
-    const element=card(item);
-    element.classList.add('adult-catalog-card');
-    updateAdultCatalogCardTitleDetails(element,item);
+  const currentItems=renderAdultCatalogCards.currentItems;
+  const currentRevision=adultCatalog.renderRevision;
+  if(renderAdultCatalogCards.currentLibrary===state.library
+    &&renderAdultCatalogCards.currentRevision===currentRevision&&Array.isArray(currentItems)
+    &&currentItems.length===items.length&&items.every((item,index)=>item===currentItems[index]))return;
+  const previousByItem=renderAdultCatalogCards.currentByItem||new Map(),nextByItem=new Map();
+  const elements=items.map(item=>{
+    const title=titleOf(item),titleDetails=adultCatalogTitleDetails(item),image=imageOf(item),isSaved=saved(item?.mal_id);
+    const sourceItems=Array.isArray(item?.sourceItems)?item.sourceItems:[];
+    const savedSource=sourceItems.find(source=>state.library.some(savedItem=>String(savedItem.mal_id)===String(source.mal_id)));
+    const libraryItem=savedSource||sourceItems.find(source=>String(source.mal_id)===String(item?.mal_id))||item;
+    let previous=previousByItem.get(item);
+    const same=previous?.item===item
+      &&previous.title===title
+      &&previous.image===image&&previous.saved===isSaved
+      &&previous.libraryItemId===libraryItem?.mal_id&&previous.sourceItems===item?.sourceItems;
+    let element=same?previous.element:null;
+    if(!element){
+      element=card(item);
+      element.classList.add('adult-catalog-card');
+      element.dataset.adultCatalogWorkKey=adultCatalogIdentity(item)?.workKey||String(item?.mal_id??item?.id??'');
+      previous={item,element,title,image,saved:isSaved,
+        libraryItemId:libraryItem?.mal_id,sourceItems:item?.sourceItems};
+    }
+    updateAdultCatalogManualBadge(element,item);
+    updateAdultCatalogCardTitleDetails(element,item,titleDetails);
+    nextByItem.set(item,previous);
     return element;
-  }));
+  });
+  reconcileAdultCatalogCards(grid,elements);
+  renderAdultCatalogCards.currentByItem=nextByItem;
+  renderAdultCatalogCards.currentItems=items.slice();
+  renderAdultCatalogCards.currentLibrary=state.library;
+  renderAdultCatalogCards.currentRevision=currentRevision;
 }
 
-const adultCatalog={items:new Map(),classifications:new Map(),dynamicMetadata:new Map(),displayPage:0,displayPageCount:1,displayPageSize:80,displayFilter:'',metadataRetryItems:new Map(),metadataRetrySavedAt:new Map(),metadataRetrySelection:new Set(),metadataRetryVisibleKeys:new Set(),metadataRetryPage:0,metadataRetryPageCount:1,metadataRetryMatchCount:0,metadataRetryFilter:'',metadataDiagnostics:[],metadataRetryDiagnostics:[],metadataRetryQueueLoaded:false,metadataRetryPersistenceFailed:false,metadataRetryOmittedCount:0,metadataRetryOmittedUnrestored:false,metadataRetryExpiredCount:0,metadataCacheLoaded:false,metadataRetryTotal:0,metadataRetryCompleted:0,seen:new Set(),offset:0,scrollTop:0,loading:false,metadataRetrying:false,done:false,started:false,error:false,metadataUnavailable:false,request:0};
+const adultCatalog={items:new Map(),renderRevision:0,classifications:new Map(),dynamicMetadata:new Map(),displayPage:0,displayPageCount:1,displayPageSize:80,displayFilter:'',metadataRetryItems:new Map(),metadataRetrySavedAt:new Map(),metadataRetrySelection:new Set(),metadataRetryVisibleKeys:new Set(),metadataRetryPage:0,metadataRetryPageCount:1,metadataRetryMatchCount:0,metadataRetryFilter:'',metadataDiagnostics:[],metadataRetryDiagnostics:[],metadataRetryQueueLoaded:false,metadataRetryPersistenceFailed:false,metadataRetryOmittedCount:0,metadataRetryOmittedUnrestored:false,metadataRetryExpiredCount:0,metadataCacheLoaded:false,metadataRetryTotal:0,metadataRetryCompleted:0,seen:new Set(),offset:0,scrollTop:0,loading:false,metadataRetrying:false,done:false,started:false,error:false,metadataUnavailable:false,request:0};
+function setAdultCatalogCardItem(catalog,workKey,item){catalog.items.set(workKey,item);catalog.renderRevision=(catalog.renderRevision||0)+1}
+function deleteAdultCatalogCardItem(catalog,workKey){if(catalog.items.delete(workKey))catalog.renderRevision=(catalog.renderRevision||0)+1}
 const adultCatalogOverrideKey='dinoAdultCatalogOverrides';
 const adultCatalogMetadataCacheKey='dinoAdultCatalogVerifiedMetadata';
 const adultCatalogMetadataRetryQueueKey='dinoAdultCatalogMetadataRetryQueue';
@@ -292,10 +365,13 @@ function adultCatalogSnapshot(item) {
 function normalizeAdultCatalogMetadataRecord(record) {
   const positiveId=value=>Number.isSafeInteger(value)&&value>0?value:null;
   const anilistId=positiveId(record?.anilistId),malId=positiveId(record?.malId),year=positiveId(record?.year);
-  const explicitEvidence=record?.evidence?.field==='genres'&&typeof record.evidence.value==='string'&&
-    record.evidence.value.normalize('NFKC').trim().toLowerCase()==='hentai';
-  if(record?.source!=='AniList GraphQL'||record.status!=='CONFIRMED_HENTAI'||
-    !year||year<1900||year>2100||!explicitEvidence||!Array.isArray(record.titles))return null;
+  const status=record?.status;
+  const evidence=typeof record?.evidence?.value==='string'?record.evidence.value.normalize('NFKC').trim().toLowerCase():'';
+  const validEvidence=record?.evidence?.field==='genres'&&(
+    (status==='CONFIRMED_HENTAI'&&evidence==='hentai')||
+    (status==='NOT_HENTAI'&&evidence==='no-explicit-hentai-genre'));
+  if(record?.source!=='AniList GraphQL'||!['CONFIRMED_HENTAI','NOT_HENTAI'].includes(status)||
+    !year||year<1900||year>2100||!validEvidence||!Array.isArray(record.titles))return null;
   const titles=[...new Set(record.titles.filter(value=>typeof value==='string').map(value=>value.normalize('NFKC').trim())
     .filter(value=>value.length>0&&value.length<=300))].slice(0,32);
   if(!titles.length)return null;
@@ -321,9 +397,9 @@ function normalizeAdultCatalogMetadataRecord(record) {
     sourceMatch={provider,id,workKey,title:sourceTitle,year:sourceYear,format:sourceFormat,season:seasons.has(sourceSeason)?sourceSeason:''};
   }
   if(!anilistId&&!malId&&!sourceMatch)return null;
-  return {source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId,malId,year,
+  return {source:'AniList GraphQL',status,anilistId,malId,year,
     format:normalizedFormat,season:normalizedSeason,titles,
-    evidence:{field:'genres',value:'Hentai'},
+    evidence:{field:'genres',value:status==='CONFIRMED_HENTAI'?'Hentai':'no-explicit-hentai-genre'},
     ...(sourceMatch?{matchMethod:'exact-title-year-format',sourceMatch}:{})};
 }
 
@@ -354,7 +430,7 @@ function readAdultCatalogMetadata() {
   try {
     const data=JSON.parse($('#adultCatalogMetadata')?.textContent||'null');
     const packaged=data?.version===1&&Array.isArray(data.records)?data.records:[];
-    return [...packaged,...[...adultCatalog.dynamicMetadata.values()].map(({cachedAt,...record})=>record)];
+    return [...packaged,...[...adultCatalog.dynamicMetadata.values()].map(record=>({...record}))];
   } catch { return []; }
 }
 
@@ -402,13 +478,13 @@ function writeAdultCatalogOverride(storage, workKey, action, item=null) {
     !['include','exclude','auto'].includes(action))return false;
   const identity=item?adultCatalogIdentity(item):null;
   if(item&&identity?.workKey!==workKey)return false;
-  const snapshot=action==='include'&&item?adultCatalogSnapshot(item):null;
+  const snapshot=action!=='auto'&&item?adultCatalogSnapshot(item):null;
   if(action==='include'&&item&&snapshot?.mal_id!==workKey)return false;
   const overrides=readAdultCatalogOverrides(storage);
   if(action==='auto')overrides.delete(workKey);
   else{
     const previous=overrides.get(workKey),entry={workKey,action};
-    if(action==='include'&&(snapshot||previous?.item))entry.item=snapshot||previous.item;
+    if(snapshot||previous?.item)entry.item=snapshot||previous.item;
     overrides.set(workKey,entry);
   }
   try{storage.set(adultCatalogOverrideKey,{version:1,entries:[...overrides.values()]});return true}catch{return false}
@@ -436,8 +512,11 @@ function classifyAdultCatalogItem(item, {verifiedMetadata=[], manual=null}={}) {
     ...(Array.isArray(item.synonyms)?item.synonyms:[])].map(normalize).filter(Boolean);
   let identityMismatch=false;
   for(const record of verifiedMetadata){
-    if(typeof record?.source!=='string'||!record.source.trim()||
-      !['CONFIRMED_HENTAI','NOT_HENTAI'].includes(record.status))continue;
+    const evidence=typeof record?.evidence?.value==='string'?normalize(record.evidence.value):'';
+    const validEvidence=record?.source==='AniList GraphQL'&&record.evidence?.field==='genres'&&(
+      (record.status==='CONFIRMED_HENTAI'&&evidence==='hentai')||
+      (record.status==='NOT_HENTAI'&&evidence==='no-explicit-hentai-genre'));
+    if(!validEvidence)continue;
     const idFields=['malId','anilistId'];
     const validId=value=>Number.isSafeInteger(value)&&value>0;
     const matchingIds=idFields.filter(key=>validId(item[key])&&item[key]===record[key]);
@@ -459,7 +538,7 @@ function classifyAdultCatalogItem(item, {verifiedMetadata=[], manual=null}={}) {
     const sourceSeason=seasonName(record.sourceMatch?.season);
     const sourceBoundMismatch=boundSource&&!matchingIds.length&&(
       hasSourceIds||record.matchMethod!=='exact-title-year-format'||record.source!=='AniList GraphQL'||
-      record.status!=='CONFIRMED_HENTAI'||record.evidence?.field!=='genres'||normalize(record.evidence?.value)!=='hentai'||
+      !validEvidence||
       !Number.isInteger(year)||year<1900||year!==Number(record.sourceMatch?.year)||year!==Number(record.year)||
       !knownFormats.has(itemFormat)||!knownFormats.has(sourceFormat)||itemFormat!==sourceFormat||
       Boolean(itemSeason&&sourceSeason&&itemSeason!==sourceSeason)||!titles.includes(sourceMatchTitle)||
@@ -470,7 +549,8 @@ function classifyAdultCatalogItem(item, {verifiedMetadata=[], manual=null}={}) {
       result.evidence.push({source:record.source,basis:'identity-mismatch',ids:matchingIds,formatMismatch,seasonMismatch});
       continue;
     }
-    result.evidence.push({source:record.source,basis:matchingIds.length?'id-title-year':'exact-title-year-format',ids:matchingIds,status:record.status});
+    result.evidence.push({source:record.source,basis:matchingIds.length?'id-title-year':'exact-title-year-format',ids:matchingIds,
+      status:record.status,verifiedAt:Number.isSafeInteger(record.cachedAt)&&record.cachedAt>0?record.cachedAt:null});
   }
   const outcomes=new Set(result.evidence.map(entry=>entry.status).filter(Boolean));
   result.conflict=outcomes.size>1||identityMismatch;
@@ -483,6 +563,19 @@ function classifyAdultCatalogItem(item, {verifiedMetadata=[], manual=null}={}) {
   return result;
 }
 
+function adultCatalogMetadataNeedsLookup(item,{verifiedMetadata=[],manual=null}={}) {
+  const identity=adultCatalogIdentity(item);
+  if(!identity||identity.provider!=='reanime')return false;
+  if(manual?.workKey===identity.workKey&&['include','exclude'].includes(manual.action))return false;
+  const genres=Array.isArray(item.genres)?item.genres.map(genre=>{
+    const value=typeof genre==='string'?genre:genre?.name;
+    return typeof value==='string'?value.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase():'';
+  }):[];
+  if(genres.includes('hentai'))return false;
+  const classification=classifyAdultCatalogItem(item,{verifiedMetadata,manual});
+  return classification.conflict||!['CONFIRMED_HENTAI','NOT_HENTAI'].includes(classification.status);
+}
+
 function updateAdultCatalogDecision(item, action, {storage=store,catalog=adultCatalog,verifiedMetadata=readAdultCatalogMetadata()}={}) {
   const identity=adultCatalogIdentity(item);
   if(!identity||!['include','exclude','auto'].includes(action))return {ok:false,reason:'invalid-item'};
@@ -492,8 +585,8 @@ function updateAdultCatalogDecision(item, action, {storage=store,catalog=adultCa
   const classification=classifyAdultCatalogItem(item,{verifiedMetadata,manual});
   catalog.classifications.set(identity.workKey,classification);
   const listable=classification.status==='CONFIRMED_HENTAI'&&(action==='include'||identity.provider==='reanime');
-  if(listable)catalog.items.set(identity.workKey,{...(action==='include'?adultCatalogSnapshot(item):item),adultCatalogManual:action==='include'});
-  else catalog.items.delete(identity.workKey);
+  if(listable)setAdultCatalogCardItem(catalog,identity.workKey,{...(action==='include'?adultCatalogSnapshot(item):item),adultCatalogManual:action==='include'});
+  else deleteAdultCatalogCardItem(catalog,identity.workKey);
   return {ok:true,identity,classification,manual};
 }
 
@@ -502,7 +595,7 @@ function hydrateAdultCatalogManualEntries({storage=store,catalog=adultCatalog,ve
     if(entry.action!=='include'||!entry.item)continue;
     const classification=classifyAdultCatalogItem(entry.item,{verifiedMetadata,manual:entry});
     catalog.classifications.set(entry.workKey,classification);
-    if(classification.status==='CONFIRMED_HENTAI')catalog.items.set(entry.workKey,{...entry.item,adultCatalogManual:true});
+    if(classification.status==='CONFIRMED_HENTAI')setAdultCatalogCardItem(catalog,entry.workKey,{...entry.item,adultCatalogManual:true});
   }
 }
 
@@ -512,13 +605,31 @@ function adultClassificationLabel(classification) {
   return ({CONFIRMED_HENTAI:'자동 분류 · 야애니',NOT_HENTAI:'자동 분류 · 일반 작품',REVIEW_REQUIRED:'자동 분류 · 확인 필요',UNKNOWN:'자동 분류 · 정보 없음'})[classification.status]||'자동 분류 · 정보 없음';
 }
 
+function adultClassificationEvidenceLabel(classification) {
+  if(classification.manual==='include'||classification.manual==='exclude')return '사용자 직접 결정이 자동 분류보다 우선합니다.';
+  if(classification.conflict)return '작품 식별 또는 메타데이터가 충돌해 자동 확정하지 않았습니다.';
+  const evidence=classification.evidence.find(entry=>entry.status===classification.status);
+  if(!evidence)return '확인 가능한 분류 근거가 없습니다.';
+  if(evidence.basis==='explicit-genre')return `${adultCatalogProviderLabels[evidence.source]||evidence.source}가 제공한 명시적 장르 정보입니다.`;
+  if(evidence.source==='AniList GraphQL'&&Number.isSafeInteger(evidence.verifiedAt)&&evidence.verifiedAt>0){
+    const date=new Date(evidence.verifiedAt);
+    if(Number.isFinite(date.getTime())){
+      const ageDays=Math.max(0,Math.floor((Date.now()-evidence.verifiedAt)/86400000));
+      return `AniList 장르 근거 · 저장 확인 ${date.toISOString().slice(0,10)} · ${ageDays===0?'오늘 확인':`${ageDays}일 전 확인`}`;
+    }
+  }
+  return evidence.source==='AniList GraphQL'
+    ?'AniList 장르 근거 · 확인 시각이 기록되지 않은 패키지 메타데이터입니다.'
+    :`${evidence.source} 분류 근거`;
+}
+
 function adultClassificationPanelMarkup(item, classification, manual) {
   const identity=adultCatalogIdentity(item);
   if(!identity)return '';
   const pressed=action=>String(manual?.action||'auto')===action?'true':'false';
   const source=escapeHtml(adultCatalogProviderLabels[identity.provider]);
   return `<section class="adult-classification-panel" aria-label="야애니 분류 설정" data-adult-classification-panel data-classification-state="${escapeHtml(classification.status)}" data-manual-action="${escapeHtml(manual?.action||'auto')}">
-    <div class="adult-classification-summary"><b>야애니 분류</b><p data-adult-classification-status data-state="${escapeHtml(classification.status)}" role="status">${escapeHtml(adultClassificationLabel(classification))}</p><small data-adult-classification-save>${manual?'저장됨':'자동 분류를 사용 중입니다'}</small></div>
+    <div class="adult-classification-summary"><b>야애니 분류</b><p data-adult-classification-status data-state="${escapeHtml(classification.status)}" role="status">${escapeHtml(adultClassificationLabel(classification))}</p><small data-adult-classification-evidence>${escapeHtml(adultClassificationEvidenceLabel(classification))}</small><small data-adult-classification-save>${manual?'저장됨':'자동 분류를 사용 중입니다'}</small></div>
     <div class="adult-classification-actions" role="group" aria-label="작품 분류 선택">
       <button type="button" class="ghost" data-adult-classification-action="include" aria-pressed="${pressed('include')}">야애니로 지정</button>
       <button type="button" class="ghost" data-adult-classification-action="exclude" aria-pressed="${pressed('exclude')}">야애니에서 제외</button>
@@ -541,6 +652,8 @@ function bindAdultClassificationControls(item, detailToken) {
     const status=panel.querySelector('[data-adult-classification-status]');
     if(status.dataset)status.dataset.state=classification.status;
     status.textContent=adultClassificationLabel(classification);
+    const evidence=panel.querySelector('[data-adult-classification-evidence]');
+    if(evidence)evidence.textContent=adultClassificationEvidenceLabel(classification);
     panel.querySelector('[data-adult-classification-save]').textContent=saveMessage||(
       manual?'저장됨 · 이 작품에만 적용':'자동 분류 사용 중 · 저장된 보정 없음');
     panel.querySelectorAll('[data-adult-classification-action]').forEach(button=>{
@@ -721,6 +834,44 @@ function renderAdultCatalogRetryQueue(query='') {
   updateAdultCatalogRetrySelectionControls();
 }
 
+function renderAdultCatalogManualDecisions() {
+  const panel=$('#adultCatalogManualDecisions'),list=$('#adultCatalogManualDecisionList');
+  if(!panel||!list)return;
+  const entries=[...readAdultCatalogOverrides(store).values()]
+    .sort((a,b)=>adultCatalogRetryItemTitle(a.item||{}).localeCompare(adultCatalogRetryItemTitle(b.item||{}),'ko')||a.workKey.localeCompare(b.workKey));
+  const includeCount=entries.filter(entry=>entry.action==='include').length;
+  const excludeCount=entries.length-includeCount;
+  const count=$('#adultCatalogManualDecisionCount');
+  if(count)count.textContent=entries.length?`직접 지정 ${includeCount} · 직접 제외 ${excludeCount}`:'0개';
+  const status=$('#adultCatalogManualDecisionStatus');
+  if(!entries.length&&status&&!status.textContent.startsWith('직접 설정'))status.textContent='직접 설정된 작품이 없습니다. 작품 상세에서 직접 지정하거나 제외할 수 있습니다.';
+  list.replaceChildren();
+  for(const entry of entries){
+    const item=entry.item||null,provider=item?.provider||entry.workKey.split(':')[0],source=adultCatalogProviderLabels[provider]||provider;
+    const sourceId=item?.id||entry.workKey.slice(provider.length+1),title=item?adultCatalogRetryItemTitle(item):`이전 저장 항목 · ${entry.workKey}`;
+    const row=document.createElement('li');row.className='adult-catalog-manual-row';row.dataset.workKey=entry.workKey;
+    const copy=document.createElement('span');copy.className='adult-catalog-manual-copy';
+    const heading=document.createElement('b');heading.className='adult-catalog-manual-title';heading.textContent=title;heading.title=title;
+    const badge=document.createElement('span');badge.className=`adult-catalog-manual-state ${entry.action}`;badge.textContent=entry.action==='include'?'직접 지정':'직접 제외';
+    const meta=document.createElement('small');meta.className='adult-catalog-manual-meta';
+    const titleDetails=item?adultCatalogTitleDetails(item,title).map(({label,value})=>`${label} · ${value}`):[];
+    meta.textContent=[source,`ID ${sourceId}`,item?.year,item?.type,...titleDetails].filter(Boolean).join(' / ');
+    copy.append(heading,badge,meta);
+    const restore=document.createElement('button');restore.type='button';restore.className='ghost adult-catalog-manual-restore';
+    restore.dataset.workKey=entry.workKey;restore.textContent='자동 분류로 복원';restore.setAttribute('aria-label',`${title} ${entry.action==='include'?'직접 지정':'직접 제외'}을 자동 분류로 복원`);
+    restore.addEventListener('click',()=>{
+      const result=item?updateAdultCatalogDecision(item,'auto',{storage:store,catalog:adultCatalog,verifiedMetadata:readAdultCatalogMetadata()}):
+        {ok:writeAdultCatalogOverride(store,entry.workKey,'auto')};
+      if(!result.ok){if(status)status.textContent='직접 설정을 복원하지 못했습니다. 앱 저장 공간을 확인해 주세요.';return;}
+      renderAdultCatalog();
+      panel.open=true;
+      panel.querySelector('summary')?.focus();
+      if(status)status.textContent=`${title}의 직접 설정을 자동 분류로 복원했습니다. 기존 분류 기준은 바뀌지 않았습니다.`;
+    });
+    row.append(copy,restore);list.append(row);
+  }
+}
+
 function filterAdultCatalogItems(sourceItems,query,normalize=normalizeSearchText) {
   if(!query)return sourceItems;
   const cache=filterAdultCatalogItems.searchTermCache||(filterAdultCatalogItems.searchTermCache=new WeakMap());
@@ -807,6 +958,7 @@ function renderAdultCatalog() {
     retry.classList.toggle('hidden',adultCatalog.metadataRetryItems.size===0);
   }
   renderAdultCatalogRetryQueue(query);
+  renderAdultCatalogManualDecisions();
 }
 
 async function loadAdultCatalogPage() {
@@ -823,13 +975,19 @@ async function loadAdultCatalogPage() {
     if(request!==adultCatalog.request)return;
     if(!Array.isArray(page?.data))throw new Error('Invalid catalog page');
     const autoMetadataLookup=window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false;
-    let metadataResult={available:false,records:[],diagnostics:[]};
-    if(autoMetadataLookup){
+    const initialVerifiedMetadata=readAdultCatalogMetadata();
+    const manualOverrides=readAdultCatalogOverrides(store);
+    const lookupItems=page.data.filter(item=>adultCatalogMetadataNeedsLookup(item,{
+      verifiedMetadata:initialVerifiedMetadata,
+      manual:manualOverrides.get(adultCatalogIdentity(item)?.workKey)
+    }));
+    let metadataResult={available:true,records:[],diagnostics:[],retryWorkKeys:[]};
+    if(autoMetadataLookup&&lookupItems.length){
       try{
         metadataResult=typeof window.lilac.adultCatalogMetadata==='function'
-          ?await window.lilac.adultCatalogMetadata(page.data):{available:false,records:[],diagnostics:[{code:'HTTP_REQUEST_FAILED',count:1}]};
+          ?await window.lilac.adultCatalogMetadata(lookupItems):{available:false,records:[],diagnostics:[{code:'HTTP_REQUEST_FAILED',count:1}]};
       }catch(error){
-        const failedCount=Math.max(1,page.data.length);
+        const failedCount=Math.max(1,lookupItems.length);
         const rateLimit=normalizedAdultCatalogRateLimit(error,failedCount);
         const reportedCode=typeof error?.code==='string'?error.code.toUpperCase():'';
         const code=ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES.has(reportedCode)?reportedCode:'NETWORK_ERROR';
@@ -841,19 +999,31 @@ async function loadAdultCatalogPage() {
       }
     }
     if(request!==adultCatalog.request)return;
-    if(autoMetadataLookup&&window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false){
+    if(autoMetadataLookup&&window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false&&lookupItems.length){
       adultCatalog.metadataDiagnostics=sanitizeAdultCatalogMetadataDiagnostics(metadataResult?.diagnostics);
       if(metadataResult?.available===true){
         cacheAdultCatalogMetadata(metadataResult.records,{revalidated:metadataResult.revalidated});
-        if(Array.isArray(metadataResult.retryWorkKeys))rememberAdultCatalogMetadataRetryItems(page.data,metadataResult.retryWorkKeys);
-      }else rememberAdultCatalogMetadataRetryItems(page.data,
+        if(Array.isArray(metadataResult.retryWorkKeys))rememberAdultCatalogMetadataRetryItems(lookupItems,metadataResult.retryWorkKeys);
+      }else rememberAdultCatalogMetadataRetryItems(lookupItems,
         Array.isArray(metadataResult?.retryWorkKeys)?metadataResult.retryWorkKeys:null);
+      const retryKeys=new Set(Array.isArray(metadataResult?.retryWorkKeys)?metadataResult.retryWorkKeys:[]);
+      if(metadataResult?.available===true){
+        for(const item of lookupItems){
+          const identity=adultCatalogIdentity(item);
+          if(identity?.workKey&&!retryKeys.has(identity.workKey)){
+            adultCatalog.metadataRetryItems.delete(identity.workKey);
+            adultCatalog.metadataRetrySavedAt.delete(identity.workKey);
+          }
+        }
+      }
       if(adultCatalog.metadataRetryItems.size===0)adultCatalog.metadataRetryDiagnostics=[];
       else if(adultCatalog.metadataDiagnostics.length){
         const diagnostics=previousRetryCount===0?[]:adultCatalog.metadataRetryDiagnostics;
         adultCatalog.metadataRetryDiagnostics=sanitizeAdultCatalogMetadataDiagnostics([...diagnostics,...adultCatalog.metadataDiagnostics]);
       }
       persistAdultCatalogMetadataRetryState();
+    }else if(autoMetadataLookup&&window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false){
+      adultCatalog.metadataDiagnostics=[];
     }
     const verifiedMetadata=readAdultCatalogMetadata();
     let newIds=0;
@@ -901,8 +1071,8 @@ function classifyAdultCatalogItems(items, verifiedMetadata) {
     });
     if(classification.workKey){
       adultCatalog.classifications.set(classification.workKey,classification);
-      if(classification.status==='CONFIRMED_HENTAI')adultCatalog.items.set(classification.workKey,{...item,adultCatalogManual:classification.manual==='include'});
-      else adultCatalog.items.delete(classification.workKey);
+      if(classification.status==='CONFIRMED_HENTAI')setAdultCatalogCardItem(adultCatalog,classification.workKey,{...item,adultCatalogManual:classification.manual==='include'});
+      else deleteAdultCatalogCardItem(adultCatalog,classification.workKey);
     }
   }
 }
@@ -1170,7 +1340,7 @@ function hydrateAdultCatalogMetadataRetryQueue({storage=store,catalog=adultCatal
 
 function toggleLibrary(a, button) {
   if(saved(a.mal_id)){catalogUpdateUI.forgetAnime(state.library.find(x=>x.mal_id===a.mal_id));state.library=state.library.filter(x=>x.mal_id!==a.mal_id);updateLibraryButton(button,false,!button?.classList.contains('heart'));toast('내 목록에서 삭제했어요.');}
-  else{state.library.unshift(normalize(a));updateLibraryButton(button,true,!button?.classList.contains('heart'));toast('내 목록에 추가했어요.');}
+  else{state.library=[normalize(a),...state.library];updateLibraryButton(button,true,!button?.classList.contains('heart'));toast('내 목록에 추가했어요.');}
   store.set('library',state.library); renderLibrary();
 }
 function downloadStatusText(job){if(job.missing)return '영상 파일을 찾을 수 없어요 · 옮겼다면 위의 "저장 폴더 바꾸기"로 그 폴더를 골라 주세요';return job.status==='completed'?job.stage==='subtitle'?'다운로드 완료 · 자막 찾는 중':job.stage==='translate'?`다운로드 완료 · 자막 트랙 번역 중 (${job.translateProgress||''})`:job.subtitlePath?'다운로드 완료 · 자막 포함':'다운로드 완료':job.status==='downloading'?`${job.progress||0}% 다운로드 중`:job.status==='resolving'?'영상 주소 확인 중':job.status==='queued'?'대기 중':job.status==='paused'?'일시 중지':job.status==='failed'?`실패 · ${job.error||'다시 시도해 주세요'}`:job.status}
@@ -1730,7 +1900,8 @@ function updateIntegratedSearchStatus(){
   const checked=currentSearchStatuses.filter(status=>status.state==='ready'||status.state==='partial').length;
   const resultText=currentSearchFilter==='all'?`${groups.length}개 작품 · ${checked}/${currentSearchStatuses.length}개 공급원 확인 완료`:`${SOURCE_LABELS[currentSearchFilter]||currentSearchFilter} 결과 ${groups.length}개`;
   const issues=[failed.length?`${failed.map(status=>SOURCE_LABELS[status.provider]||status.provider)} 확인 실패`:'' ,partial.length?`${partial.map(status=>SOURCE_LABELS[status.provider]||status.provider)} 일부 검색 실패`:'' ,skipped.length?`${skipped.map(status=>SOURCE_LABELS[status.provider]||status.provider)} 검색 생략`:'' ].filter(Boolean);
-  $('#searchStatus').textContent=`“${currentSearchQuery}” 검색 결과 ${resultText}${issues.length?` · ${issues.join(' · ')}`:''}`;
+  const state=failed.length===currentSearchStatuses.length&&currentSearchStatuses.length?'error':issues.length?'warning':'ready';
+  setIntegratedSearchStatus(`“${currentSearchQuery}” 검색 결과 ${resultText}${issues.length?` · ${issues.join(' · ')}`:''}`,state,false);
 }
 function renderIntegratedSearchFilters(){
   const container=$('#searchProviderFilters'),groups=currentSearchGroups;
@@ -1743,6 +1914,32 @@ function renderIntegratedSearchFilters(){
   add('all','전체',groups.length);
   for(const status of currentSearchStatuses){const count=LilacIntegratedSearch.filterGroups(groups,status.provider).length;add(status.provider,SOURCE_LABELS[status.provider]||status.provider,count,status.state)}
   container.setAttribute('aria-label','검색 결과 공급원 필터');
+}
+
+async function loadIntegratedSearchTitleVariants(lilac,query,signal){
+  let evidence=null;
+  if(typeof lilac?.titleVariantEvidence==='function'){
+    try{
+      const value=await Promise.resolve().then(()=>lilac.titleVariantEvidence(query,{signal}));
+      if(value&&typeof value==='object'&&!Array.isArray(value))evidence=value;
+    }catch(error){if(signal?.aborted||error?.name==='AbortError')throw error;}
+  }
+  let terms=Array.isArray(evidence?.terms)?evidence.terms:null;
+  if(!terms&&typeof lilac?.titleVariants==='function'){
+    try{
+      const value=await Promise.resolve().then(()=>lilac.titleVariants(query,{signal}));
+      if(Array.isArray(value))terms=value;
+    }catch(error){if(signal?.aborted||error?.name==='AbortError')throw error;}
+  }
+  return {terms:terms||[],evidence:Array.isArray(evidence?.evidence)?evidence.evidence:[]};
+}
+
+function setIntegratedSearchStatus(message,state,busy=false){
+  const status=$('#searchStatus');
+  if(!status)return;
+  status.textContent=message;
+  if(status.dataset)status.dataset.state=state;
+  status.setAttribute?.('aria-busy',String(Boolean(busy)));
 }
 
 function normalizeSearchText(value){return String(value||'').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g,' ').trim()}
@@ -1779,16 +1976,19 @@ function bindSearchAutocomplete(inputId,listId){const input=$(`#${inputId}`),pop
 }
 document.addEventListener('pointerdown',event=>{for(const control of searchAutocompleteControls)if(!control.popup.parentElement.contains(event.target)){control.popup.classList.add('hidden');control.input.setAttribute('aria-expanded','false');control.input.removeAttribute('aria-activedescendant')}});
 async function doSearch(query) {
-  query=query.trim();if(!query)return;cancelPendingPlaybackLookups();saveRecentSearch(query);switchView('search');$('#pageSearch').value=query;$('#globalSearch').value=query;$('#searchStatus').textContent=state.contentSourceMode==='integrated'?'모든 통합 공급원에서 검색 중...':`${SOURCE_LABELS[state.source]||state.source}에서 검색 중...`;$('#searchGrid').replaceChildren();$('#filterMore').classList.add('hidden');$('#filterBar').classList.add('hidden');$('#filterPanel').classList.add('hidden');
-  const token=doSearch.token=(doSearch.token||0)+1;currentSearchQuery=query;currentSearchFilter='all';currentSearchGroups=[];currentSearchStatuses=[];searchGroupsByKey.clear();$('#searchProviderFilters').replaceChildren();$('#searchProviderFilters').classList.add('hidden');
+  query=query.trim();if(!query)return;cancelPendingPlaybackLookups();activeIntegratedSearchController?.abort();activeIntegratedSearchController=null;saveRecentSearch(query);switchView('search');$('#pageSearch').value=query;$('#globalSearch').value=query;setIntegratedSearchStatus(state.contentSourceMode==='integrated'?'모든 통합 공급원에서 검색 중...':`${SOURCE_LABELS[state.source]||state.source}에서 검색 중...`,'loading',true);$('#searchGrid').replaceChildren();$('#filterMore').classList.add('hidden');$('#filterBar').classList.add('hidden');$('#filterPanel').classList.add('hidden');
+  const token=doSearch.token=(doSearch.token||0)+1;let requestController=null;currentSearchQuery=query;currentSearchFilter='all';currentSearchGroups=[];currentSearchStatuses=[];searchGroupsByKey.clear();$('#searchProviderFilters').replaceChildren();$('#searchProviderFilters').classList.add('hidden');
   try{
     if(state.contentSourceMode!=='integrated'&&state.source==='linkkf'){
       const result=await window.lilac.linkkfSearch(query);if(token!==doSearch.token)return;
-      const items=Array.isArray(result?.data)?result.data:[];for(const item of items)rememberAnime(item);renderCards('#searchGrid',items);hideIntegratedSearchFilters();$('#searchStatus').textContent=`“${query}” 검색 결과 ${items.length}개 · Linkkf`;return;
+      const items=Array.isArray(result?.data)?result.data:[];for(const item of items)rememberAnime(item);renderCards('#searchGrid',items);hideIntegratedSearchFilters();setIntegratedSearchStatus(`“${query}” 검색 결과 ${items.length}개 · Linkkf`,'ready',false);return;
     }
+    requestController=typeof AbortController==='function'?new AbortController():null;
+    if(requestController)activeIntegratedSearchController=requestController;
     const searchOptions={
       providers:contentSearchProviders(state.contentSourceMode,state.source),
       concurrency:6,
+      signal:requestController?.signal||null,
       search:(provider,text,offset,options)=>provider==='linkkf'?window.lilac.linkkfSearch(text):window.lilac.providerCatalog(provider,text,offset??0,'',options),
       localSearch:searchKoreanCatalog
     };
@@ -1796,21 +1996,20 @@ async function doSearch(query) {
     const titleVariantSearch=window.DinoPatchSettings?.get('patch01.titleVariantSearch')!==false;
     const missingProviders=titleVariantSearch?LilacIntegratedSearch.providersNeedingTitleVariants(first,searchOptions.providers,query):[];
     if(!missingProviders.length){applyIntegratedSearchResult(first);return}
-    $('#searchStatus').textContent+=' · 다른 제목 표기 준비 중';
-    const variantData=typeof window.lilac.titleVariantEvidence==='function'
-      ?await window.lilac.titleVariantEvidence(query).then(value=>value&&typeof value==='object'?value:null).catch(()=>null):null;
-    const variants=Array.isArray(variantData?.terms)?variantData.terms
-      :await window.lilac.titleVariants(query).then(values=>Array.isArray(values)?values:[]).catch(()=>[]);if(token!==doSearch.token)return;
+    setIntegratedSearchStatus(`${$('#searchStatus').textContent} · 다른 제목 표기 준비 중`,'loading',true);
+    const variantData=await loadIntegratedSearchTitleVariants(window.lilac,query,requestController?.signal);if(token!==doSearch.token)return;
+    const variants=variantData.terms;
     const terms=LilacIntegratedSearch.titleVariantTerms({query,variants,limit:3});
     if(!terms.length){applyIntegratedSearchResult(first);return}
-    $('#searchStatus').textContent=$('#searchStatus').textContent.replace('다른 제목 표기 준비 중','다른 제목 표기도 찾는 중');
+    setIntegratedSearchStatus($('#searchStatus').textContent.replace('다른 제목 표기 준비 중','다른 제목 표기도 찾는 중'),'loading',true);
     let extra;
     try{extra=await LilacIntegratedSearch.searchProviders({...searchOptions,providers:missingProviders,query:'',terms,
       titleVariantEvidence:Array.isArray(variantData?.evidence)?variantData.evidence:[],localSearch:async()=>null})}
-    catch(error){if(token!==doSearch.token)return;applyIntegratedSearchResult(first);$('#searchStatus').textContent+=' · 다른 제목 표기 검색은 실패했어요';return}
+    catch(error){if(token!==doSearch.token)return;applyIntegratedSearchResult(first);setIntegratedSearchStatus(`${$('#searchStatus').textContent} · 다른 제목 표기 검색은 실패했어요`,'warning',false);return}
     if(token!==doSearch.token)return;
     applyIntegratedSearchResult(LilacIntegratedSearch.mergeSearchResults(first,extra));
-  }catch(error){if(token===doSearch.token)$('#searchStatus').textContent=`검색 준비 실패: ${String(error?.message||error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}`;}
+  }catch(error){if(token===doSearch.token){const cancelled=requestController?.signal?.aborted||error?.name==='AbortError';setIntegratedSearchStatus(cancelled?'검색을 취소했습니다.':`검색 준비 실패: ${String(error?.message||error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}`,cancelled?'idle':'error',false);}}
+  finally{if(activeIntegratedSearchController===requestController)activeIntegratedSearchController=null;}
 }
 
 function showPendingPlayer(name,context={}){
@@ -2143,37 +2342,36 @@ function renderSubtitleSheet(){
   $('#subtitleTranslateRow').classList.toggle('hidden',!translatableSubtitle()&&!retranslatable()&&!['#translateNow','#translateNowLocal'].some(id=>$(id).dataset.run));labelTranslateButtons();
   renderSubtitleTracks();renderJimaku();if(typeof renderAnissiaMakers==='function')renderAnissiaMakers();
 }
-const ONLINE_SUBTITLE_SOURCES=['kairan','csora','anissia'],subtitleAvailabilityByEpisode=new Map();
+const ONLINE_SUBTITLE_SOURCES=['kairan','csora','anissia'],ONLINE_SUBTITLE_CACHE_TTL_MS=15*60*1000,subtitleAvailabilityByEpisode=new Map(),subtitleAvailabilityUpdatedAt=new Map();
 function subtitleAvailabilityLabel(status){return ({checking:'확인 중',available:'있음',unavailable:'없음',error:'확인 실패'})[status]||'미확인'}
 function subtitleAvailabilityStatusFromError(error){const message=String(error?.message||error||'');return /찾지 못|찾을 수 없|없습니다|추출하지 못/.test(message)?'unavailable':'error'}
-function currentSubtitleAvailability(){const key=subtitleStoreKey();return key?subtitleAvailabilityByEpisode.get(key)||{}:{}}
+function currentSubtitleAvailability(){const key=subtitleStoreKey();if(!key)return {};const checkedAt=subtitleAvailabilityUpdatedAt.get(key);if(Number.isFinite(checkedAt)&&Date.now()-checkedAt>ONLINE_SUBTITLE_CACHE_TTL_MS){subtitleAvailabilityByEpisode.delete(key);subtitleAvailabilityUpdatedAt.delete(key);return {}}return subtitleAvailabilityByEpisode.get(key)||{}}
 function renderSubtitleSourceAvailability(){const availability=currentSubtitleAvailability();$$('#psSubtitleSources button[data-source="kairan"],#psSubtitleSources button[data-source="csora"],#psSubtitleSources button[data-source="anissia"]').forEach(button=>{const status=availability[button.dataset.source]||'unknown',label=button.querySelector('[data-source-status]');if(!label)return;label.textContent=subtitleAvailabilityLabel(status);label.dataset.availability=status})}
 function setSubtitleAvailability(source,status,requestId=playbackRequestId){
   if(!ONLINE_SUBTITLE_SOURCES.includes(source)||requestId!==playbackRequestId)return;const key=subtitleStoreKey();if(!key)return;
-  let availability=subtitleAvailabilityByEpisode.get(key);if(!availability){availability={};subtitleAvailabilityByEpisode.set(key,availability);if(subtitleAvailabilityByEpisode.size>500)subtitleAvailabilityByEpisode.delete(subtitleAvailabilityByEpisode.keys().next().value)}
-  availability[source]=status;renderSubtitleSourceAvailability();
+  let availability=subtitleAvailabilityByEpisode.get(key);if(!availability){availability={};subtitleAvailabilityByEpisode.set(key,availability);if(subtitleAvailabilityByEpisode.size>500){const oldest=subtitleAvailabilityByEpisode.keys().next().value;subtitleAvailabilityByEpisode.delete(oldest);subtitleAvailabilityUpdatedAt.delete(oldest)}}
+  availability[source]=status;subtitleAvailabilityByEpisode.delete(key);subtitleAvailabilityByEpisode.set(key,availability);subtitleAvailabilityUpdatedAt.delete(key);subtitleAvailabilityUpdatedAt.set(key,Date.now());renderSubtitleSourceAvailability();
 }
-// Kairan → Csora → Anissia (the preferred one first), started while the stream is still being resolved so the
-// result is usually ready when playback starts. Cache searches per title and episode across the 64 most recent keys,
-// but evict misses so another playback can retry. The three are asked at once and taken in that order, so a miss on
-// the first no longer waits for the next search to start.
+// Kairan → Csora → Anissia (the preferred one first), started while the stream is being resolved. Query later sources
+// only when the preferred one has no exact episode match; a successful first source must not trigger unused network
+// work. Successful results are reused for a short, bounded period; misses and failures can retry on later playback.
 const onlineSubtitleSearches=new Map();
 function onlineSubtitleFor(title,episode,anime){
   const preferred=preferredSubtitleSource(anime),key=`${seriesKey(anime)}|${title}|${episode}|${preferred}`,requestId=playbackRequestId;
   const cached=onlineSubtitleSearches.get(key);
-  if(cached){
+  if(cached&&(cached.pending||cached.expiresAt>Date.now())){
     const search=cached;search.requestId=requestId;onlineSubtitleSearches.delete(key);onlineSubtitleSearches.set(key,search);
     for(const [source,status] of Object.entries(search.statuses))setSubtitleAvailability(source,status,requestId);
     return search.promise;
   }
+  if(cached)onlineSubtitleSearches.delete(key);
+  if(onlineSubtitleSearches.size>=64){const oldest=[...onlineSubtitleSearches].find(([,entry])=>!entry.pending);if(oldest)onlineSubtitleSearches.delete(oldest[0]);else return Promise.resolve(null)}
   const sources=ONLINE_SUBTITLE_SOURCES.includes(preferred)?[preferred,...ONLINE_SUBTITLE_SOURCES.filter(x=>x!==preferred)]:ONLINE_SUBTITLE_SOURCES,search={key,requestId,statuses:{},promise:null};
+  search.pending=true;search.expiresAt=0;
   const updateStatus=(source,status)=>{search.statuses[source]=status;setSubtitleAvailability(source,status,search.requestId)};
-  sources.forEach(source=>updateStatus(source,'checking'));
-  const searches=sources.map(source=>window.lilac.findSubtitle(source,title,episode,anime).then(result=>{updateStatus(source,result?'available':'unavailable');return result?{source,result}:null},error=>{updateStatus(source,subtitleAvailabilityStatusFromError(error));return null}));
-  const promise=(async()=>{for(const searchPromise of searches){const found=await searchPromise;if(found)return found}return null})();
+  const promise=(async()=>{for(const source of sources){if(search.requestId!==playbackRequestId)return null;updateStatus(source,'checking');try{const result=await window.lilac.findSubtitle(source,title,episode,anime);if(search.requestId!==playbackRequestId)return null;updateStatus(source,result?'available':'unavailable');if(result)return {source,result}}catch(error){if(search.requestId!==playbackRequestId)return null;updateStatus(source,subtitleAvailabilityStatusFromError(error))}}return null})();
   search.promise=promise;onlineSubtitleSearches.set(key,search);
-  if(onlineSubtitleSearches.size>64)onlineSubtitleSearches.delete(onlineSubtitleSearches.keys().next().value);
-  promise.then(found=>{if(!found&&onlineSubtitleSearches.get(key)===search)onlineSubtitleSearches.delete(key)});
+  promise.then(found=>{search.pending=false;if(found)search.expiresAt=Date.now()+ONLINE_SUBTITLE_CACHE_TTL_MS;else if(onlineSubtitleSearches.get(key)===search)onlineSubtitleSearches.delete(key)});
   return promise;
 }
 function attachOnlineSubtitle({source,result}){currentSubtitlePath=result.path;attachSubtitle(result.url,communityLabel(source,result),{path:result.path,assUrl:result.assUrl,assPath:result.assPath,fonts:result.fonts,source})}
@@ -2735,6 +2933,7 @@ async function selectSubtitleTrack(track,{auto=false,notice=''}={}){
   catch(e){if(isCurrentSelection()){$('#subtitleState').textContent='자막을 불러오지 못했습니다.';toast(`자막을 불러오지 못했습니다: ${e.message}`)}return false}
 }
 function formatTime(value){if(!Number.isFinite(value))return '00:00';const seconds=Math.max(0,Math.floor(value)),h=Math.floor(seconds/3600),m=Math.floor(seconds%3600/60),s=seconds%60;return h?`${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`:`${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`}
+function seekPreviewState(value,duration){const length=Number(duration),position=Number(value);if(!Number.isFinite(length)||length<=0||!Number.isFinite(position))return null;const fraction=Math.max(0,Math.min(1,position/1000)),seconds=length*fraction;return {seconds,label:formatTime(seconds),left:fraction*100}}
 function syncVolumeUI(){const video=$('#video'),control=$('.volume-control'),slider=$('#playerVolume'),muted=video.muted||video.volume===0;control.classList.toggle('muted',muted);slider.value=String(Math.round(video.volume*100));$('#mutePlayer').setAttribute('aria-label',muted?'음소거 해제':'음소거')}
 function playbackDuration(){const video=$('#video');if(Number.isFinite(video.duration)&&video.duration>0)return video.duration;const details=hlsPlayer?.latestLevelDetails||hlsPlayer?.levels?.[hlsPlayer.currentLevel]?.details||hlsPlayer?.levels?.find(level=>level.details)?.details,duration=Number(details?.totalduration);return Number.isFinite(duration)&&duration>0?duration:0}
 function applyPendingResume(){
@@ -3061,7 +3260,14 @@ $('#rewindPlayer').onclick=()=>{const seconds=Number(localStorage.getItem('seekS
 // The skip buttons carry no number: the time they move by (설정 > 재생) is in their tooltip.
 for(const [id,way] of [['#rewindPlayer','뒤로'],['#forwardPlayer','앞으로']]){const button=$(id),label=()=>{button.title=`${Number(localStorage.getItem('seekSeconds')||10)}초 ${way}`;button.setAttribute('aria-label',button.title)};label();button.addEventListener('pointerenter',label);button.addEventListener('focus',label)}
 $('#forwardPlayer').onclick=()=>{const seconds=Number(localStorage.getItem('seekSeconds')||10);seekPlayer(Math.min($('#video').duration||Infinity,$('#video').currentTime+seconds))};
-$('#playerSeek').oninput=e=>{const video=$('#video'),duration=playbackDuration();if(duration)video.currentTime=duration*Number(e.target.value)/1000};
+const seekControl=$('#playerSeek'),seekPreview=$('#playerSeekPreview');
+function showSeekTimePreview(value,duration=playbackDuration()){const state=seekPreviewState(value,duration);if(!seekPreview)return;if(!state){seekPreview.classList.remove('visible');return}seekPreview.textContent=state.label;seekPreview.style.left=`${Math.max(2,Math.min(98,state.left))}%`;seekPreview.classList.add('visible')}
+function hideSeekTimePreview(){seekPreview?.classList.remove('visible')}
+seekControl.addEventListener('pointermove',event=>{const rect=seekControl.getBoundingClientRect();if(rect.width>0)showSeekTimePreview((event.clientX-rect.left)/rect.width*1000)});
+seekControl.addEventListener('pointerleave',()=>{if(document.activeElement!==seekControl)hideSeekTimePreview()});
+seekControl.addEventListener('focus',()=>showSeekTimePreview(seekControl.value));
+seekControl.addEventListener('blur',hideSeekTimePreview);
+seekControl.oninput=e=>{const video=$('#video'),duration=playbackDuration();if(duration){video.currentTime=duration*Number(e.target.value)/1000;if(document.activeElement===seekControl)showSeekTimePreview(e.target.value,duration)}};
 $('#fullscreenPlayer').onclick=async()=>{try{playerWindowFullscreen=!playerWindowFullscreen;setPlayerWindowed();await window.lilac.setPlayerFullscreen(playerWindowFullscreen)}catch(e){toast(`전체 화면 오류: ${e.message}`)}};
 $('#playerBack').onclick=async()=>{saveHistorySoon();playbackRequestId++;window.LilacAss?.destroy();playerWindowFullscreen=false;setPlayerWindowed();setPlayerLocked(false);openPlayerSettings(false);await window.lilac.setPlayerFullscreen(false);$('#video').pause();renderContinue();renderHistory();switchView(viewBeforePlayer)};
 $('#subtitleEnabled').onchange=e=>{const track=$('#video').textTracks[0];setVttVisible();window.LilacAss?.setVisible(e.target.checked)};
@@ -3125,9 +3331,109 @@ $('#reloadSubtitleTracks').onclick=()=>{void loadMissingSubtitleTracks()};
 $('#clearHistory').onclick=()=>{state.history=[];store.set('history',[]);renderHistory();toast('시청 기록을 삭제했습니다.')};
 document.querySelector('main').addEventListener('scroll',event=>{const main=event.currentTarget;if($('#allView').classList.contains('active')&&main.scrollTop+main.clientHeight>=main.scrollHeight-700)loadFullCatalog()});
 applyCueStyle();
-// Keep one continue card per anime, always the most recently updated episode.
-function latestHistoryByAnime(items){const seen=new Set();return items.filter(item=>{if(!item?.episode&&!item?.src)return false;const key=item.anime?.mal_id||item.anime?.id||item.subtitleTitle||item.name.split(' · ')[0];if(seen.has(key))return false;seen.add(key);return true;});}
-function renderContinue(){const section=$('#continueSection'),rail=$('#continueRail'),latest=latestHistoryByAnime(state.history),hasContinue=latest.length>0;section.classList.toggle('hidden',!hasContinue);$('#homeView').classList.toggle('has-continue',hasContinue);rail.replaceChildren(...latest.slice(0,6).map(h=>{const el=document.createElement('article'),image=historyImage(h),episode=h.episode?.number||h.name.match(/(?:·|EP\.?)\D*(\d+)/i)?.[1]||1;el.className='continue-card';el.dataset.historyKey=h.key||h.src;el.innerHTML=`<div class="continue-thumb"${image?` style="background-image:url('${image}')"`:''}><span class="continue-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 6 9 6-9 6Z"/></svg></span><div class="history-progress"><i style="width:${Math.max(0,Math.min(100,h.progress||0))}%"></i></div></div><b ${h.anime?titleAttr(h.anime):''}>${escapeHtml(storedTitle(h))}</b>${originalTitleMarkup(h.anime,'continue-original')}<span>EP.${escapeHtml(String(episode))} · ${Math.max(0,Math.min(100,h.progress||0))}%</span>`;el.onclick=()=>playHistoryItem(h);return el;}));}
+// Keep one continue card per stable work identity, always using the newest saved episode.
+function latestHistoryByAnime(items){
+  if(!Array.isArray(items))return [];
+  const normalized=value=>typeof value==='string'?value.normalize('NFKC').trim().toLowerCase():'';
+  const numericId=value=>Number.isSafeInteger(Number(value))&&Number(value)>0?Number(value):null;
+  const sourceOf=item=>{
+    const anime=item?.anime||{},episode=item?.episode||{};
+    const scopedMal=typeof anime.mal_id==='string'?/^([a-z0-9_-]{2,32}):([\p{L}\p{N}._~-]{1,200})$/u.exec(anime.mal_id.trim()):null;
+    const provider=normalized(anime.provider||episode.provider||scopedMal?.[1]);
+    const sourceId=scopedMal?.[2]||(anime.id!=null?String(anime.id).trim():'');
+    return provider&&sourceId&&sourceId.length<=200?`${provider}:${sourceId}`:'';
+  };
+  const identityOf=item=>{
+    const anime=item?.anime||{};
+    const external={anilist:numericId(anime.anilistId),mal:numericId(anime.malId)};
+    const qualifiers={season:normalized(anime.season),year:numericId(anime.year??anime.seasonYear),format:normalized(anime.type||anime.format)};
+    const source=sourceOf(item);
+    const record=!item?.episode&&typeof item?.src==='string'&&item.src.trim()?item.src.trim():'';
+    return {external,qualifiers,source,record};
+  };
+  const identityTokens=identity=>[
+    ...(identity.external.anilist!==null?[`anilist:${identity.external.anilist}`]:[]),
+    ...(identity.external.mal!==null?[`mal:${identity.external.mal}`]:[]),
+    ...(identity.source?[`source:${identity.source}`]:[]),
+    ...(identity.record?[`record:${identity.record}`]:[])
+  ];
+  const groups=[];
+  const groupsByIdentity=new Map();
+  const exactGroups=new Map();
+  const indexGroup=(token,group)=>{
+    let matches=groupsByIdentity.get(token);
+    if(!matches){matches=new Set();groupsByIdentity.set(token,matches)}
+    matches.add(group);
+  };
+  const addToIdentityIndex=(group,identity)=>{
+    for(const token of identityTokens(identity))indexGroup(token,group);
+  };
+  const groupAccepts=(group,identity)=>{
+    const sharesExternal=Object.entries(identity.external).some(([kind,id])=>id!==null&&group.external[kind].has(id));
+    const sharesSource=identity.source&&group.sources.has(identity.source);
+    const sharesRecord=identity.record&&group.records.has(identity.record);
+    if(!sharesExternal&&!sharesSource&&!sharesRecord)return false;
+    for(const [kind,id] of Object.entries(identity.external))if(id!==null&&group.external[kind].size&&!group.external[kind].has(id))return false;
+    for(const [kind,value] of Object.entries(identity.qualifiers))if(value&&group.qualifiers[kind].size&&!group.qualifiers[kind].has(value))return false;
+    return true;
+  };
+  const addIdentity=(group,identity)=>{
+    for(const [kind,id] of Object.entries(identity.external))if(id!==null)group.external[kind].add(id);
+    for(const [kind,value] of Object.entries(identity.qualifiers))if(value)group.qualifiers[kind].add(value);
+    if(identity.source)group.sources.add(identity.source);
+    if(identity.record)group.records.add(identity.record);
+  };
+  items.forEach((item,index)=>{
+    if(!item?.episode&&!item?.src)return;
+    const anime=item?.anime||{},anilistId=numericId(anime.anilistId),malId=numericId(anime.malId);
+    const season=normalized(anime.season),year=numericId(anime.year??anime.seasonYear),format=normalized(anime.type||anime.format);
+    const exactKey=anilistId!==null&&malId!==null?JSON.stringify([anilistId,malId,season,year,format]):'';
+    const updated=Number.isSafeInteger(Number(item.updated))&&Number(item.updated)>0?Number(item.updated):null;
+    const exactMatch=exactKey?exactGroups.get(exactKey):null;
+    if(exactMatch){
+      if(!exactMatch.latest||(updated!==null&&(exactMatch.latest.updated===null||updated>exactMatch.latest.updated)))exactMatch.latest={item,updated,index};
+      const provider=normalized(anime.provider||item?.episode?.provider),sourceId=anime.id!=null?String(anime.id).trim():'';
+      const source=provider&&sourceId&&sourceId.length<=200?`${provider}:${sourceId}`:'';
+      if(source&&!exactMatch.sources.has(source)){exactMatch.sources.add(source);indexGroup(`source:${source}`,exactMatch)}
+      return;
+    }
+    const identity=identityOf(item);
+    const tokens=identityTokens(identity);
+    let match=null,ambiguous=false;
+    for(const token of tokens){
+      for(const group of groupsByIdentity.get(token)||[]){
+        if(!groupAccepts(group,identity))continue;
+        if(match){ambiguous=true;break}
+        match=group;
+      }
+      if(ambiguous)break;
+    }
+    const candidate={item,updated,index};
+    // Incomplete identities that fit more than one conflicting work stay separate.
+    const group=match&&!ambiguous?match:{latest:null,external:{anilist:new Set(),mal:new Set()},qualifiers:{season:new Set(),year:new Set(),format:new Set()},sources:new Set(),records:new Set()};
+    if(group!==match)groups.push(group);
+    if(!group.latest||(candidate.updated!==null&&(group.latest.updated===null||candidate.updated>group.latest.updated)))group.latest=candidate;
+    addIdentity(group,identity);addToIdentityIndex(group,identity);
+    if(exactKey&&!exactGroups.has(exactKey))exactGroups.set(exactKey,group);
+  });
+  return groups.map(group=>group.latest)
+    .sort((a,b)=>a.updated!==null&&b.updated!==null?b.updated-a.updated||a.index-b.index:a.updated!==null?-1:b.updated!==null?1:a.index-b.index)
+    .map(entry=>entry.item);
+}
+function renderContinue(){
+  const section=$('#continueSection'),rail=$('#continueRail'),latest=latestHistoryByAnime(state.history),hasContinue=latest.length>0;
+  section.classList.toggle('hidden',!hasContinue);$('#homeView').classList.toggle('has-continue',hasContinue);
+  rail.replaceChildren(...latest.slice(0,6).map(h=>{
+    const el=document.createElement('article'),image=historyImage(h),episode=h.episode?.number||String(h.name||'').match(/(?:·|EP\.?)\D*(\d+)/i)?.[1]||1;
+    const progress=Math.max(0,Math.min(100,Number(h.progress)||0)),title=storedTitle(h),resume=()=>playHistoryItem(h);
+    el.className='continue-card';el.tabIndex=0;el.setAttribute('role','button');
+    el.setAttribute('aria-label',`이어서 보기 · ${title} · EP.${episode} · ${progress}% 시청`);
+    el.dataset.historyKey=h.key||h.src;
+    el.innerHTML=`<div class="continue-thumb"${image?` style="background-image:url('${image}')"`:''}><span class="continue-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 6 9 6-9 6Z"/></svg></span><div class="history-progress"><i style="width:${progress}%"></i></div></div><b ${h.anime?titleAttr(h.anime):''}>${escapeHtml(title)}</b>${originalTitleMarkup(h.anime,'continue-original')}<span>EP.${escapeHtml(String(episode))} · ${progress}%</span>`;
+    el.onclick=resume;el.onkeydown=event=>{if((event.key==='Enter'||event.key===' ')&&!event.repeat){event.preventDefault();resume()}};
+    return el;
+  }));
+}
 init();
 // Project release updates: banner + settings controls.
 let updateBannerDismissed=false;
@@ -3299,7 +3605,7 @@ const deviceSync=(()=>{
     api:{push:items=>window.lilac.syncRequest('POST','/api/sync',{items}),pull:since=>window.lilac.syncRequest('GET',`/api/sync?since=${since}`)},
     read:()=>({library:state.library,history:state.history}),
     // Written past store.set, so taking in the other device's changes does not schedule another sync.
-    write:({library,history})=>{state.library=library;state.history=history;localStorage.setItem('library',JSON.stringify(library));localStorage.setItem('history',JSON.stringify(history));renderLibrary();renderContinue()},
+    write:({library,history})=>{const adultCatalogLibraryChanged=adultCatalogLibraryMembershipChanged(state.library,library);state.library=library;state.history=history;localStorage.setItem('library',JSON.stringify(library));localStorage.setItem('history',JSON.stringify(history));renderLibrary();renderContinue();if(adultCatalogLibraryChanged&&document.querySelector('#adultCatalogView')?.classList.contains('active'))renderAdultCatalog()},
     // What was synced with one server says nothing about another: a new address starts over.
     state:{get:()=>{const saved=store.get('deviceSync',null);return saved?.server===server?saved:{server}},set:value=>localStorage.setItem('deviceSync',JSON.stringify({...value,server}))},
     status:async info=>{

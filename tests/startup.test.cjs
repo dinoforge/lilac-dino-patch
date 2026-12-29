@@ -20,7 +20,7 @@ function boot(t, { brokenVideos = false, invalidRoot = false, brokenStore = fals
     fs.writeFileSync(path.join(userData, 'download-settings.json'), JSON.stringify({ root }));
   }
   if (brokenStore) fs.mkdirSync(path.join(userData, 'downloads.json'));
-  const handlers = new Map(), windows = [], errors = [], requestedPaths = [];
+  const handlers = new Map(), ipcListeners = new Map(), windows = [], errors = [], requestedPaths = [];
   const app = new EventEmitter();
   let initialize, startup;
   Object.assign(app, {
@@ -34,7 +34,11 @@ function boot(t, { brokenVideos = false, invalidRoot = false, brokenStore = fals
     loadFile() {} isDestroyed() { return false; } isMinimized() { return false; } show() {} focus() {}
     static getAllWindows() { return windows; }
   }
-  const electron = { app, BrowserWindow: Window, ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
+  const electron = { app, BrowserWindow: Window, ipcMain: {
+    handle: (name, fn) => handlers.set(name, fn),
+    on: (name, fn) => ipcListeners.set(name, fn),
+    removeListener: name => ipcListeners.delete(name)
+  },
     session: { defaultSession: { webRequest: { onBeforeSendHeaders() {}, onHeadersReceived() {} } } },
     screen: { getAllDisplays: () => [], getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
     dialog: { showErrorBox: (...args) => errors.push(args) }, shell: {} };
@@ -51,7 +55,7 @@ function boot(t, { brokenVideos = false, invalidRoot = false, brokenStore = fals
   }, { filename });
   const start = async () => { try { await initialize(); } catch (error) { if (app.onFailure) await app.onFailure(error); else throw error; } };
   t.after(() => { try { app.emit('before-quit'); } catch {} });
-  return { app, start, handlers, windows, errors, userData, requestedPaths };
+  return { app, start, handlers, ipcListeners, windows, errors, userData, requestedPaths };
 }
 
 test('startup registers catalog and TMDB handlers before opening the main window', async t => {
@@ -61,6 +65,7 @@ test('startup registers catalog and TMDB handlers before opening the main window
   assert.equal(run.handlers.has('provider:resolve'), true);
   assert.equal(run.handlers.has('linkkf:resolve'), true);
   assert.equal(run.handlers.has('tmdb:set'), true);
+  assert.equal(run.ipcListeners.has('dino:search:cancel'), true);
   assert.equal(run.windows.length, 1);
 });
 

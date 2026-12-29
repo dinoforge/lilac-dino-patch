@@ -182,7 +182,7 @@ test('the HLS fallback captures the current second and applied subtitle without 
 });
 
 test('pending fallback restoration seeks to exact seconds before falling back to percentage resume', () => {
-  const video={currentTime:0},context=vm.createContext({pendingResumeSeconds:123.5,pendingResumeProgress:40,
+  const video={currentTime:0},context=vm.createContext({pendingProviderResume:null,pendingResumeSeconds:123.5,pendingResumeProgress:40,
     playbackDuration:()=>600,$:()=>video});
   vm.runInContext(appFunction('applyPendingResume','showPlayerControls'),context);
   assert.equal(context.applyPendingResume(),true);
@@ -216,7 +216,7 @@ test('renderer resolve, exhausted HLS recovery, exact alternate resolve, and sub
   const context=vm.createContext({
     window:{LilacPlayerFailover:failover,lilac:{providerResolve:async episode=>{providerCalls.push({...episode});return episode.server==='HD-2'?streams.second:streams.first}}},
     trackProviderPlaybackAttempt:()=>{},
-    Hls:FakeHls,playbackRequestId:0,currentPlaybackContext:{},hlsPlayer:null,currentSubtitle:null,pendingResumeProgress:0,pendingResumeSeconds:null,
+    Hls:FakeHls,playbackRequestId:0,currentPlaybackContext:{},hlsPlayer:null,currentSubtitle:null,pendingProviderResume:null,pendingResumeProgress:0,pendingResumeSeconds:null,
     subtitleSelectionRequestId:0,playerFailureHistory:[],video,preparedStreams:new Map(),preparedNext:'',playbackDuration:()=>600,
     $:selector=>selector==='#video'?video:ui,onlineSubtitleFor:()=>Promise.resolve(null),episodeRef:episode=>episode.url,jobByRef:()=>null,downloadedSeries:()=>[],
     renderVideoServers:()=>{},renderSubtitleTracks:()=>{},loadMissingSubtitleTracks:()=>{},ensureSubtitle:async()=>false,

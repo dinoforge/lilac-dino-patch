@@ -24,7 +24,9 @@ const { buildQuery, catalogQueries, lookupAdultCatalogMetadata, MAX_REQUESTS_PER
 
 const app = readRuntimeFile('src/app.js');
 function extractFunction(name, next, context = {}) {
-  const start = app.indexOf(`function ${name}(`);
+  const syncStart=app.indexOf(`function ${name}(`);
+  const asyncStart=app.indexOf(`async function ${name}(`);
+  const start=asyncStart>=0&& (syncStart<0||asyncStart<syncStart)?asyncStart:syncStart;
   const end = app.indexOf(`\nfunction ${next}(`, start);
   assert.ok(start >= 0 && end > start, `missing ${name}`);
   return vm.runInNewContext(`(${app.slice(start, end).trim()})`, context);
@@ -36,6 +38,37 @@ function identityFunction() {
   });
 }
 
+test('manual exclusions keep an identity-safe title snapshot for the Adult Catalog manager', () => {
+  const providers={reanime:'https://reanime.to',miruro:'https://www.miruro.to',animenosub:'https://animenosub.to',ohli24:'https://www.ohli24.net',linkkf:'https://linkkf.app'};
+  const labels={reanime:'RE:Anime',miruro:'Miruro',animenosub:'Animenosub',ohli24:'Ohli24',linkkf:'Linkkf'};
+  const adultCatalogIdentity=identityFunction();
+  const adultCatalogSnapshotUrl=extractFunction('adultCatalogSnapshotUrl','adultCatalogSnapshot',{URL,adultCatalogProviderOrigins:providers});
+  const adultCatalogSnapshot=extractFunction('adultCatalogSnapshot','normalizeAdultCatalogMetadataRecord',{
+    URL,adultCatalogIdentity,adultCatalogProviderOrigins:providers,adultCatalogSnapshotUrl
+  });
+  const values=new Map();
+  const storage={get:(key,fallback)=>values.has(key)?values.get(key):fallback,set:(key,value)=>values.set(key,value)};
+  const adultCatalogOverrideKey='dinoAdultCatalogOverrides';
+  const readAdultCatalogOverrides=extractFunction('readAdultCatalogOverrides','writeAdultCatalogOverride',{
+    adultCatalogOverrideKey,adultCatalogSnapshot,adultCatalogIdentity,adultCatalogProviderLabels:labels
+  });
+  const writeAdultCatalogOverride=extractFunction('writeAdultCatalogOverride','cancelAdultCatalogPage',{
+    adultCatalogOverrideKey,adultCatalogSnapshot,adultCatalogIdentity,readAdultCatalogOverrides
+  });
+  const excluded=item({id:'excluded-work',mal_id:'reanime:excluded-work',title:'직접 제외한 작품',title_native:'除外作品',synonyms:['Exclude alias']});
+  assert.equal(writeAdultCatalogOverride(storage,'reanime:excluded-work','exclude',excluded),true);
+  const raw=values.get(adultCatalogOverrideKey);
+  assert.equal(raw.entries[0].action,'exclude');
+  assert.equal(raw.entries[0].item.mal_id,'reanime:excluded-work');
+  assert.equal(raw.entries[0].item.title_native,'除外作品');
+  const restored=readAdultCatalogOverrides(storage).get('reanime:excluded-work');
+  assert.equal(restored.item.title,'직접 제외한 작품');
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.item.synonyms)),['Exclude alias']);
+  assert.equal(writeAdultCatalogOverride(storage,'reanime:excluded-work','auto'),true);
+  assert.equal(readAdultCatalogOverrides(storage).has('reanime:excluded-work'),false,
+    'automatic restore removes only this work key from the DinoPatch override store');
+});
+
 const item = (overrides = {}) => ({
   provider: 'reanime', id: 'series-77', mal_id: 'reanime:series-77', title: 'Example Japanese Title',
   title_english: 'Example English Title', synonyms: ['Example Alias'], year: 2021, season: 'FALL 2021',
@@ -43,6 +76,144 @@ const item = (overrides = {}) => ({
 });
 // A GraphQL root alias (search0: Page(...)) resolves directly to this Page value.
 const searchPage = (media, hasNextPage = false) => ({ pageInfo: { hasNextPage }, media });
+
+test('Adult Catalog refresh invalidation tracks saved work membership, not history-only or metadata updates', () => {
+  const changed = extractFunction('adultCatalogLibraryMembershipChanged', 'updateAdultCatalogManualBadge');
+  const previous = [{ mal_id: 'rean:one', title: 'Old title' }, { mal_id: 'rean:two', title: 'Two' }];
+  assert.equal(changed(previous, previous), false, 'the same library reference is unchanged');
+  assert.equal(changed(previous, previous.map(work => ({ ...work }))), false,
+    'record clones with the same saved work IDs do not force a catalog render');
+  assert.equal(changed(previous, [...previous, { mal_id: 'rean:three' }]), true,
+    'a newly saved work invalidates visible saved-state cards');
+  assert.equal(changed(previous, [previous[1]]), true,
+    'a removed work invalidates visible saved-state cards');
+});
+
+test('manual classification badge is scoped to Adult Catalog cards and follows state changes', () => {
+  const document = {
+    createElement() {
+      return { className: '', textContent: '', parentNode: null, remove() { this.parentNode?.remove(this); } };
+    }
+  };
+  const updateBadge = extractFunction('updateAdultCatalogManualBadge', 'reconcileAdultCatalogCards', { document });
+  const poster = {
+    children: [],
+    querySelector(selector) { return selector === '.adult-catalog-manual-badge'
+      ? this.children.find(child => child.className === 'adult-catalog-manual-badge') || null : null; },
+    append(child) { child.parentNode = this; this.children.push(child); },
+    remove(child) { this.children = this.children.filter(item => item !== child); child.parentNode = null; }
+  };
+  const card = { classList: { contains: name => name === 'adult-catalog-card' }, querySelector: selector => selector === '.poster' ? poster : null };
+
+  updateBadge(card, { adultCatalogManual: true });
+  assert.equal(poster.children.length, 1);
+  assert.equal(poster.children[0].textContent, '직접 지정');
+  updateBadge(card, { adultCatalogManual: true });
+  assert.equal(poster.children.length, 1, 'stable updates do not duplicate the badge');
+  updateBadge(card, { adultCatalogManual: false });
+  assert.equal(poster.children.length, 0, 'removing a manual decision clears its badge');
+  updateBadge({ classList: { contains: () => false }, querySelector: () => poster }, { adultCatalogManual: true });
+  assert.equal(poster.children.length, 0, 'the badge does not leak into non-catalog host cards');
+});
+
+test('title refresh keeps the manual classification in an Adult Catalog card accessible name', () => {
+  const start = app.indexOf('function refreshTitleElements(');
+  const end = app.indexOf('\n// A saved item\'s title', start);
+  assert.ok(start >= 0 && end > start, 'missing refreshTitleElements');
+  const work = { title: 'Example', title_native: '原題', adultCatalogManual: true };
+  const titleDetails = [{ label: '원어', value: '原題' }];
+  const titleLine = { textContent: '', title: '', hidden: true };
+  const titleNode = { dataset: { titleFor: 'work-key' }, textContent: '' };
+  const card = {
+    classList: { contains: name => name === 'adult-catalog-card' },
+    textContent: '',
+    querySelector(selector) {
+      if (selector === '[data-title-for]') return titleNode;
+      if (selector === '.adult-catalog-title-details') return titleLine;
+      return null;
+    },
+    insertBefore() {},
+    getAttribute(name) { return this[name] ?? null; },
+    setAttribute(name, value) { this[name] = value; }
+  };
+  const updateTitleDetails = extractFunction('updateAdultCatalogCardTitleDetails', 'adultCatalogLibraryMembershipChanged', {
+    document: { createElement: () => titleLine },
+    titleOf: value => value.title,
+    adultCatalogTitleDetails: () => titleDetails
+  });
+  const refresh = vm.runInNewContext(`(${app.slice(start, end).trim()})`, {
+    $$: selector => selector === '[data-title-for]' ? [titleNode]
+      : selector === '.anime-card' || selector === '.adult-catalog-card' ? [card] : [],
+    titleAnime: new Map([['work-key', work]]),
+    titleOf: value => value.title,
+    updateAdultCatalogCardTitleDetails: updateTitleDetails,
+    adultCatalogTitleDetails: () => titleDetails,
+    originalTitleOf: () => 'Original title',
+    heroPicks: [],
+    refreshSearchAutocomplete() {},
+    currentPlaybackContext: null,
+    updatePlayerTitle() {}
+  });
+
+  refresh();
+  assert.equal(card['aria-label'], 'Example 직접 지정 원어 原題');
+  work.adultCatalogManual = false;
+  refresh();
+  assert.equal(card['aria-label'], 'Example 원어 原題');
+});
+
+function createRendererGrid(document) {
+  const grid = {
+    children: [],
+    classList: { remove() {} },
+    get lastElementChild() { return this.children.at(-1) || null; },
+    append(element) { this.insertBefore(element, null); },
+    insertBefore(element, before) {
+      if (element.parentNode === this) {
+        const currentIndex = this.children.indexOf(element);
+        this.children.splice(currentIndex, 1);
+      }
+      const index = before ? this.children.indexOf(before) : this.children.length;
+      this.children.splice(index < 0 ? this.children.length : index, 0, element);
+      element.parentNode = this;
+      return element;
+    },
+    replaceChild(element, current) {
+      const index = this.children.indexOf(current);
+      this.removeChild(current);
+      this.insertBefore(element, this.children[index] || null);
+      return current;
+    },
+    removeChild(element) {
+      const index = this.children.indexOf(element);
+      if (index < 0) throw new Error('renderer grid child is missing');
+      this.children.splice(index, 1);
+      element.parentNode = null;
+      if (document.activeElement === element || document.activeElement?.closest?.('.adult-catalog-card') === element)
+        document.activeElement = document.body;
+      return element;
+    }
+  };
+  return grid;
+}
+
+function createRendererCard(value, document) {
+  const classes = new Set();
+  const element = {
+    value, dataset: {}, parentNode: null,
+    get isConnected() { return Boolean(this.parentNode); },
+    classList: { add: name => classes.add(name), contains: name => classes.has(name) },
+    closest(selector) { return selector === '.adult-catalog-card' && classes.has('adult-catalog-card') ? element : null; },
+    querySelector(selector) { return selector === '.heart' ? element.heart : null; },
+    focus() { document.activeElement = element; }
+  };
+  element.heart = {
+    closest(selector) { return selector === '.adult-catalog-card' ? element : null; },
+    matches(selector) { return selector === '.heart'; },
+    focus() { document.activeElement = element.heart; }
+  };
+  return element;
+}
 
 test('empty catalog and retry filters avoid title normalization while active filters still match titles', () => {
   let normalizeCalls = 0;
@@ -67,6 +238,180 @@ test('empty catalog and retry filters avoid title normalization while active fil
   assert.deepEqual(filterItems(items, '프리렌', normalize).map(item => item.title_korean), ['장송의 프리렌']);
   assert.deepEqual(filterRetryEntries(retries, '프리렌', normalize).map(([key]) => key), ['a']);
   assert.ok(normalizeCalls > 0, 'non-empty filters retain title matching');
+});
+
+test('Adult Catalog card rerenders reuse visible DOM nodes without stale item content', () => {
+  const start = app.indexOf('function renderAdultCatalogCards(items) {');
+  const end = app.indexOf('\nconst adultCatalog=', start);
+  assert.ok(start >= 0 && end > start, 'missing renderAdultCatalogCards');
+  let created = 0;
+  const state = { library: [] };
+  const adultCatalog = { renderRevision: 0 };
+  const document = { body: {}, activeElement: null };
+  const grid = createRendererGrid(document);
+  const reconcileAdultCatalogCards = extractFunction('reconcileAdultCatalogCards', 'renderAdultCatalogCards', { document });
+  let titleDetailsUpdates = 0;
+  const renderCards = vm.runInNewContext(`(${app.slice(start, end).trim()})`, {
+    $: () => grid,
+    titleOf: value => value.title,
+    adultCatalogTitleDetails: value => [
+      ...(value.title_native ? [{ label: '원어', value: value.title_native }] : []),
+      ...(value.title_english ? [{ label: '영어', value: value.title_english }] : [])
+    ],
+    adultCatalogIdentity: value => ({ workKey: String(value.mal_id ?? value.id ?? value.title ?? '') }),
+    imageOf: value => value.image || '',
+    saved: id => state.library.some(item => item.mal_id === id),
+    state,
+    adultCatalog,
+    document,
+    reconcileAdultCatalogCards,
+    updateAdultCatalogManualBadge() {},
+    card: value => {
+      created++;
+      const element = createRendererCard(value, document);
+      element.saved = state.library.some(item => item.mal_id === value.mal_id);
+      return element;
+    },
+    updateAdultCatalogCardTitleDetails(element, value, details) {
+      titleDetailsUpdates++;
+      element.secondaryTitle = details.map(({ label, value: title }) => `${label} · ${title}`).join(' / ');
+    }
+  });
+  const items = Array.from({ length: 80 }, (_, index) => ({
+    mal_id: `work-${index}`, title: `Work ${index}`, title_english: `Work ${index}`, year: 2024
+  }));
+  const originalIterations = 20;
+  for (let iteration = 0; iteration < originalIterations; iteration++) renderCards(items);
+  assert.equal(created, items.length,
+    `same-condition baseline recreated ${items.length * originalIterations} cards; keyed renderer should create only one per visible item`);
+  assert.equal(titleDetailsUpdates, items.length, 'unchanged visible data does not repeat title-detail DOM updates');
+  const initialNodes = [...grid.children];
+  assert.equal(initialNodes.length, 80);
+  for (let iteration = 0; iteration < originalIterations; iteration++) {
+    renderCards(items);
+    assert.equal(grid.children[17], initialNodes[17], 'unchanged visible cards keep their DOM nodes');
+  }
+
+  items[17] = { ...items[17], title: 'Updated work title' };
+  renderCards(items);
+  assert.equal(created, 81, 'an immutable item replacement creates only its changed card');
+  assert.notEqual(grid.children[17], initialNodes[17]);
+  assert.equal(grid.children[16], initialNodes[16]);
+
+  items[18] = { ...items[18], title_english: 'Mutated title' };
+  const beforeMutationNodes = [...grid.children];
+  renderCards(items);
+  assert.equal(created, 82, 'an immutable title change replaces only its changed card');
+  assert.notEqual(grid.children[18], beforeMutationNodes[18]);
+  assert.equal(grid.children[18].secondaryTitle, '영어 · Mutated title');
+  assert.equal(titleDetailsUpdates, items.length * 3, 'each changed visible page updates title details once');
+
+  const beforeLibraryChange = [...grid.children];
+  document.activeElement = beforeLibraryChange[17].heart;
+  state.library = [{ mal_id: 'work-17' }];
+  renderCards(items);
+  assert.equal(created, 83, 'changing the library snapshot invalidates only the card whose saved state changed');
+  assert.notEqual(grid.children[17], beforeLibraryChange[17]);
+  assert.equal(grid.children[17].saved, true);
+  assert.equal(document.activeElement, grid.children[17].heart,
+    'replacing the focused card after a saved-state change moves focus to the matching card action');
+  assert.equal(grid.children[16], beforeLibraryChange[16]);
+  assert.equal(titleDetailsUpdates, items.length * 4);
+
+  const beforeNativeMutation = [...grid.children];
+  items[19].title_native = '日本語の新しい題名';
+  adultCatalog.renderRevision++;
+  renderCards(items);
+  assert.equal(created, 83, 'an in-place native-title change reuses its card node');
+  assert.equal(grid.children[19], beforeNativeMutation[19]);
+  assert.equal(grid.children[19].secondaryTitle, '원어 · 日本語の新しい題名 / 영어 · Work 19');
+  assert.equal(titleDetailsUpdates, items.length * 5, 'native-title changes propagate into rendered card details');
+});
+
+test('Adult Catalog card title details avoid duplicate DOM writes on stable rerenders', () => {
+  const updateTitleDetails = extractFunction('updateAdultCatalogCardTitleDetails', 'adultCatalogLibraryMembershipChanged', {
+    adultCatalogTitleDetails: value => value.native ? [{ label: '원어', value: value.native }] : [],
+    titleOf: value => value.title
+  });
+  let writes = 0;
+  const fallback = { hidden: true, hasAttribute: () => false };
+  const line = {
+    _text: '원어 · Original', _title: '원어 · Original', _hidden: false,
+    get textContent() { return this._text; },
+    set textContent(value) { if (value !== this._text) writes++; this._text = value; },
+    get title() { return this._title; },
+    set title(value) { if (value !== this._title) writes++; this._title = value; },
+    get hidden() { return this._hidden; },
+    set hidden(value) { if (value !== this._hidden) writes++; this._hidden = value; }
+  };
+  const element = {
+    ariaLabel: 'Example 원어 Original',
+    classList: { contains: value => value === 'adult-catalog-card' },
+    querySelector: selector => selector === '.anime-card-native' ? fallback : line,
+    getAttribute: name => name === 'aria-label' ? element.ariaLabel : null,
+    setAttribute(name, value) { if (name === 'aria-label' && value !== this.ariaLabel) writes++; this.ariaLabel = value; }
+  };
+  const value = { title: 'Example', native: 'Original' };
+  updateTitleDetails(element, value);
+  assert.equal(writes, 0, 'a stable render should not rewrite identical title and accessibility values');
+  value.native = 'Changed Original';
+  updateTitleDetails(element, value);
+  assert.equal(writes, 3, 'changed text, tooltip and accessible name are each updated once');
+  assert.equal(line.textContent, '원어 · Changed Original');
+  assert.equal(element.ariaLabel, 'Example 원어 Changed Original');
+  const afterChange = writes;
+  updateTitleDetails(element, value);
+  assert.equal(writes, afterChange, 'the next stable render performs no duplicate DOM writes');
+  value.adultCatalogManual = true;
+  updateTitleDetails(element, value);
+  assert.equal(element.ariaLabel, 'Example 직접 지정 원어 Changed Original',
+    'the accessible card name announces its manual classification state');
+  value.adultCatalogManual = false;
+  updateTitleDetails(element, value);
+  assert.equal(element.ariaLabel, 'Example 원어 Changed Original',
+    'the accessible card name removes a manual decision after it is cleared');
+});
+
+test('Adult Catalog card refreshes in-place title metadata without rebuilding unchanged cards', () => {
+  const start = app.indexOf('function renderAdultCatalogCards(items) {');
+  const end = app.indexOf('\nconst adultCatalog=', start);
+  assert.ok(start >= 0 && end > start, 'missing renderAdultCatalogCards');
+  const state = { library: [] };
+  const adultCatalog = { renderRevision: 0 };
+  const document = { body: {}, activeElement: null };
+  const grid = createRendererGrid(document);
+  const reconcileAdultCatalogCards = extractFunction('reconcileAdultCatalogCards', 'renderAdultCatalogCards', { document });
+  let created = 0;
+  const renderCards = vm.runInNewContext(`(${app.slice(start, end).trim()})`, {
+    $: () => grid,
+    titleOf: value => value.title,
+    adultCatalogTitleDetails: value => value.title_native ? [{ label: '원어', value: value.title_native }] : [],
+    adultCatalogIdentity: value => ({ workKey: String(value.mal_id ?? value.id ?? value.title ?? '') }),
+    imageOf: value => value.image || '',
+    saved: id => state.library.some(item => item.mal_id === id),
+    state,
+    adultCatalog,
+    document,
+    reconcileAdultCatalogCards,
+    updateAdultCatalogManualBadge() {},
+    card: value => {
+      created++;
+      return createRendererCard(value, document);
+    },
+    updateAdultCatalogCardTitleDetails(element, value, details) { element.secondaryTitle = details.map(({ value: title }) => title).join(' / '); }
+  });
+  const item = { mal_id: 'work-native', title: 'Display title', title_native: '原題 A' };
+  const items = [item];
+  renderCards(items);
+  const initial = grid.children[0];
+  assert.equal(initial.secondaryTitle, '原題 A');
+
+  item.title_native = '原題 B';
+  adultCatalog.renderRevision++;
+  renderCards(items);
+  assert.equal(grid.children[0], initial, 'secondary-title refresh should reuse the card node');
+  assert.equal(grid.children[0].secondaryTitle, '原題 B', 'in-place metadata updates must not remain stale');
+  assert.equal(created, 1, 'metadata-only refresh must not rebuild the card');
 });
 
 test('Adult Catalog retry search caches title terms and invalidates in-place title changes', () => {
@@ -246,7 +591,8 @@ test('adult catalog manual inclusion preserves sanitized title aliases and work 
   const otherIncluded = overrides.get(workC.mal_id);
   assert.equal(reloaded.action, 'include');
   assert.equal(excluded.action, 'exclude');
-  assert.equal(excluded.item, undefined, 'exclude action does not attach an unverified title snapshot');
+  assert.equal(excluded.item.title, workB.title, 'manual exclusions retain a sanitized title for management after reload');
+  assert.deepEqual(JSON.parse(JSON.stringify(excluded.item.synonyms)), ['다른 작품 별칭']);
   assert.equal(otherIncluded.action, 'include');
   for (const field of ['title_native', 'title_japanese', 'title_original', 'title_english', 'romaji']) {
     assert.equal(reloaded.item[field], variants[field], `${field} survives settings reload`);
@@ -461,7 +807,7 @@ test('AniList adapter queries page-scoped numeric work IDs and emits explicit He
   assert.deepEqual(result.records[0].titles, ['Example Japanese Title', 'Example English Title', '日本語題名', 'Example Alias']);
 
   const identity = identityFunction();
-  const classify = extractFunction('classifyAdultCatalogItem', 'updateAdultCatalogDecision', { adultCatalogIdentity: identity });
+  const classify = extractFunction('classifyAdultCatalogItem', 'adultCatalogMetadataNeedsLookup', { adultCatalogIdentity: identity });
   const classified = classify(item(), { verifiedMetadata: result.records });
   assert.equal(classified.status, 'CONFIRMED_HENTAI');
   assert.equal(classified.evidence[0].source, 'AniList GraphQL');
@@ -486,6 +832,12 @@ test('ID based AniList results must echo the requested and linked identifiers be
   const valid = await lookupAdultCatalogMetadata([source], async () => response({}));
   assert.equal(valid.records.length, 1);
   assert.deepEqual(valid.revalidated, { anilistIds: [100], malIds: [200], sourceWorkKeys: [] });
+
+  const incomplete = await lookupAdultCatalogMetadata([source], async () => response({ genres: undefined }));
+  assert.equal(incomplete.records.length, 0);
+  assert.deepEqual(incomplete.diagnostics,[{code:'METADATA_INCOMPLETE',count:1}]);
+  assert.deepEqual(incomplete.revalidated,{anilistIds:[],malIds:[],sourceWorkKeys:[]},
+    'an identity-matching response with missing classification fields must not invalidate a previously verified cache record');
 });
 
 test('items without external IDs use bounded exact title, year, and format lookup', async () => {
@@ -518,7 +870,7 @@ test('items without external IDs use bounded exact title, year, and format looku
   });
 
   const identity = identityFunction();
-  const classify = extractFunction('classifyAdultCatalogItem', 'updateAdultCatalogDecision', { adultCatalogIdentity: identity });
+  const classify = extractFunction('classifyAdultCatalogItem', 'adultCatalogMetadataNeedsLookup', { adultCatalogIdentity: identity });
   assert.equal(classify(source, { verifiedMetadata: result.records }).status, 'CONFIRMED_HENTAI');
   assert.equal(classify({ ...source, id: 'other-source', mal_id: 'reanime:other-source' }, { verifiedMetadata: result.records }).status, 'UNKNOWN');
 });
@@ -546,7 +898,16 @@ test('title lookup rejects wrong year, format, season, near titles, and ambiguou
   }
 
   const adultOnly = await lookup(candidate({ genres: ['Ecchi'], isAdult: true }));
-  assert.deepEqual(adultOnly.records, []);
+  assert.deepEqual(adultOnly.records.map(record=>record.status), ['NOT_HENTAI'],
+    'an exact match with complete non-Hentai genres is cached as a negative, not inferred from the adult flag');
+  const classify=extractFunction('classifyAdultCatalogItem','adultCatalogMetadataNeedsLookup',{
+    adultCatalogIdentity:identityFunction()
+  });
+  assert.equal(classify(source,{verifiedMetadata:adultOnly.records}).status,'NOT_HENTAI',
+    'an exact source-title match keeps the negative outcome without loosening the Hentai criterion');
+  const incompleteMetadata=await lookup(candidate({genres:undefined}));
+  assert.deepEqual(incompleteMetadata.revalidated.sourceWorkKeys,[],
+    'a title match without a complete genre list cannot invalidate a prior source-bound record');
   const partialSearch = await lookup(candidate({}), true);
   assert.equal(partialSearch.available, true);
   assert.deepEqual(partialSearch.records, []);
@@ -614,7 +975,9 @@ test('adult rating, Ecchi, missing genres, unsafe identifiers, and overlarge pag
     item({ id: 'not-safe', mal_id: 'reanime:not-safe', anilistId: '1 OR 1=1', malId: null })
   ], query);
   assert.equal(nonHentai.available, true);
-  assert.deepEqual(nonHentai.records, []);
+  assert.deepEqual(nonHentai.records.map(record => record.status), ['NOT_HENTAI', 'NOT_HENTAI'],
+    'complete exact-ID genre responses persist as explicit negative evidence without treating adult rating or Ecchi as Hentai');
+  assert.equal(nonHentai.records.every(record => record.evidence.value === 'no-explicit-hentai-genre'), true);
   assert.equal(calls, 1);
 
   const unavailable = await lookupAdultCatalogMetadata(Array(37).fill(item()), query);
@@ -783,10 +1146,169 @@ test('metadata records require exact Hentai genre plus stable identity, year, an
     const result = await lookupAdultCatalogMetadata([item()], async () => ({ media0: {
       id: 100, idMal: 200, seasonYear: 2021, title: { romaji: 'Example Japanese Title' }, ...media
     } }));
-    if (index === 3) {
+    if (index === 0) {
       assert.equal(result.records.length, 1);
+      assert.equal(result.records[0].status, 'NOT_HENTAI');
+    } else if (index === 3) {
+      assert.equal(result.records.length, 1);
+      assert.equal(result.records[0].status, 'CONFIRMED_HENTAI');
     } else {
       assert.equal(result.records.length, 0);
     }
   }
+
+  for (const malformedGenres of [undefined, 'Ecchi', [null], ['']]) {
+    const result = await lookupAdultCatalogMetadata([item()], async () => ({ media0: {
+      id: 100, idMal: 200, seasonYear: 2021, title: { romaji: 'Example Japanese Title' },
+      ...(malformedGenres === undefined ? {} : { genres: malformedGenres })
+    } }));
+    assert.deepEqual(result.records, [], 'missing or malformed genre data cannot become a negative record');
+  }
+});
+
+test('verified negative AniList metadata survives cache reload and avoids repeat lookup', async () => {
+  const work=item();
+  const result=await lookupAdultCatalogMetadata([work],async()=>({media0:{
+    id:100,idMal:200,seasonYear:2021,format:'TV',season:'FALL',
+    title:{romaji:'Example Japanese Title',english:'Example English Title'},synonyms:['Example Alias'],genres:['Drama']
+  }}));
+  assert.equal(result.records.length,1);
+  assert.equal(result.records[0].status,'NOT_HENTAI');
+
+  const identity=identityFunction();
+  const normalize=extractFunction('normalizeAdultCatalogMetadataRecord','adultCatalogMetadataKey');
+  const metadataKey=extractFunction('adultCatalogMetadataKey','hydrateAdultCatalogMetadataCache');
+  const cacheKey='dinoAdultCatalogVerifiedMetadata';
+  const ttl=90*24*60*60*1000;
+  const max=256;
+  const hydrate=extractFunction('hydrateAdultCatalogMetadataCache','readAdultCatalogMetadata',{
+    normalizeAdultCatalogMetadataRecord:normalize,adultCatalogMetadataKey:metadataKey,
+    adultCatalogMetadataCacheKey:cacheKey,ADULT_CATALOG_METADATA_CACHE_MAX:max,ADULT_CATALOG_METADATA_CACHE_TTL:ttl
+  });
+  const cache=extractFunction('cacheAdultCatalogMetadata','readAdultCatalogOverrides',{
+    normalizeAdultCatalogMetadataRecord:normalize,adultCatalogMetadataKey:metadataKey,
+    hydrateAdultCatalogMetadataCache:hydrate,adultCatalogMetadataCacheKey:cacheKey,
+    ADULT_CATALOG_METADATA_CACHE_MAX:max,ADULT_CATALOG_METADATA_CACHE_TTL:ttl
+  });
+  const classify=extractFunction('classifyAdultCatalogItem','adultCatalogMetadataNeedsLookup',{
+    adultCatalogIdentity:identity
+  });
+  const needsLookup=extractFunction('adultCatalogMetadataNeedsLookup','updateAdultCatalogDecision',{
+    adultCatalogIdentity:identity,classifyAdultCatalogItem:classify
+  });
+  const values=new Map();
+  const storage={get:(key,fallback)=>values.has(key)?values.get(key):fallback,set:(key,value)=>values.set(key,value)};
+  const firstCatalog={dynamicMetadata:new Map(),metadataCacheLoaded:false};
+  const now=2_000_000_000_000;
+  cache(result.records,{storage,catalog:firstCatalog,now,revalidated:result.revalidated});
+  assert.equal(firstCatalog.dynamicMetadata.size,1);
+  assert.equal(classify(work,{verifiedMetadata:[...firstCatalog.dynamicMetadata.values()]}).status,'NOT_HENTAI');
+
+  const restartedCatalog={dynamicMetadata:new Map(),metadataCacheLoaded:false};
+  hydrate({storage,catalog:restartedCatalog,now:now+1000});
+  const restored=[...restartedCatalog.dynamicMetadata.values()].map(({cachedAt,...record})=>record);
+  assert.equal(classify(work,{verifiedMetadata:restored}).status,'NOT_HENTAI');
+  assert.equal(needsLookup(work,{verifiedMetadata:restored}),false,
+    'a fresh verified negative result does not trigger another metadata request');
+  const incomplete=await lookupAdultCatalogMetadata([work],async()=>({media0:{
+    id:100,idMal:200,seasonYear:2021,format:'TV',season:'FALL',
+    title:{romaji:'Example Japanese Title',english:'Example English Title'},synonyms:['Example Alias']
+  }}));
+  assert.deepEqual(incomplete.revalidated,{anilistIds:[],malIds:[],sourceWorkKeys:[]});
+  cache(incomplete.records,{storage,catalog:restartedCatalog,now:now+1000,revalidated:incomplete.revalidated});
+  assert.equal([...restartedCatalog.dynamicMetadata.values()][0]?.status,'NOT_HENTAI',
+    'an incomplete recheck cannot erase the older verified negative result');
+  assert.equal(needsLookup(work,{verifiedMetadata:[],manual:{workKey:work.mal_id,action:'exclude'}}),false,
+    'an explicit user exclusion remains authoritative and does not trigger metadata lookup');
+  assert.equal(needsLookup(work,{verifiedMetadata:[],manual:{workKey:work.mal_id,action:'include'}}),false,
+    'an explicit user inclusion also remains authoritative while AniList automation is skipped');
+  assert.equal(needsLookup({...work,title:'Unrelated title',title_english:'Other unrelated title',synonyms:[]},{verifiedMetadata:restored}),true,
+    'cached metadata that no longer validates against the catalogue identity is looked up again');
+  const expiredCatalog={dynamicMetadata:new Map(),metadataCacheLoaded:false};
+  hydrate({storage,catalog:expiredCatalog,now:now+ttl+1});
+  assert.equal(expiredCatalog.dynamicMetadata.size,0);
+  assert.equal(needsLookup(work,{verifiedMetadata:[]}),true,
+    'expired negative evidence is revalidated instead of treated as a permanent exclusion');
+});
+
+test('classification details distinguish dated cached evidence from packaged metadata and manual decisions', () => {
+  const work=item();
+  const record={source:'AniList GraphQL',status:'NOT_HENTAI',anilistId:100,malId:200,year:2021,format:'TV',season:'FALL',
+    titles:['Example Japanese Title','Example English Title'],evidence:{field:'genres',value:'no-explicit-hentai-genre'},cachedAt:Date.UTC(2026,11,27)};
+  const identity=identityFunction();
+  const classify=extractFunction('classifyAdultCatalogItem','adultCatalogMetadataNeedsLookup',{adultCatalogIdentity:identity});
+  const evidenceLabel=extractFunction('adultClassificationEvidenceLabel','adultClassificationPanelMarkup');
+  const panelMarkup=extractFunction('adultClassificationPanelMarkup','bindAdultClassificationControls',{
+    adultCatalogIdentity:identity,adultCatalogProviderLabels:{reanime:'RE:Anime'},escapeHtml:value=>String(value),
+    adultClassificationLabel:extractFunction('adultClassificationLabel','adultClassificationEvidenceLabel'),
+    adultClassificationEvidenceLabel:extractFunction('adultClassificationEvidenceLabel','adultClassificationPanelMarkup')
+  });
+  const cached=classify(work,{verifiedMetadata:[record]});
+  assert.equal(cached.status,'NOT_HENTAI');
+  assert.match(evidenceLabel(cached),/저장 확인 2026-12-27/);
+  assert.match(evidenceLabel(cached),/일 전 확인|오늘 확인/);
+  const html=panelMarkup(work,cached,null);
+  assert.match(html,/data-adult-classification-evidence/);
+  assert.match(html,/저장 확인 2026-12-27/);
+
+  const packaged=classify(work,{verifiedMetadata:[{...record,cachedAt:undefined}]});
+  assert.match(evidenceLabel(packaged),/확인 시각이 기록되지 않은 패키지 메타데이터/);
+
+  const manual=classify(work,{verifiedMetadata:[record],manual:{workKey:work.mal_id,action:'exclude'}});
+  assert.equal(manual.status,'NOT_HENTAI');
+  assert.equal(evidenceLabel(manual),'사용자 직접 결정이 자동 분류보다 우선합니다.');
+});
+
+test('renderer metadata reads keep verified cache time for classification freshness details', () => {
+  const cachedAt=Date.UTC(2026,11,27);
+  const cacheRecord={source:'AniList GraphQL',status:'NOT_HENTAI',anilistId:100,malId:200,year:2021,format:'TV',season:'FALL',
+    titles:['Example Japanese Title'],evidence:{field:'genres',value:'no-explicit-hentai-genre'},cachedAt};
+  const read=extractFunction('readAdultCatalogMetadata','cacheAdultCatalogMetadata',{
+    adultCatalog:{dynamicMetadata:new Map([['anilist:100',cacheRecord]])},
+    hydrateAdultCatalogMetadataCache(){},
+    $:()=>({textContent:'{"version":1,"records":[]}'})
+  });
+  assert.equal(read()[0].cachedAt,cachedAt,
+    'the renderer can tell a stored verified record from metadata without a recorded verification time');
+});
+
+test('catalog page metadata requests omit fresh verified cache entries and manual decisions', async () => {
+  const identity=identityFunction();
+  const cachedItem=item();
+  const cachedResponse=await lookupAdultCatalogMetadata([cachedItem],async()=>({media0:{
+    id:100,idMal:200,seasonYear:2021,format:'TV',season:'FALL',
+    title:{romaji:'Example Japanese Title',english:'Example English Title'},synonyms:['Example Alias'],genres:['Drama']
+  }}));
+  const verifiedMetadata=cachedResponse.records;
+  const manualItem=item({id:'manual-work',mal_id:'reanime:manual-work',anilistId:300,malId:400});
+  const manual={workKey:manualItem.mal_id,action:'exclude'};
+  const unresolvedItem=item({id:'unresolved-work',mal_id:'reanime:unresolved-work',
+    title:'Unresolved Work',title_english:'Unresolved Translation',anilistId:900,malId:901});
+  const classify=extractFunction('classifyAdultCatalogItem','adultCatalogMetadataNeedsLookup',{
+    adultCatalogIdentity:identity
+  });
+  const needsLookup=extractFunction('adultCatalogMetadataNeedsLookup','updateAdultCatalogDecision',{
+    adultCatalogIdentity:identity,classifyAdultCatalogItem:classify
+  });
+  const catalog={loading:false,metadataRetrying:false,done:false,request:0,offset:0,started:false,error:false,
+    metadataRetryItems:new Map(),metadataRetrySavedAt:new Map(),metadataDiagnostics:[],metadataRetryDiagnostics:[],
+    metadataUnavailable:false,seen:new Set()};
+  let received;
+  const window={DinoPatchSettings:{get:()=>true},lilac:{
+    providerCatalog:async()=>({data:[cachedItem,manualItem,unresolvedItem],done:true,total:3}),
+    adultCatalogMetadata:async items=>{received=items;return {available:true,records:[],diagnostics:[],retryWorkKeys:[]}}
+  }};
+  const load=extractFunction('loadAdultCatalogPage','rememberAdultCatalogMetadataRetryItems',{
+    adultCatalog:catalog,window,store:{},renderAdultCatalog(){},hydrateAdultCatalogManualEntriesForPage(){},
+    adultCatalogMetadataNeedsLookup:needsLookup,readAdultCatalogMetadata:()=>verifiedMetadata,
+    readAdultCatalogOverrides:()=>new Map([[manual.workKey,manual]]),adultCatalogIdentity:identity,
+    sanitizeAdultCatalogMetadataDiagnostics:entries=>Array.isArray(entries)?entries:[],
+    cacheAdultCatalogMetadata(){},rememberAdultCatalogMetadataRetryItems(){},persistAdultCatalogMetadataRetryState(){},
+    classifyAdultCatalogItems(){}
+  });
+  await load();
+  assert.deepEqual(received.map(entry=>entry.mal_id),[unresolvedItem.mal_id],
+    'only the unresolved page work crosses the renderer-to-main AniList lookup boundary');
+  assert.equal(catalog.done,true);
+  assert.equal(catalog.loading,false);
 });

@@ -48,94 +48,122 @@ function createOnlineSubtitleContext() {
     },
     $$: () => []
   });
-  vm.runInContext(`${onlineSubtitleSource}\nthis.subtitleAvailabilityMap = subtitleAvailabilityByEpisode; this.onlineSubtitleSearchMap = onlineSubtitleSearches;`, context);
+  vm.runInContext(`${onlineSubtitleSource}\nthis.subtitleAvailabilityMap = subtitleAvailabilityByEpisode; this.subtitleAvailabilityUpdatedAtMap = subtitleAvailabilityUpdatedAt; this.subtitleAvailabilityTtlMs = ONLINE_SUBTITLE_CACHE_TTL_MS; this.onlineSubtitleSearchMap = onlineSubtitleSearches;`, context);
   return { context, requests };
 }
 
-test('reused pending subtitle search updates availability for the current playback request', async () => {
+test('subtitle lookup checks the preferred source first and stops after a match', async () => {
   const h = createOnlineSubtitleContext(), anime = { provider: 'reanime', id: 'show-1' };
   const firstPlayback = h.context.onlineSubtitleFor('테스트 애니', 1, anime);
-  assert.equal(h.requests.length, 3);
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0].source, 'kairan');
   h.context.playbackRequestId++;
   const replay = h.context.onlineSubtitleFor('테스트 애니', 1, anime);
   assert.strictEqual(replay, firstPlayback, 'the pending episode search is reused');
 
   h.requests.find(request => request.source === 'kairan').resolve({ path: 'episode-1.vtt', url: 'subtitle://episode-1' });
-  h.requests.find(request => request.source === 'csora').resolve(null);
-  h.requests.find(request => request.source === 'anissia').resolve(null);
   const result = await replay;
 
   assert.equal(result.source, 'kairan');
   assert.deepEqual(JSON.parse(JSON.stringify(h.context.subtitleAvailabilityMap.get('reanime:episode-1'))), {
-    kairan: 'available', csora: 'unavailable', anissia: 'unavailable'
+    kairan: 'available'
   });
 
-  h.context.playbackRequestId++;
-  const availability = h.context.subtitleAvailabilityMap.get('reanime:episode-1');
-  for (const source of ['kairan', 'csora', 'anissia']) availability[source] = 'checking';
   const cachedResult = h.context.onlineSubtitleFor('테스트 애니', 1, anime);
   assert.strictEqual(cachedResult, firstPlayback, 'a completed match is cached for the episode');
   await cachedResult;
-  assert.deepEqual(JSON.parse(JSON.stringify(availability)), {
-    kairan: 'available', csora: 'unavailable', anissia: 'unavailable'
+  assert.deepEqual(JSON.parse(JSON.stringify(h.context.subtitleAvailabilityMap.get('reanime:episode-1'))), {
+    kairan: 'available'
   });
-  assert.equal(h.requests.length, 3, 'replay does not duplicate subtitle network requests');
+  assert.equal(h.requests.length, 1, 'a preferred-source match avoids unused provider requests');
 });
 
-test('switching episodes and back reuses each pending subtitle search without cross-episode status updates', async () => {
+test('subtitle fallback queries later sources only after an exact miss', async () => {
+  const h = createOnlineSubtitleContext(), anime = { provider: 'reanime', id: 'show-1' };
+  const search = h.context.onlineSubtitleFor('테스트 애니', 1, anime);
+  assert.deepEqual(h.requests.map(request => request.source), ['kairan']);
+  h.requests[0].resolve(null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(h.requests.map(request => request.source), ['kairan', 'csora']);
+  h.requests[1].resolve({ path: 'episode-1-csora.vtt', url: 'subtitle://episode-1-csora' });
+  assert.equal((await search).source, 'csora');
+  assert.deepEqual(h.requests.map(request => request.source), ['kairan', 'csora'], 'Anissia is not queried after a fallback match');
+});
+
+test('switching episodes reuses matching pending work without cross-episode status updates', async () => {
   const h = createOnlineSubtitleContext(), anime = { provider: 'reanime', id: 'show-1' };
   const firstEpisodeSearch = h.context.onlineSubtitleFor('테스트 애니', 1, anime);
+  assert.equal(h.requests.length, 1);
   h.context.playbackRequestId++;
   h.context.currentEpisodeKey = 'reanime:episode-2';
   const secondEpisodeSearch = h.context.onlineSubtitleFor('테스트 애니', 2, anime);
-  assert.equal(h.requests.length, 6);
+  assert.equal(h.requests.length, 2);
 
   h.context.playbackRequestId++;
   h.context.currentEpisodeKey = 'reanime:episode-1';
   const replayFirstEpisode = h.context.onlineSubtitleFor('테스트 애니', 1, anime);
   assert.strictEqual(replayFirstEpisode, firstEpisodeSearch, 'returning to episode one reuses its original search');
-  assert.equal(h.requests.length, 6, 'switching back does not start duplicate provider requests');
+  assert.equal(h.requests.length, 2, 'switching back does not start duplicate provider requests');
 
   h.requests.find(request => request.episode === 1 && request.source === 'kairan').resolve({ path: 'episode-1.vtt', url: 'subtitle://episode-1' });
-  h.requests.filter(request => request.episode === 1 && request.source !== 'kairan').forEach(request => request.resolve(null));
   assert.equal((await replayFirstEpisode).source, 'kairan');
   assert.deepEqual(JSON.parse(JSON.stringify(h.context.subtitleAvailabilityMap.get('reanime:episode-1'))), {
-    kairan: 'available', csora: 'unavailable', anissia: 'unavailable'
+    kairan: 'available'
   });
 
   h.requests.find(request => request.episode === 2 && request.source === 'kairan').resolve({ path: 'episode-2.vtt', url: 'subtitle://episode-2' });
-  h.requests.filter(request => request.episode === 2 && request.source !== 'kairan').forEach(request => request.resolve(null));
   await secondEpisodeSearch;
   assert.deepEqual(JSON.parse(JSON.stringify(h.context.subtitleAvailabilityMap.get('reanime:episode-1'))), {
-    kairan: 'available', csora: 'unavailable', anissia: 'unavailable'
+    kairan: 'available'
   }, 'late episode-two results do not overwrite episode one');
 
   h.context.playbackRequestId++;
   h.context.currentEpisodeKey = 'reanime:episode-2';
   const replaySecondEpisode = h.context.onlineSubtitleFor('테스트 애니', 2, anime);
-  assert.strictEqual(replaySecondEpisode, secondEpisodeSearch, 'returning to episode two reuses its completed search');
-  assert.equal(h.requests.length, 6, 'neither episode creates a second provider search');
+  assert.notStrictEqual(replaySecondEpisode, secondEpisodeSearch, 'a superseded request is not reused as a completed result');
+  assert.equal(h.requests.length, 3, 'selecting the second episode again starts its preferred-source check');
+  h.requests[2].resolve({ path: 'episode-2-retry.vtt', url: 'subtitle://episode-2-retry' });
   assert.equal((await replaySecondEpisode).source, 'kairan');
   assert.deepEqual(JSON.parse(JSON.stringify(h.context.subtitleAvailabilityMap.get('reanime:episode-2'))), {
-    kairan: 'available', csora: 'unavailable', anissia: 'unavailable'
+    kairan: 'available'
   });
 });
 
 test('a subtitle search with no matches is evicted so a later replay can retry', async () => {
   const h = createOnlineSubtitleContext(), anime = { provider: 'reanime', id: 'show-1' };
   const first = h.context.onlineSubtitleFor('테스트 애니', 1, anime);
-  h.requests.forEach(request => request.resolve(null));
+  h.requests[0].resolve(null);
+  await new Promise(resolve => setImmediate(resolve));
+  h.requests[1].resolve(null);
+  await new Promise(resolve => setImmediate(resolve));
+  h.requests[2].resolve(null);
   assert.equal(await first, null);
   assert.equal(h.context.onlineSubtitleSearchMap.size, 0);
 
   const retry = h.context.onlineSubtitleFor('테스트 애니', 1, anime);
-  assert.equal(h.requests.length, 6, 'a later replay starts one fresh provider batch');
-  const retryRequests = h.requests.slice(3);
-  retryRequests.find(request => request.source === 'kairan').resolve(null);
-  retryRequests.find(request => request.source === 'csora').resolve({ path: 'episode-1-csora.vtt', url: 'subtitle://episode-1-csora' });
-  retryRequests.find(request => request.source === 'anissia').resolve(null);
+  assert.equal(h.requests.length, 4, 'a later replay starts one fresh preferred-source query');
+  h.requests[3].resolve(null);
+  await new Promise(resolve => setImmediate(resolve));
+  h.requests[4].resolve({ path: 'episode-1-csora.vtt', url: 'subtitle://episode-1-csora' });
   assert.equal((await retry).source, 'csora');
-  assert.equal(h.requests.length, 6, 'the retry did not duplicate its own providers');
+  assert.equal(h.requests.length, 5, 'the retry does not query beyond its first fallback match');
+});
+
+test('subtitle availability and successful lookup expire before a later playback retry', async () => {
+  const h = createOnlineSubtitleContext(), anime = { provider: 'reanime', id: 'show-1' };
+  const first = h.context.onlineSubtitleFor('테스트 애니', 1, anime);
+  h.requests[0].resolve({ path: 'episode-1.vtt', url: 'subtitle://episode-1' });
+  await first;
+  const cached = [...h.context.onlineSubtitleSearchMap.values()][0];
+  cached.expiresAt = Date.now() - 1;
+  h.context.subtitleAvailabilityUpdatedAtMap.set('reanime:episode-1', Date.now() - h.context.subtitleAvailabilityTtlMs - 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.context.currentSubtitleAvailability())), {}, 'expired availability returns to unknown');
+
+  const refreshed = h.context.onlineSubtitleFor('테스트 애니', 1, anime);
+  assert.notStrictEqual(refreshed, first);
+  assert.equal(h.requests.length, 2, 'refresh first checks only the preferred source');
+  h.requests[1].resolve({ path: 'episode-1-new.vtt', url: 'subtitle://episode-1-new' });
+  assert.equal((await refreshed).result.path, 'episode-1-new.vtt');
 });
 
 function extractMain(startMarker, endMarker) {

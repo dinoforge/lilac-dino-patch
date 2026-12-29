@@ -38,7 +38,9 @@
 #dinoPatchSettings .dino-module-row{padding:14px 0;border-top:1px solid var(--line)}
 #dinoPatchSettings .dino-module-state{display:inline-block;margin:6px 8px 0 0;padding:3px 8px;border-radius:999px;background:color-mix(in srgb,var(--lilac) 14%,transparent);font-size:12px}
 #dinoPatchSettings [role=status]{min-height:1.45em}
+#settingsView .settings-nav button{min-height:44px}
 @media(max-width:700px){#dinoPatchSettings .dino-settings-card{padding:14px;margin:12px 0}#dinoPatchSettings .dino-settings-actions>*{flex:1 1 180px}#dinoPatchSettings .dino-provider-status-list{grid-template-columns:1fr}}
+@media(max-width:860px){#settingsView .settings-layout{gap:12px;min-width:0}#settingsView .settings-nav{box-sizing:border-box;display:flex;flex-flow:row nowrap;align-items:center;width:100%;min-width:0;max-width:100%;gap:6px;padding:0 2px 7px;overflow-x:auto;overflow-y:hidden;overscroll-behavior-inline:contain;scrollbar-width:thin;scrollbar-color:var(--line) transparent}#settingsView .settings-nav h1{flex:0 0 auto;width:auto;margin:0;padding:0 7px 0 0;font-size:22px}#settingsView .settings-nav button{flex:0 0 auto;width:auto;height:44px;min-height:44px;padding:0 12px;white-space:nowrap}#settingsView .settings-nav button.selected::before{display:none}#settingsView .android-settings{min-width:0}}
 `;
 
   function cleanText(value, max = 240) {
@@ -451,6 +453,31 @@
     function bind() {
       if (!doc || !doc.querySelector('#dinoPatchSettings') || doc.documentElement.dataset.dinoSettingsBound === 'true') return;
       doc.documentElement.dataset.dinoSettingsBound = 'true';
+      let settingsRailRevealQueued = false;
+      const revealSelectedSettingsTab = () => {
+        const nav = doc.querySelector('#settingsView .settings-nav');
+        const selected = nav?.querySelector('[data-settings-tab][aria-selected="true"]');
+        if (!nav || !selected || nav.clientWidth <= 0 || nav.scrollWidth <= nav.clientWidth + 1) return;
+        const overflow = win?.getComputedStyle?.(nav)?.overflowX;
+        if (overflow && overflow !== 'auto' && overflow !== 'scroll') return;
+        const bounds = nav.getBoundingClientRect();
+        const left = bounds.left + nav.clientLeft + 8;
+        const right = bounds.left + nav.clientLeft + nav.clientWidth - 8;
+        const selectedBounds = selected.getBoundingClientRect();
+        if (selectedBounds.left < left) nav.scrollLeft = Math.max(0, nav.scrollLeft - (left - selectedBounds.left));
+        else if (selectedBounds.right > right) nav.scrollLeft += selectedBounds.right - right;
+      };
+      const scheduleSettingsRailReveal = () => {
+        if (settingsRailRevealQueued) return;
+        settingsRailRevealQueued = true;
+        const run = () => { settingsRailRevealQueued = false; revealSelectedSettingsTab(); };
+        setTimeout(run, 0);
+      };
+      const settingsNav = doc.querySelector('#settingsView .settings-nav');
+      if (settingsNav && typeof win?.MutationObserver === 'function') {
+        const navSelectionObserver = new win.MutationObserver(scheduleSettingsRailReveal);
+        navSelectionObserver.observe(settingsNav, { subtree: true, attributes: true, attributeFilter: ['aria-selected'] });
+      }
       const style = doc.createElement('style'); style.dataset.dinoSettingsStyle = 'true'; style.textContent = CSS;
       if (!doc.querySelector('style[data-dino-settings-style]')) doc.head?.append(style);
       doc.addEventListener('change', event => {
@@ -482,8 +509,11 @@
       });
       doc.addEventListener('click', event => {
         const tab = event.target?.closest?.('[data-settings-tab]');
+        const viewButton = event.target?.closest?.('[data-view]');
+        if (tab || viewButton?.dataset.view === 'settings') scheduleSettingsRailReveal();
         if (tab?.dataset.settingsTab === 'dino') { render(); refreshRuntimeStatus(); }
       }, true);
+      win?.addEventListener?.('resize', scheduleSettingsRailReveal, { passive: true });
       doc.addEventListener('keydown', event => {
         const current = event.target?.closest?.('[data-settings-tab]');
         if (!current || !['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft'].includes(event.key)) return;
@@ -512,7 +542,7 @@
         if (event.target?.closest?.('[data-settings-tab]') || event.target?.closest?.('[data-view]')) setTimeout(syncObserver, 0);
       }, true);
       render();
-      setTimeout(syncObserver, 0);
+      setTimeout(() => { syncObserver(); scheduleSettingsRailReveal(); }, 0);
     }
     const controller = { key: SETTINGS_KEY, schemaVersion: SETTINGS_SCHEMA_VERSION, get, set, reset, resetWithConfirmation, snapshot,
       revision(path) { return pathRevisions.get(path) || 0; }, storageState: () => loadState,

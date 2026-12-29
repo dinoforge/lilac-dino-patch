@@ -66,8 +66,10 @@ test('Native manager renders one fixed integrated screen without scrollbars or t
     'long diagnostics remain available in an independent detail window');
   assert.match(gui,/fn update_details_window\([\s\S]*?ScrollArea::vertical\(\)/,
     'long release notes remain available in an independent detail window');
-  assert.match(gui, /let compact = ctx\.content_rect\(\)\.height\(\) <= 400\.0;[\s\S]*?let vertical_inset = if compact\s*\{\s*6\s*\}\s*else\s*\{\s*10\s*\};[\s\S]*?inner_margin\(Margin\s*\{\s*left:\s*14,\s*right:\s*14,\s*top:\s*vertical_inset,\s*bottom:\s*18,\s*\}\)/,
-    'short windows keep compact top spacing and an explicit footer-safe bottom inset');
+  assert.match(gui, /let compact = compact_layout\(ctx\.content_rect\(\)\.height\(\)\);[\s\S]*?let vertical_inset = if compact\s*\{\s*6\s*\}\s*else\s*\{\s*10\s*\};[\s\S]*?inner_margin\(Margin\s*\{\s*left:\s*14,\s*right:\s*14,\s*top:\s*vertical_inset,\s*bottom:\s*18,\s*\}\)/,
+    'short windows use the shared compact-layout helper and retain the explicit footer-safe bottom inset');
+  assert.match(gui,/const COMPACT_LAYOUT_MAX_HEIGHT: f32 = 440\.0/,
+    'the compact threshold is centralized so every manager panel uses the same rule');
   assert.match(gui,/with_inner_size\(\[680\.0, 420\.0\]\)/);
   assert.match(gui,/with_min_inner_size\(\[600\.0, 380\.0\]\)/);
 });

@@ -41,8 +41,8 @@ test('recovery does not switch to another audio kind and stops when candidates a
 test('automatic recovery still resumes exact seconds at the end of a video',()=>{
   const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
   const app=fs.readFileSync(path.resolve(__dirname,'../src/app.js'),'utf8');
-  const at=app.indexOf('function applyPendingResume()'),end=app.indexOf('\n',at);
-  const video={currentTime:0},context={pendingResumeSeconds:118,pendingResumeProgress:0,$:()=>video,playbackDuration:()=>120};
+  const at=app.indexOf('function applyPendingResume()'),end=app.indexOf('\nfunction showPlayerControls()',at);
+  const video={currentTime:0},context={pendingProviderResume:null,pendingResumeSeconds:118,pendingResumeProgress:0,$:()=>video,playbackDuration:()=>120};
   vm.createContext(context);vm.runInContext(app.slice(at,end),context);
   assert.equal(context.applyPendingResume(),true);assert.equal(video.currentTime,118);assert.equal(context.pendingResumeSeconds,null);
 });

@@ -537,7 +537,7 @@ test('continue card progress markup closes its width attribute before the episod
   const start = appSource.indexOf('function renderContinue(){'), end = appSource.indexOf('init();', start);
   assert.ok(start >= 0 && end > start, 'Missing continue card renderer');
   const render = appSource.slice(start, end);
-  const progress = render.match(/history-progress"><i style="width:\$\{Math\.max\(0,Math\.min\(100,h\.progress\|\|0\)\)\}%([^<]*)<\/i>/);
+  const progress = render.match(/history-progress"><i style="width:\$\{progress\}%([^<]*)<\/i>/);
   assert.ok(progress, 'continue progress element is present');
   assert.equal(progress[1], '">');
 });
@@ -675,7 +675,7 @@ test('subtitle source preference is per series and reset preserves its other sav
   assert.deepEqual(picks['reanime:two'], { source: 'linkkf', jimaku: { release: 'other' }, at: 2 });
 });
 
-test('automatic subtitle search tries the selected series source first', async () => {
+test('automatic subtitle search does not request fallback sources after the selected source matches', async () => {
   const searched = [];
   const context = vm.createContext({
     playbackRequestId: 7,
@@ -689,7 +689,7 @@ test('automatic subtitle search tries the selected series source first', async (
 
   const found = await context.onlineSubtitleFor('테스트 애니', 1, { provider: 'reanime', id: 'one' });
   assert.equal(found.source, 'csora');
-  assert.deepEqual(searched, ['csora', 'kairan', 'anissia']);
+  assert.deepEqual(searched, ['csora']);
 });
 
 test('manually choosing a Re:Anime subtitle track does not change the settings default', async () => {

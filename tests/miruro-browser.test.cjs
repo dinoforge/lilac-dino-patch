@@ -6,7 +6,7 @@ test('document transport shares bootstrap and preserves binary bytes and error s
  let windows=0,loads=0;const requests=[];
  const binary=Buffer.from([0,255,128,13,10,42]);
  class Window extends EventEmitter{
-  constructor(options){super();windows++;assert.equal(options.show,false);assert.equal(options.webPreferences.nodeIntegration,false);this.webContents=new EventEmitter();this.webContents.setWindowOpenHandler=()=>{};this.webContents.mainFrame={executeJavaScript:async script=>vm.runInNewContext(script,{location:{origin:'https://www.miruro.to'},fetch:async(url,options)=>{requests.push(url);assert.equal(options.credentials,'include');const status=Number(new URL(url).searchParams.get('status'))||200;return new Response(binary,{status,headers:{'content-type':'application/octet-stream'}})},AbortSignal,Uint8Array,String,Array,btoa})};}
+  constructor(options){super();windows++;assert.equal(options.show,false);assert.equal(options.webPreferences.nodeIntegration,false);this.webContents=new EventEmitter();this.webContents.setWindowOpenHandler=()=>{};this.webContents.mainFrame={executeJavaScript:async script=>vm.runInNewContext(script,{window:{location:{origin:'https://www.miruro.to'}},location:{origin:'https://www.miruro.to'},fetch:async(url,options)=>{requests.push(url);assert.equal(options.credentials,'include');const status=Number(new URL(url).searchParams.get('status'))||200;return new Response(binary,{status,headers:{'content-type':'application/octet-stream'}})},AbortController,AbortSignal,Uint8Array,String,Array,btoa})};}
   async loadURL(){loads++;setImmediate(()=>this.webContents.emit('dom-ready'))}
   isDestroyed(){return Boolean(this.dead)}
   destroy(){this.dead=true;this.emit('closed')}

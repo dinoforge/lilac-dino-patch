@@ -715,7 +715,10 @@ test('generated preview provider search preserves distinct works without English
     && entry.identity.anilistId === 10 && entry.term === 'Sousou no Frieren'));
   assert.match(generatedMain, /ipcMain\.handle\('titles:variant-evidence'/);
   const generatedPreload = readPackageFile('electron/preload.cjs');
-  assert.match(generatedPreload, /titleVariantEvidence: \(query, options = \{\}\) => dinoSearchInvoke\('titles:variant-evidence', \[query\], options\?\.signal\)/);
+  assert.match(generatedPreload, /createSearchRequestId: \(\) => createDinoSearchRequestId\(\)/,
+    'the preload returns an opaque request ID rather than accepting a cross-context AbortSignal');
+  assert.match(generatedPreload, /cancelSearchRequest: \(channel, requestId\) =>/);
+  assert.match(generatedPreload, /titleVariantEvidence: \(query, options = \{\}\) => dinoSearchInvoke\('titles:variant-evidence', \[query\], options\)/);
 });
 
 test('search limits concurrent provider requests and reports partial provider failures', async () => {
@@ -925,8 +928,15 @@ test('search UI loads the grouping model before app code and routes source chang
   assert.ok(htmlSource.indexOf('src="integrated-search.js"') < htmlSource.indexOf('src="app.js"'));
   assert.match(appSource, /LilacIntegratedSearch\.searchProviders\(/);
   assert.match(appSource, /const first=await LilacIntegratedSearch\.searchProviders\(\{\.\.\.searchOptions,query\}\)/);
-  assert.match(appSource, /window\.lilac\.titleVariantEvidence\(query\)/,
-    'the renderer requests identity-backed title variants before overseas searches');
+  assert.match(appSource, /let activeIntegratedSearchController=null;/);
+  assert.match(appSource, /function invalidateIntegratedSearch\(\)\{[^\n]*activeIntegratedSearchController\?\.abort\(\);activeIntegratedSearchController=null;doSearch\.token=/,
+    'leaving search aborts active requests and invalidates any late results');
+  assert.match(appSource, /signal:requestController\?\.signal\|\|null/,
+    'new provider requests receive the current query cancellation signal');
+  assert.match(appSource, /loadIntegratedSearchTitleVariants\(window\.lilac,query,requestController\?\.signal\)/,
+    'optional title-variant adapters preserve the main search and share its cancellation signal');
+  assert.match(appSource, /if\(!terms&&typeof lilac\?\.titleVariants==='function'\)/,
+    'a missing or failed evidence adapter falls back only when the legacy title API exists');
   assert.match(appSource, /titleVariantEvidence:Array\.isArray\(variantData\?\.evidence\)\?variantData\.evidence:\[\]/,
     'the overseas provider run receives the trusted identity evidence');
   assert.match(mainSource, /ipcMain\.handle\('titles:variant-evidence',\(_,query\)=>titleSearchVariantEvidence\(query\)/,
@@ -934,7 +944,7 @@ test('search UI loads the grouping model before app code and routes source chang
   assert.match(mainSource, /function anilistMediaCandidates\(title,anime=\{\}\)/,
     'AniList title matching retains native and synonym fields for verified variants');
   assert.match(appSource, /extra=await LilacIntegratedSearch\.searchProviders\(\{\.\.\.searchOptions,providers:missingProviders,query:'',terms,\s*titleVariantEvidence:Array\.isArray\(variantData\?\.evidence\)\?variantData\.evidence:\[\],localSearch:async\(\)=>null\}\)/);
-  assert.match(appSource, /catch\(error\)\{if\(token!==doSearch\.token\)return;applyIntegratedSearchResult\(first\);\$\('#searchStatus'\)\.textContent\+=' · 다른 제목 표기 검색은 실패했어요';return\}/,
+  assert.match(appSource, /catch\(error\)\{if\(token!==doSearch\.token\)return;applyIntegratedSearchResult\(first\);setIntegratedSearchStatus\(/,
     'a failed optional title-variant request preserves the primary provider results');
   assert.match(appSource, /applyIntegratedSearchResult\(LilacIntegratedSearch\.mergeSearchResults\(first,extra\)\)/,
     'the renderer merges title variants only after the additional provider search resolves');
@@ -1496,6 +1506,64 @@ test('provider search tracks only actual queried titles, including merged multil
   assert.deepEqual(combined.statuses[0].queries,['English Title','日本語のタイトル','English Variant']);
   assert.equal(combined.statuses[0].attempts,3);
   assert.equal(combined.statuses[0].resultCount,0);
+});
+
+test('provider search collapses case and whitespace variants before dispatch without rewriting punctuation',async()=>{
+  const calls=[];
+  const result=await searchProviders({providers:['reanime'],query:'  Frieren   Beyond Journey’s End  ',
+    terms:['frieren beyond journey’s end','Frieren Beyond Journey’s End','Frieren: Beyond Journey’s End'],
+    localSearch:async()=>null,
+    search:async(_provider,term)=>{calls.push(term);return {data:[]}}
+  });
+  assert.deepEqual(calls,['Frieren   Beyond Journey’s End','Frieren: Beyond Journey’s End'],
+    'whitespace and casing duplicates share one request while punctuation remains an independent search term');
+  assert.equal(result.statuses[0].attempts,2);
+  assert.deepEqual(result.statuses[0].queries,['Frieren   Beyond Journey’s End','Frieren: Beyond Journey’s End']);
+});
+
+test('provider results cannot claim another supplier identity',async()=>{
+  const result=await searchProviders({providers:['reanime','miruro'],query:'Frieren',
+    localSearch:async()=>null,
+    search:async provider=>provider==='reanime'?{data:[
+      {provider:'reanime',mal_id:'reanime:frieren',title:'Frieren'},
+      {provider:'miruro',mal_id:'miruro:wrong-source',title:'Injected source row'}
+    ]}:{data:[{provider:'miruro',mal_id:'miruro:frieren',title:'Frieren'}]}
+  });
+  const reanime=result.statuses.find(status=>status.provider==='reanime');
+  assert.equal(reanime.state,'partial');
+  assert.equal(reanime.resultCount,1);
+  assert.ok(reanime.failureKinds.includes('provider-error'));
+  assert.deepEqual(result.items.map(item=>item.provider),['reanime','miruro']);
+  assert.equal(result.items.some(item=>item.mal_id==='miruro:wrong-source'),false);
+});
+
+test('malformed provider payload is reported as a provider failure',async()=>{
+  const result=await searchProviders({providers:['reanime'],query:'Frieren',
+    localSearch:async()=>null,search:async()=>({data:{items:[]}})});
+  assert.equal(result.statuses[0].state,'failed');
+  assert.ok(result.statuses[0].failureKinds.includes('provider-error'));
+  assert.equal(result.items.length,0);
+});
+
+test('malformed explicit provider identities are rejected instead of defaulting to the requested source',async()=>{
+  const result=await searchProviders({providers:['reanime'],query:'Frieren',
+    localSearch:async()=>null,search:async()=>({data:[{provider:{name:'reanime'},mal_id:'bad:1',title:'Frieren'}]})});
+  assert.equal(result.statuses[0].state,'failed');
+  assert.equal(result.statuses[0].resultCount,0);
+  assert.ok(result.statuses[0].failureKinds.includes('provider-error'));
+});
+
+test('valid provider results survive alongside malformed and cross-provider rows',async()=>{
+  const result=await searchProviders({providers:['reanime'],query:'Frieren',localSearch:async()=>null,
+    search:async()=>({data:[
+      {provider:'reanime',mal_id:'reanime:frieren',title:'Sousou no Frieren'},
+      {provider:{name:'reanime'},mal_id:'invalid:provider-shape',title:'Invalid provider shape'},
+      {provider:'miruro',mal_id:'miruro:wrong-provider',title:'Wrong provider result'}
+    ]})});
+  assert.equal(result.statuses[0].state,'partial');
+  assert.equal(result.statuses[0].resultCount,1);
+  assert.ok(result.statuses[0].failureKinds.includes('provider-error'));
+  assert.deepEqual(result.items.map(item=>item.mal_id),['reanime:frieren']);
 });
 
 test('slow supplier request times out without blocking other supplier results',async()=>{

@@ -1,0 +1,46 @@
+.history-work-group {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.history-work-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.history-work-head > .history-card {
+  min-width: 0;
+}
+
+.history-work-expand {
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 160px;
+  white-space: normal;
+  line-height: 1.25;
+}
+
+.history-work-episodes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+.history-work-episodes[hidden] {
+  display: none;
+}
+
+@media (max-width: 620px) {
+  .history-work-head {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .history-work-expand {
+    justify-self: start;
+  }
+}

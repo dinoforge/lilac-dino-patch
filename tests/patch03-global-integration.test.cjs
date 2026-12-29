@@ -77,6 +77,10 @@ function harness({ integrated=true, firstReturnsUnrelated=false, persistedStorag
   const events=new Map(), scheduled=[];
   const document={
     querySelector:selector=>nodes.get(selector)||null,
+    querySelectorAll:selector=>{
+      const match=String(selector).match(/^(#[^\s]+)\s+(.+)$/);
+      return match?nodes.get(match[1])?.querySelectorAll(match[2])||[]:[];
+    },
     createElement:name=>new Elements(name),
     addEventListener:(name,fn)=>{const previous=events.get(name);events.set(name,previous?()=>{previous();fn()}:fn);}
   };

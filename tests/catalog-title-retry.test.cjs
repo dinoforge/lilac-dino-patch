@@ -17,6 +17,7 @@ function setup({ items = [{ id: 'a', title: 'A' }], tried = {}, disk = new Map()
   const context = vm.createContext({ Date: Clock, DAY, CATALOGS: { reanime: { label: 'Re:Anime', title: realTitle }, linkkf: { korean: false } },
     activeCatalogSource: 'reanime', catalogIndexes: {}, catalogIndexRunning: false, catalogTitleRetryTimer: null,
     app: { getPath: () => '/cache' }, path,
+    displayTitleStore: () => Object.fromEntries([...titles].map(([id, ko]) => [`reanime:${id}`, { ko, time: now }])),
     fs: { readFileSync(file) { const content = disk.get(path.basename(file)); if (content == null) throw Error('missing file'); return content; } },
     tmdbKey: () => 'stub-key', indexKorean: (_, item) => titles.get(item.id) || '', hasHangul: value => /[가-힣]/.test(value),
     tmdbKoreanTitles: async ([title]) => { calls.push(title); return lookup(title); },

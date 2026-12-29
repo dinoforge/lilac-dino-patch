@@ -8,12 +8,12 @@ const api=require('../src/integrated-search.js');
 test('parallel search dispatch is fair across providers before second query variants',async()=>{
   const calls=[];
   await api.searchProviders({
-    providers:['reanime','miruro','ohli24'],terms:['First','Second'],
+    providers:['reanime','miruro','animenosub'],terms:['First','Second'],
     concurrency:3,localSearch:async()=>null,
     search:async(provider,query)=>{calls.push([provider,query]);return [];}
   });
   assert.deepEqual(calls.slice(0,3),[
-    ['reanime','First'],['miruro','First'],['ohli24','First']
+    ['reanime','First'],['miruro','First'],['animenosub','First']
   ]);
 });
 test('automatic grouping conservatively keeps same-title different seasons apart',()=>{
@@ -23,7 +23,7 @@ test('automatic grouping conservatively keeps same-title different seasons apart
   });
   const groups=api.groupResults([
     item('reanime','a',1,101),item('miruro','b',1,101),
-    item('ohli24','c',2,102),item('animenosub','d',2,102)
+    item('animenosub','c',2,102),item('reanime','d',2,102)
   ]);
   assert.equal(groups.length,2);
   assert.deepEqual(groups.map(x=>x.sourceCount),[2,2]);

@@ -644,7 +644,7 @@
     const seenTerms = new Set(), searchTerms = [];
     const initialOnly = Boolean(initialQueryKey(query));
     for (const value of [...(!initialOnly && query ? [query] : []), ...terms.filter(value => !initialQueryKey(value))]) {
-      const term = String(value || '').trim(), key = term.normalize('NFKC').toLocaleLowerCase();
+      const term = String(value || '').trim(), key = term.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, ' ');
       if (!term || seenTerms.has(key)) continue;
       seenTerms.add(key); searchTerms.push(term);
     }
@@ -687,14 +687,40 @@
       }
     }
     const records = new Map(selectedProviders.map(provider => [provider, { items: [], attempts: 0, successes: 0, failures: 0, pages: 0, limited: false, cancelled: false, failureKinds: new Set(), queries: [] }]));
+    function appendProviderItems(record, requestedProvider, items) {
+      let accepted = 0, rejected = 0;
+      for (const item of items) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          rejected++;
+          continue;
+        }
+        const rawProvider = item.provider;
+        if (rawProvider !== undefined && rawProvider !== null && rawProvider !== '' && typeof rawProvider !== 'string') {
+          rejected++;
+          continue;
+        }
+        const claimedProvider = typeof rawProvider === 'string' ? rawProvider.trim() : '';
+        if (claimedProvider && claimedProvider !== requestedProvider) {
+          rejected++;
+          continue;
+        }
+        record.items.push(claimedProvider ? item : { ...item, provider: requestedProvider });
+        accepted++;
+      }
+      if (rejected) {
+        record.failures++;
+        record.failureKinds.add('provider-error');
+      }
+      return { accepted, rejected };
+    }
     const tasks = [];
     for (const provider of selectedProviders) {
       const record = records.get(provider);
       const localAttempt = Promise.resolve().then(() => localSearch(provider, query)).then(items => {
         if (!Array.isArray(items)) return;
         record.attempts++;
-        record.successes++;
-        record.items.push(...items.map(item => item?.provider ? item : { ...item, provider }));
+        const accepted = appendProviderItems(record, provider, items).accepted;
+        if (accepted || !items.length) record.successes++;
       }).catch(error => {
         record.attempts++;
         const failureKind = providerSearchFailureKind(error);
@@ -732,9 +758,16 @@
             try {
               const result = await timedSearch(task.provider, task.term, cursor);
               const items = Array.isArray(result) ? result : result?.data;
-              record.successes++;
-              record.pages++;
-              if (Array.isArray(items)) record.items.push(...items.map(item => item?.provider ? item : { ...item, provider: task.provider }));
+              if (!Array.isArray(items)) {
+                record.failures++;
+                record.failureKinds.add('provider-error');
+                break;
+              }
+              const accepted = appendProviderItems(record, task.provider, items).accepted;
+              if (accepted || !items.length) {
+                record.successes++;
+                record.pages++;
+              }
               // Only follow cursors actually returned by the official provider
               // API. Re:Anime uses an offset/limit/total response instead.
               let nextCursor = result?.nextOffset ?? null;

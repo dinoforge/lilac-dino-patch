@@ -85,6 +85,37 @@
     }
     return true;
   }
+  function invokeCancelableSearch(channel, signal, invoke) {
+    const lilac = window.lilac;
+    if (!signal || typeof lilac?.createSearchRequestId !== 'function'
+      || typeof lilac?.cancelSearchRequest !== 'function') return invoke({ signal });
+    if (signal.aborted) {
+      const error = new Error('검색 요청이 취소되었습니다.');
+      error.name = 'AbortError';
+      return Promise.reject(error);
+    }
+    const requestId = lilac.createSearchRequestId();
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => signal.removeEventListener?.('abort', onAbort);
+      const finish = (callback, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        callback(value);
+      };
+      const onAbort = () => {
+        try { lilac.cancelSearchRequest(channel, requestId); } catch {}
+        const error = new Error('검색 요청이 취소되었습니다.');
+        error.name = 'AbortError';
+        finish(reject, error);
+      };
+      signal.addEventListener?.('abort', onAbort, { once: true });
+      if (signal.aborted) { onAbort(); return; }
+      Promise.resolve().then(() => settled ? undefined : invoke({ requestId }))
+        .then(value => finish(resolve, value), error => finish(reject, error));
+    });
+  }
   let detailSequence = 0;
   let currentQuery = '';
   let filterRoot = document.querySelector('#searchProviderFilters');
@@ -103,7 +134,8 @@
   const detailedIdentityCache = new Map();
   const SEARCH_CACHE_TTL_MS = 90 * 1000;
   function cachedCatalog(provider, query, offset = undefined, options = {}) {
-    if (options?.signal) return window.lilac.providerCatalog(provider, query, offset, '', options);
+    if (options?.signal) return invokeCancelableSearch('provider:catalog', options.signal,
+      request => window.lilac.providerCatalog(provider, query, offset, '', request));
     const key = JSON.stringify([provider, String(query || ''), offset ?? null]);
     const cached = catalogRequestCache.get(key);
     if (cached && Date.now() - cached.at < SEARCH_CACHE_TTL_MS) return cached.promise;
@@ -895,7 +927,40 @@
   }
 
   function renderFilteredGroups() {
-    window.renderCards('#searchGrid', api.filterGroups(resultGroups, currentFilter));
+    const visibleGroups = api.filterGroups(resultGroups, currentFilter);
+    window.renderCards('#searchGrid', visibleGroups);
+    const groupBySourceId = new Map();
+    for (const group of visibleGroups) {
+      for (const item of group.sourceItems || []) {
+        const id = String(item?.mal_id ?? item?.id ?? '').trim();
+        if (id) groupBySourceId.set(id, group);
+      }
+    }
+    for (const card of document.querySelectorAll('#searchGrid .anime-card')) {
+      const group = groupBySourceId.get(String(card.dataset.id || ''));
+      if (!group) continue;
+      const available = [...new Set((group.sourceItems || [])
+        .map(item => item?.provider).filter(provider => providers.includes(provider)))];
+      if (!available.length) continue;
+      const names = available.map(provider => labels[provider] || provider);
+      const availability = document.createElement('div');
+      availability.className = 'integrated-card-sources';
+      availability.setAttribute('aria-hidden', 'true');
+      const caption = document.createElement('span');
+      caption.className = 'integrated-card-sources-label';
+      caption.textContent = '공급원';
+      availability.append(caption);
+      for (const name of names) {
+        const chip = document.createElement('span');
+        chip.className = 'integrated-card-source';
+        chip.textContent = name;
+        availability.append(chip);
+      }
+      card.querySelector('.integrated-card-sources')?.remove();
+      card.querySelector('p')?.insertAdjacentElement('afterend', availability) || card.append(availability);
+      const existingLabel = card.getAttribute('aria-label') || card.textContent.trim();
+      card.setAttribute('aria-label', `${existingLabel} · 이용 가능한 공급원: ${names.join(', ')}`);
+    }
   }
 
   function updateSearchStatus() {
@@ -1073,7 +1138,8 @@
           let variantData = { terms: [], evidence: [] };
           if (typeof window.lilac.titleVariantEvidence === 'function') {
             try {
-              const received = await window.lilac.titleVariantEvidence(query, { signal: fallbackController.signal });
+              const received = await invokeCancelableSearch('titles:variant-evidence', fallbackController.signal,
+                request => window.lilac.titleVariantEvidence(query, request));
               if (received && typeof received === 'object') variantData = {
                 terms: Array.isArray(received.terms) ? received.terms : [],
                 evidence: Array.isArray(received.evidence) ? received.evidence : []
@@ -1086,7 +1152,8 @@
             && window.DinoPatchSettings?.get(settingPath) !== false;
           if (settingStillCurrent() && !variantData.terms.length && typeof window.lilac.titleVariants === 'function') {
             try {
-              const received = await window.lilac.titleVariants(query, { signal: fallbackController.signal });
+              const received = await invokeCancelableSearch('titles:variants', fallbackController.signal,
+                request => window.lilac.titleVariants(query, request));
               if (Array.isArray(received)) variantData.terms = received;
             } catch { /* Original provider results remain usable. */ }
           }

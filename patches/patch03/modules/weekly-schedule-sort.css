@@ -1,0 +1,7 @@
+.schedule-sort{display:flex;align-items:center;gap:6px;color:var(--muted,#999);font-size:11px;white-space:nowrap}
+.schedule-sort small{max-width:210px;white-space:normal;line-height:1.3;color:var(--muted,#999)}
+.schedule-sort select{min-width:94px;max-width:150px;min-height:36px;padding:5px 26px 5px 9px;border:1px solid #ffffff1c;border-radius:7px;background:var(--panel,#1e1e1e);color:inherit;font:inherit}
+.schedule-sort select:disabled{opacity:.65}
+.schedule-sort select:focus-visible{outline:2px solid var(--lilac,#c8a2c8);outline-offset:2px}
+body.light .schedule-sort select{border-color:#0000001a}
+@media(max-width:650px){.schedule-actions{flex-wrap:wrap;gap:4px}.schedule-sort{flex:1 1 100%;justify-content:flex-end}.schedule-sort select{max-width:min(58vw,180px)}}

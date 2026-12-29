@@ -3,12 +3,18 @@ const assert = require('node:assert/strict');
 const { matchesScheduledWork, matchScheduledSources, combineScheduledSources, mergeWeekdaySchedules, localWeekday, scheduleCacheKey, episodeAvailability, providerFallbackState, settleProviderSchedule } = require('../src/weekday-schedule.js');
 
 test('weekday cache keys are isolated by calendar quarter and keep old keys addressable', () => {
-  const prior = scheduleCacheKey('reanime', new Date(2026, 2, 31));
-  const current = scheduleCacheKey('reanime', new Date(2026, 3, 1));
+  const prior = scheduleCacheKey('reanime', new Date('2026-03-31T14:59:59.000Z'));
+  const current = scheduleCacheKey('reanime', new Date('2026-03-31T15:00:00.000Z'));
   assert.equal(prior, 'weekdaySchedule:v3:2026:1:reanime');
   assert.equal(current, 'weekdaySchedule:v3:2026:2:reanime');
   assert.notEqual(prior, current);
   assert.notEqual(current, 'weekdaySchedule:v2:reanime');
+});
+
+test('airing timestamps use the Korean weekday across UTC date and week boundaries', () => {
+  assert.equal(localWeekday(new Date('2026-01-04T14:59:59.000Z').getTime()), 6, 'Sunday 23:59 in Seoul stays Sunday');
+  assert.equal(localWeekday(new Date('2026-01-04T15:00:00.000Z').getTime()), 0, 'Monday 00:00 in Seoul starts Monday');
+  assert.equal(localWeekday(Math.floor(new Date('2026-01-04T15:00:00.000Z').getTime() / 1000)), 0, 'second timestamps use the same calendar day');
 });
 
 test('weekday source matching uses AniList identity when both sources have it', () => {

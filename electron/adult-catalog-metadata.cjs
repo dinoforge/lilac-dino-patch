@@ -146,7 +146,11 @@ function buildQuery(requests) {
 }
 
 function toHentaiRecord(media, sourceMatch = null) {
-  if (!media || !hasExplicitHentaiGenre(media.genres)) return null;
+  // AniList genres is part of the requested metadata contract. Only a complete
+  // string array can establish either explicit Hentai or an explicit negative.
+  if (!media || !Array.isArray(media.genres) ||
+    !media.genres.every(genre => typeof genre === 'string' && genre.trim().length > 0 && genre.length <= 120)) return null;
+  const confirmedHentai = hasExplicitHentaiGenre(media.genres);
   const anilistId = positiveId(media.id);
   const malId = positiveId(media.idMal);
   const year = positiveId(media.seasonYear) || positiveId(media.startDate?.year);
@@ -159,14 +163,14 @@ function toHentaiRecord(media, sourceMatch = null) {
   if ((!anilistId && !malId && !sourceMatch) || !year || !titles.length) return null;
   const record = {
     source: 'AniList GraphQL',
-    status: 'CONFIRMED_HENTAI',
+    status: confirmedHentai ? 'CONFIRMED_HENTAI' : 'NOT_HENTAI',
     anilistId,
     malId,
     year,
     format: typeof media.format === 'string' ? media.format : '',
     season: typeof media.season === 'string' ? media.season : '',
     titles,
-    evidence: { field: 'genres', value: 'Hentai' }
+    evidence: { field: 'genres', value: confirmedHentai ? 'Hentai' : 'no-explicit-hentai-genre' }
   };
   if (sourceMatch) {
     record.matchMethod = 'exact-title-year-format';
@@ -370,13 +374,14 @@ async function lookupAdultCatalogMetadata(items, requestGraphql, { onDiagnostic 
             countOutcome('IDENTITY_CONFLICT');
             continue;
           }
-          for (const id of linkedAniListIds) revalidatedAniListIds.add(id);
-          for (const id of linkedMalIds) revalidatedMalIds.add(id);
-          if (returnedAniListId) revalidatedAniListIds.add(returnedAniListId);
-          if (returnedMalId) revalidatedMalIds.add(returnedMalId);
           const record = toHentaiRecord(media);
-          if (record) records.push(record);
-          else countOutcome(hasExplicitHentaiGenre(media.genres) ? 'METADATA_INCOMPLETE' : 'NO_EXPLICIT_HENTAI_EVIDENCE');
+          if (record) {
+            records.push(record);
+            for (const id of linkedAniListIds) revalidatedAniListIds.add(id);
+            for (const id of linkedMalIds) revalidatedMalIds.add(id);
+            if (returnedAniListId) revalidatedAniListIds.add(returnedAniListId);
+            if (returnedMalId) revalidatedMalIds.add(returnedMalId);
+          } else countOutcome('METADATA_INCOMPLETE');
           continue;
         }
         const page = data[`search${searchIndex++}`];
@@ -398,7 +403,6 @@ async function lookupAdultCatalogMetadata(items, requestGraphql, { onDiagnostic 
     }
     const revalidatedSourceKeys = [];
     for (const { identity, media, incomplete } of sourceCandidates.values()) {
-      if (!incomplete) revalidatedSourceKeys.push(identity.workKey);
       if (incomplete || media.size === 0) {
         countOutcome('IDENTITY_UNRESOLVED');
         continue;
@@ -421,8 +425,10 @@ async function lookupAdultCatalogMetadata(items, requestGraphql, { onDiagnostic 
         provider: identity.provider, id: identity.id, workKey: identity.workKey,
         title: matchingTitle, year: identity.year, format: identity.format, season: identity.season
       });
-      if (record) records.push(record);
-      else countOutcome(hasExplicitHentaiGenre(candidate.genres) ? 'METADATA_INCOMPLETE' : 'NO_EXPLICIT_HENTAI_EVIDENCE');
+      if (record) {
+        records.push(record);
+        revalidatedSourceKeys.push(identity.workKey);
+      } else countOutcome('METADATA_INCOMPLETE');
     }
     const diagnostics = [...outcomeCounts].filter(([, count]) => count > 0)
       .map(([code, count]) => ({ code, count }));

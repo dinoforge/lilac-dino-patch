@@ -73,13 +73,16 @@
     let value = Number(airingAt);
     if (!Number.isFinite(value) || value <= 0) return -1;
     if (value < 10_000_000_000) value *= 1000;
-    const day = new Date(value).getDay();
-    return (day + 6) % 7;
+    const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', weekday: 'short' }).format(new Date(value));
+    return ({ Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 })[weekday] ?? -1;
   }
 
   function scheduleCacheKey(source, date = new Date()) {
     if (!(date instanceof Date) || !Number.isFinite(date.getTime())) throw new TypeError('유효한 날짜가 필요합니다.');
-    const year = date.getFullYear(), quarter = Math.floor(date.getMonth() / 3) + 1;
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', year: 'numeric', month: 'numeric' }).formatToParts(date);
+    const year = Number(parts.find(part => part.type === 'year')?.value);
+    const month = Number(parts.find(part => part.type === 'month')?.value);
+    const quarter = Math.floor((month - 1) / 3) + 1;
     return `weekdaySchedule:v3:${year}:${quarter}:${String(source || '')}`;
   }
 

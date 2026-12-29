@@ -25,6 +25,10 @@ function createContext(respond) {
     titleCompareKey: value => String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''),
     hasHangul: value => /[\uac00-\ud7af]/.test(String(value || ''))
   });
+  const abortStart=source.indexOf('function providerSearchAbortError()');
+  const abortEnd=source.indexOf('\nasync function providerFetch(',abortStart);
+  assert.ok(abortStart>=0&&abortEnd>abortStart,'the provider cancellation contract is present');
+  vm.runInContext(source.slice(abortStart,abortEnd),context);
   vm.runInContext(source.slice(start, end), context);
   return { context, requests };
 }

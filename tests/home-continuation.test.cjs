@@ -23,7 +23,8 @@ test('continue watching is the compact first home rail, ahead of hero and discov
   assert.ok(app.includes('hasContinue=latest.length>0;'));
   assert.ok(app.includes("classList.toggle('has-continue',hasContinue)"));
   assert.match(css, /#homeView\.has-continue\{padding-top:calc\(var\(--ott-head\) \+ 12px\)\}/);
-  assert.match(css, /#homeView #continueSection \.continue-card\{flex:0 0 clamp\(150px,13vw,190px\)\}/);
+  assert.match(css, /#homeView #continueSection \.continue-card\{display:flex;flex:0 0 clamp\(160px,15vw,210px\);min-width:0;flex-direction:column/);
+  assert.match(css, /#homeView #continueSection \.continue-card:focus-visible\{outline:2px solid var\(--lilac\)/);
 });
 
 test('continue history renders before awaiting the downloads IPC during startup', () => {
@@ -87,4 +88,85 @@ test('expired history URLs are migrated once and unplayable legacy entries stay 
   ])));
   assert.equal(visible.length, 2);
   assert.ok(visible.every(item => item.episode || item.src));
+});
+
+test('continue cards choose the latest episode without merging source-local IDs or ambiguous titles', () => {
+  const start=app.indexOf('function latestHistoryByAnime('),end=app.indexOf('\ninit();',start);
+  assert.ok(start>=0&&end>start,'Missing continue-history selector and card renderer');
+  const context=vm.createContext({});
+  vm.runInContext(app.slice(start,end),context);
+  const records=[
+    {key:'work-old',updated:10,progress:40,episode:{number:2},anime:{provider:'reanime',id:'series',anilistId:10,malId:20,season:'FALL',year:2021,type:'TV'}},
+    {key:'work-new',updated:30,progress:62,episode:{number:4},anime:{provider:'reanime',id:'series',anilistId:10,malId:20,season:'FALL',year:2021,type:'TV'}},
+    {key:'same-local-reanime',updated:20,episode:{number:1},anime:{provider:'reanime',id:'same',mal_id:'reanime:same',title:'같은 제목'}},
+    {key:'same-local-miruro',updated:19,episode:{number:1},anime:{provider:'miruro',id:'same',mal_id:'miruro:same',title:'같은 제목'}},
+    {key:'same-title-one',updated:18,episode:{number:1},anime:{provider:'reanime',title:'동명 작품'}},
+    {key:'same-title-two',updated:17,episode:{number:2},anime:{provider:'reanime',title:'동명 작품'}},
+    {key:'season-fall',updated:16,episode:{number:1},anime:{anilistId:30,malId:40,season:'FALL',year:2021,type:'TV'}},
+    {key:'season-spring',updated:15,episode:{number:1},anime:{anilistId:30,malId:40,season:'SPRING',year:2021,type:'TV'}},
+    {key:'conflict-one',updated:14,episode:{number:1},anime:{anilistId:50,malId:60,season:'FALL',year:2021,type:'TV'}},
+    {key:'conflict-two',updated:13,episode:{number:2},anime:{anilistId:50,malId:61,season:'FALL',year:2021,type:'TV'}}
+  ];
+  const before=JSON.stringify(records),visible=JSON.parse(JSON.stringify(context.latestHistoryByAnime(records)));
+  assert.equal(visible.length,9);
+  assert.equal(visible[0].key,'work-new','the most recently saved episode represents a stable work');
+  assert.ok(visible.some(item=>item.key==='same-local-reanime'));
+  assert.ok(visible.some(item=>item.key==='same-local-miruro'),'provider-local IDs never merge across sources');
+  assert.ok(visible.some(item=>item.key==='same-title-one')&&visible.some(item=>item.key==='same-title-two'),
+    'title-only matches stay separate');
+  assert.ok(visible.some(item=>item.key==='season-fall')&&visible.some(item=>item.key==='season-spring'),
+    'season differences stay separate');
+  assert.ok(visible.some(item=>item.key==='conflict-one')&&visible.some(item=>item.key==='conflict-two'),
+    'conflicting external identities stay separate');
+  assert.equal(JSON.stringify(records),before,'display grouping does not mutate stored history');
+});
+
+test('continue identity aliases merge only when partial IDs point to one unambiguous work', () => {
+  const start=app.indexOf('function latestHistoryByAnime('),end=app.indexOf('\nfunction renderContinue()',start);
+  const context=vm.createContext({});
+  vm.runInContext(app.slice(start,end),context);
+  const linked=context.latestHistoryByAnime([
+    {key:'partial-id',updated:20,episode:{number:4},anime:{anilistId:701,title:'작품'}},
+    {key:'complete-id',updated:10,episode:{number:3},anime:{anilistId:701,malId:801,title:'작품'}}
+  ]);
+  assert.equal(linked.length,1,'one matching external ID can complete a partial snapshot');
+  assert.equal(linked[0].key,'partial-id','the most recent episode remains the resume target');
+
+  const direct=context.latestHistoryByAnime([
+    {key:'direct-old',src:'https://media.example.test/movie.mp4',updated:10,progress:20},
+    {key:'direct-new',src:'https://media.example.test/movie.mp4',updated:20,progress:35}
+  ]);
+  assert.equal(direct.length,1,'identical direct-media records still share one continue card');
+  assert.equal(direct[0].key,'direct-new');
+
+  const ambiguous=context.latestHistoryByAnime([
+    {key:'alias-a',updated:10,episode:{number:1},anime:{anilistId:702,malId:802}},
+    {key:'alias-b',updated:11,episode:{number:1},anime:{anilistId:702,malId:803}},
+    {key:'incomplete',updated:12,episode:{number:2},anime:{anilistId:702}}
+  ]);
+  assert.equal(ambiguous.length,3,'a partial identity matching conflicting catalog links stays separate');
+});
+
+test('continue cards expose keyboard activation, descriptive labels, and progress text', () => {
+  const start=app.indexOf('function latestHistoryByAnime('),end=app.indexOf('\ninit();',start);
+  const cards=[],plays=[];
+  const fakeElement=()=>({dataset:{},attributes:{},setAttribute(name,value){this.attributes[name]=String(value)}});
+  const section={classList:{toggle(){}}},home={classList:{toggle(){}}},rail={replaceChildren(...items){cards.push(...items)}};
+  const context=vm.createContext({
+    state:{history:[{key:'resume-one',updated:1,progress:25,episode:{number:3},name:'작품 · 3화',anime:{provider:'reanime',id:'work-3',title:'긴 작품 제목'}}]},
+    document:{createElement:fakeElement},
+    $:selector=>selector==='#continueSection'?section:selector==='#continueRail'?rail:home,
+    historyImage:()=>'',storedTitle:item=>item.anime.title,titleAttr:()=>'',originalTitleMarkup:()=>'',escapeHtml:String,
+    playHistoryItem:item=>plays.push(item.key)
+  });
+  vm.runInContext(app.slice(start,end),context);
+  context.renderContinue();
+  assert.equal(cards.length,1);
+  const card=cards[0];
+  assert.equal(card.attributes.role,'button');
+  assert.equal(card.tabIndex,0);
+  assert.match(card.attributes['aria-label'],/긴 작품 제목 · EP\.3 · 25% 시청/);
+  assert.match(card.innerHTML,/EP\.3 · 25%/);
+  card.onkeydown({key:' ',repeat:false,preventDefault(){this.prevented=true}});
+  assert.deepEqual(plays,['resume-one']);
 });

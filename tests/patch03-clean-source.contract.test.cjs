@@ -239,7 +239,7 @@ test('the patch preserves the official detail dialog and exposes one integrated 
 
 test('the same official identity is grouped while different seasons remain separate', { skip: cleanSourceOnly }, () => {
   const { PROVIDERS, groupResults } = loadIntegratedSearch();
-  assert.deepEqual(PROVIDERS, ['reanime', 'miruro', 'animenosub', 'ohli24', 'linkani']);
+  assert.deepEqual(PROVIDERS, ['reanime', 'miruro', 'animenosub']);
   assert.equal(PROVIDERS.includes('linkkf'), false);
   const grouped = groupResults([
     { provider: 'reanime', id: 'r-s2', mal_id: 'reanime:r-s2', anilistId: 182255, malId: 59978, title: 'Frieren S2', year: 2026, type: 'TV' },
@@ -250,12 +250,12 @@ test('the same official identity is grouped while different seasons remain separ
   assert.equal(grouped.find(item => item.sourceItems.length === 2).sourceItems.length, 2);
 });
 
-test('bridge performs integrated search through the five official catalog calls and keeps individual mode delegated', { skip: cleanSourceOnly }, async () => {
+test('bridge performs integrated search through the three approved catalog calls and keeps individual mode delegated', { skip: cleanSourceOnly }, async () => {
   const app = makeBridgeContext(loadIntegratedSearch());
   await app.window.doSearch('Frieren Season 2');
   assert.equal(app.storage.get('contentSource'), 'reanime', 'legacy integrated mode is restored to its original provider');
   assert.equal(app.storage.get('lilacDinoPatch.searchMode'), 'integrated');
-  assert.deepEqual([...new Set(app.calls.catalog.map(call => call.provider))].sort(), ['animenosub', 'linkani', 'miruro', 'ohli24', 'reanime']);
+  assert.deepEqual([...new Set(app.calls.catalog.map(call => call.provider))].sort(), ['animenosub', 'miruro', 'reanime']);
   assert.equal(app.calls.catalog.some(call => call.provider === 'linkkf'), false);
   const snapshot = app.window.__dinoPatch03Bridge.getSearchSnapshot();
   assert.equal(snapshot.length, 1);
@@ -334,7 +334,7 @@ test('title variants query ready-empty and skipped providers, avoid failed provi
     title: 'Frieren', year: 2025, type: 'TV' };
   app.window.lilac.providerCatalog = async (provider, query) => {
     calls.push({ provider, query });
-    if (provider === 'ohli24') throw new Error('test-only failed provider');
+    if (provider === 'animenosub') throw new Error('test-only failed provider');
     if (provider === 'reanime') return [anchor];
     return [];
   };
@@ -342,11 +342,11 @@ test('title variants query ready-empty and skipped providers, avoid failed provi
   await app.window.doSearch('Frieren Season 2');
   const variantCalls = calls.filter(call => call.query !== 'Frieren Season 2');
   assert.ok(variantCalls.length > 0);
-  assert.ok(variantCalls.every(call => ['miruro', 'animenosub', 'linkani'].includes(call.provider)));
+  assert.ok(variantCalls.every(call => call.provider === 'miruro'));
   assert.ok(!variantCalls.some(call => call.query === 'extra term ignored'));
   assert.ok(calls.some(call => call.provider === 'reanime' && call.query === 'Frieren Season 2'));
-  assert.ok(calls.some(call => call.provider === 'ohli24' && call.query === 'Frieren Season 2'));
-  assert.ok(!variantCalls.some(call => call.provider === 'ohli24'));
+  assert.ok(calls.some(call => call.provider === 'animenosub' && call.query === 'Frieren Season 2'));
+  assert.ok(!variantCalls.some(call => call.provider === 'animenosub'));
 });
 
 test('leaving integrated search aborts pending title evidence without starting fallback requests', { skip: cleanSourceOnly }, async () => {
@@ -454,7 +454,7 @@ test('Korean integrated searches retry providers skipped for the original query 
 
   assert.equal(calls.some(call => ['miruro', 'animenosub'].includes(call.provider) && /[가-힣]/.test(call.query)), false,
     'providers that skip Korean catalog queries remain skipped for the original query');
-  assert.deepEqual(calls.filter(call => call.query === 'Korean Work').map(call => call.provider).sort(), ['animenosub', 'linkani', 'miruro', 'ohli24']);
+  assert.deepEqual(calls.filter(call => call.query === 'Korean Work').map(call => call.provider).sort(), ['animenosub', 'miruro']);
   const grouped = app.window.__dinoPatch03Bridge.getSearchSnapshot();
   assert.equal(grouped.length, 1);
   assert.deepEqual(grouped[0].sourceItems.map(item => item.provider).sort(), ['animenosub', 'miruro', 'reanime']);

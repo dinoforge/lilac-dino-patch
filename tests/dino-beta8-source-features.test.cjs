@@ -39,6 +39,33 @@ function loadAdultCatalogRuntime(vmContext, source = app) {
 function adultCatalogTitleDetails(item, primary=titleOf(item)) { return []; }
 function renderAdultCatalogCards(items) { return renderCards('#adultCatalogGrid', items); }
 `;
+  vmContext.store ||= {get:(_key,fallback)=>fallback,set(){}};
+  vmContext.URL ||= URL;
+  vmContext.adultCatalogRetryItemTitle ||= loadFunction('adultCatalogRetryItemTitle','adultCatalogRetryTitleDetails');
+  vmContext.document ||= {
+    createElement(tagName){
+      const element={tagName,dataset:{},children:[],attributes:new Map(),listeners:new Map(),textContent:'',title:'',value:'',
+        setAttribute(name,value){this.attributes.set(name,String(value));},
+        getAttribute(name){return this.attributes.get(name)||null;},
+        addEventListener(name,handler){this.listeners.set(name,handler);},
+        append(...children){this.children.push(...children);},
+        appendChild(child){this.children.push(child);return child;},
+        replaceChildren(...children){this.children=children;},
+        focus(){this.focused=true;},
+        classList:{add(){},remove(){},toggle(){},contains(){return false;}}
+      };
+      return element;
+    }
+  };
+  if(typeof vmContext.$==='function'){
+    const originalQuery=vmContext.$;
+    vmContext.$=(...args)=>{
+      const element=originalQuery(...args);
+      if(element&&typeof element.replaceChildren!=='function')element.replaceChildren=function(...children){this.children=children;};
+      if(element&&typeof element.append!=='function')element.append=function(...children){this.children??=[];this.children.push(...children);};
+      return element;
+    };
+  }
   vm.runInContext(`${rendererStubs}\n${source.slice(start, end)}`, vmContext);
 }
 
@@ -51,16 +78,21 @@ function adultCatalogFunctions() {
   const overrideContext={adultCatalogOverrideKey:'dinoAdultCatalogOverrides',adultCatalogIdentity:identity,adultCatalogSnapshot:snapshot};
   const readOverrides=loadFunction('readAdultCatalogOverrides','writeAdultCatalogOverride',overrideContext);
   const writeOverride=loadFunction('writeAdultCatalogOverride','cancelAdultCatalogPage',{...overrideContext,readAdultCatalogOverrides:readOverrides});
-  const classify=loadFunction('classifyAdultCatalogItem','updateAdultCatalogDecision',{adultCatalogIdentity:identity});
-  const label=loadFunction('adultClassificationLabel','adultClassificationPanelMarkup');
+  const classify=loadFunction('classifyAdultCatalogItem','adultCatalogMetadataNeedsLookup',{adultCatalogIdentity:identity});
+  const label=loadFunction('adultClassificationLabel','adultClassificationEvidenceLabel');
+  const evidenceLabel=loadFunction('adultClassificationEvidenceLabel','adultClassificationPanelMarkup',{adultCatalogProviderLabels:labels});
   const update=loadFunction('updateAdultCatalogDecision','hydrateAdultCatalogManualEntries',{
     adultCatalogIdentity:identity,adultCatalogSnapshot:snapshot,writeAdultCatalogOverride:writeOverride,
-    readAdultCatalogOverrides:readOverrides,classifyAdultCatalogItem:classify
+    readAdultCatalogOverrides:readOverrides,classifyAdultCatalogItem:classify,
+    setAdultCatalogCardItem:(catalog,workKey,item)=>catalog.items.set(workKey,item),
+    deleteAdultCatalogCardItem:(catalog,workKey)=>catalog.items.delete(workKey)
   });
   const hydrate=loadFunction('hydrateAdultCatalogManualEntries','adultClassificationLabel',{
-    readAdultCatalogOverrides:readOverrides,classifyAdultCatalogItem:classify
+    readAdultCatalogOverrides:readOverrides,classifyAdultCatalogItem:classify,
+    setAdultCatalogCardItem:(catalog,workKey,item)=>catalog.items.set(workKey,item),
+    deleteAdultCatalogCardItem:(catalog,workKey)=>catalog.items.delete(workKey)
   });
-  return {identity,snapshot,readOverrides,writeOverride,classify,label,update,hydrate};
+  return {labels,identity,snapshot,readOverrides,writeOverride,classify,label,evidenceLabel,update,hydrate};
 }
 
 function adultCatalogMetadataCacheFunctions() {
@@ -219,14 +251,16 @@ test('title-bound AniList evidence is exact-source scoped and becomes review-req
   assert.equal(classify({...item,year:2023},{verifiedMetadata:[evidence]}).status,'REVIEW_REQUIRED');
   assert.equal(classify({...item,type:'MOVIE'},{verifiedMetadata:[evidence]}).status,'REVIEW_REQUIRED');
   assert.equal(classify({...item,anilistId:7002},{verifiedMetadata:[evidence]}).status,'REVIEW_REQUIRED');
-  assert.equal(classify(item,{verifiedMetadata:[{...evidence,evidence:{field:'isAdult',value:'true'}}]}).status,'REVIEW_REQUIRED');
+  assert.equal(classify(item,{verifiedMetadata:[{...evidence,evidence:{field:'isAdult',value:'true'}}]}).status,'UNKNOWN',
+    'an unrecognized AniList field is not accepted as genre evidence');
 });
 
 test('classification requires corroborated identity and preserves conflicts and scoped overrides', () => {
   const classify = adultCatalogFunctions().classify;
   const item = {provider:'reanime', id:'sample', mal_id:'reanime:sample',
     title:'Alternate Title', title_japanese:'Original Title', year:2020, malId:123};
-  const evidence = {source:'fixture', status:'CONFIRMED_HENTAI', malId:123, year:2020, titles:['Original Title']};
+  const evidence = {source:'AniList GraphQL',status:'CONFIRMED_HENTAI',malId:123,year:2020,
+    format:'TV',season:'SUMMER',titles:['Original Title'],evidence:{field:'genres',value:'Hentai'}};
   const withEvidence = (...verifiedMetadata) => classify(item, {verifiedMetadata});
   assert.equal(classify(item).status, 'UNKNOWN');
   assert.equal(classify({...item, genres:[{name:'Ecchi'}], rating:'18+'}).status, 'REVIEW_REQUIRED');
@@ -235,7 +269,7 @@ test('classification requires corroborated identity and preserves conflicts and 
   assert.equal(withEvidence({...evidence, malId:124}).status, 'UNKNOWN');
   assert.equal(withEvidence({...evidence, year:2021}).status, 'REVIEW_REQUIRED');
   assert.equal(withEvidence({...evidence, titles:['Original Titles']}).status, 'REVIEW_REQUIRED');
-  const negative = {...evidence, source:'fixture-2', status:'NOT_HENTAI'};
+  const negative = {...evidence,status:'NOT_HENTAI',evidence:{field:'genres',value:'no-explicit-hentai-genre'}};
   assert.equal(withEvidence(negative).status, 'NOT_HENTAI');
   const conflict=withEvidence(evidence,negative);
   assert.equal(conflict.status, 'REVIEW_REQUIRED');
@@ -282,7 +316,7 @@ test('detail classification actions persist provider-scoped choices and hydrate 
   assert.equal(restored.items.get('linkkf:82').adultCatalogManual,true);
   assert.equal(restored.items.has('miruro:same-title'),false);
   const elements=new Map(),rendered=[];
-  const $=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',disabled:false,attributes:new Map(),setAttribute(name,value){this.attributes.set(name,String(value))},getAttribute(name){return this.attributes.get(name)||null},classList:{toggle(){}}});return elements.get(selector)};
+  const $=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',disabled:false,children:[],replaceChildren(...children){this.children=children;},attributes:new Map(),setAttribute(name,value){this.attributes.set(name,String(value))},getAttribute(name){return this.attributes.get(name)||null},classList:{toggle(){}}});return elements.get(selector)};
   const normalize=value=>String(value||'').toLowerCase();
   const filterItems=loadFunction('filterAdultCatalogItems','renderAdultCatalog',{
     titleOf:item=>item.title,normalizeSearchText:normalize,normalizeAdultCatalogText:normalize
@@ -291,6 +325,7 @@ test('detail classification actions persist provider-scoped choices and hydrate 
     adultCatalog:restored,ADULT_CATALOG_PAGE_SIZE:80,$,normalizeSearchText:value=>String(value||'').toLowerCase(),
     normalizeAdultCatalogText:normalize,filterAdultCatalogItems:filterItems,titleOf:item=>item.title,
     window:{DinoPatchSettings:{get:()=>true}},
+    renderAdultCatalogManualDecisions:()=>{},
     sanitizeAdultCatalogMetadataDiagnostics:loadFunction('sanitizeAdultCatalogMetadataDiagnostics','persistAdultCatalogMetadataRetryState',{
       ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES:new Set(['HTTP_REQUEST_FAILED','HTTP_429','NETWORK_TIMEOUT','NETWORK_ERROR','DNS_LOOKUP_FAILED',
         'TLS_CERTIFICATE_ERROR','TLS_HANDSHAKE_FAILED','PROXY_CONNECTION_FAILED','NETWORK_CONNECTION_FAILED',
@@ -342,25 +377,26 @@ test('malformed or cross-source saved overrides are ignored without title-based 
 });
 
 test('detail buttons save the scoped choice, refresh the catalog, and restore automatic status', () => {
-  const {identity,readOverrides,classify,label,update}=adultCatalogFunctions();
+  const {labels,identity,readOverrides,classify,label,evidenceLabel,update}=adultCatalogFunctions();
   const values=new Map(),storage={get:(key,fallback)=>values.has(key)?values.get(key):fallback,set:(key,value)=>values.set(key,value)};
-  const catalog={items:new Map(),classifications:new Map()},view={status:{textContent:''},saved:{textContent:''}},listeners=new Map(),pressed=new Map();
+  const catalog={items:new Map(),classifications:new Map()},view={status:{textContent:''},evidence:{textContent:''},saved:{textContent:''}},listeners=new Map(),pressed=new Map();
   const buttons=['include','exclude','auto'].map(action=>({
     dataset:{adultClassificationAction:action},
     addEventListener:(type,listener)=>listeners.set(action,listener),
     setAttribute:(name,value)=>pressed.set(`${action}:${name}`,value)
   }));
-  const panel={querySelector:selector=>selector.includes('status]')?view.status:view.saved,querySelectorAll:()=>buttons};
+  const panel={querySelector:selector=>selector.includes('status]')?view.status:selector.includes('evidence]')?view.evidence:view.saved,querySelectorAll:()=>buttons};
   const token=Symbol('detail'),item={provider:'linkkf',id:'17',mal_id:'linkkf:17',title:'Fixture',genres:[{name:'Hentai'}],url:'https://linkkf.app/up/17/'};
   let refreshes=0;
   const bind=loadFunction('bindAdultClassificationControls','hydrateAdultCatalogManualEntriesForPage',{
-    adultCatalogIdentity:identity,adultClassificationLabel:label,$:()=>panel,readAdultCatalogOverrides:readOverrides,classifyAdultCatalogItem:classify,
+    adultCatalogIdentity:identity,adultClassificationLabel:label,adultClassificationEvidenceLabel:evidenceLabel,adultCatalogProviderLabels:labels,$:()=>panel,readAdultCatalogOverrides:readOverrides,classifyAdultCatalogItem:classify,
     readAdultCatalogMetadata:()=>[],store:storage,updateAdultCatalogDecision:update,adultCatalog:catalog,
     openDetail:{token},renderAdultCatalog:()=>refreshes++,toast:()=>{}
   });
   bind(item,token);
   listeners.get('include')();
   assert.equal(view.status.textContent,'직접 지정 · 야애니 탭에 표시');
+  assert.equal(view.evidence.textContent,'사용자 직접 결정이 자동 분류보다 우선합니다.');
   assert.equal(view.saved.textContent,'저장됨 · 이 작품에만 적용');
   assert.equal(pressed.get('include:aria-pressed'),'true');
   assert.equal(catalog.items.has('linkkf:17'),true);
@@ -428,7 +464,8 @@ test('catalog paging retries failures, prevents duplicate requests and filters r
   loadAdultCatalogRuntime(vmContext);
   if(!previewPath){
     $('#adultCatalogMetadata').textContent=JSON.stringify({version:1,records:[
-      {source:'synthetic-fixture',status:'CONFIRMED_HENTAI',malId:789,anilistId:123,year:2020,titles:['beta-matched','beta-conflict']}
+      {source:'AniList GraphQL',status:'CONFIRMED_HENTAI',malId:789,anilistId:123,year:2020,
+        titles:['beta-matched','beta-conflict'],evidence:{field:'genres',value:'Hentai'}}
     ]});
     localSettings.set('dinoAdultCatalogOverrides',{version:1,entries:[
       {workKey:'reanime:alpha',action:'exclude'}, {workKey:'miruro:beta-other',action:'include'}
@@ -467,7 +504,8 @@ test('catalog paging retries failures, prevents duplicate requests and filters r
 });
 
 test('adult tab preserves a successful provider page when metadata IPC rejects and leaves it retryable', async () => {
-  const identity=adultCatalogFunctions().identity;
+  const catalogHelpers=adultCatalogFunctions();
+  const identity=catalogHelpers.identity;
   const rateLimitEntry=loadFunction('adultCatalogRateLimitEntry','normalizedAdultCatalogRateLimit');
   const normalizedRateLimit=loadFunction('normalizedAdultCatalogRateLimit','retryAdultCatalogMetadata',{
     adultCatalogRateLimitEntry:rateLimitEntry
@@ -486,6 +524,8 @@ test('adult tab preserves a successful provider page when metadata IPC rejects a
     let providerCalls=0,metadataCalls=0,renderCalls=0,classified=null,queued=null;
     const loadContext={
       adultCatalog:catalog,
+      store:{get:(_key,fallback)=>fallback,set(){}},
+      readAdultCatalogOverrides:catalogHelpers.readOverrides,
       ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES:new Set(['NETWORK_ERROR','HTTP_429','HTTP_REQUEST_FAILED']),
       hydrateAdultCatalogManualEntriesForPage() {},
       renderAdultCatalog(){renderCalls++;},
@@ -496,6 +536,10 @@ test('adult tab preserves a successful provider page when metadata IPC rejects a
       normalizedAdultCatalogRateLimit:normalizedRateLimit,
       sanitizeAdultCatalogMetadataDiagnostics:entries=>entries.map(entry=>({code:entry.code,count:entry.count,phase:entry.phase,httpStatus:entry.httpStatus})),
       adultCatalogIdentity:identity,
+      classifyAdultCatalogItem:catalogHelpers.classify,
+      adultCatalogMetadataNeedsLookup:loadFunction('adultCatalogMetadataNeedsLookup','updateAdultCatalogDecision',{
+        adultCatalogIdentity:identity,classifyAdultCatalogItem:catalogHelpers.classify
+      }),
       rememberAdultCatalogMetadataRetryItems(items,workKeys){queued={items,workKeys};catalog.metadataRetryItems.set(sourceItem.mal_id,sourceItem);catalog.metadataUnavailable=true;},
       persistAdultCatalogMetadataRetryState(){return true;},
       readAdultCatalogMetadata(){return cachedMetadata;},
@@ -556,6 +600,7 @@ test('adult tab connects paged RE:Anime IDs to transient trusted metadata before
 });
 
 test('disabling automatic catalog lookup during an in-flight request preserves cached and queued decisions', async () => {
+  const catalogHelpers=adultCatalogFunctions();
   const sourceItem={provider:'reanime',id:'lookup-setting-case',mal_id:'reanime:lookup-setting-case',title:'Lookup Setting Case'};
   const cachedMetadata=[{source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:61001,year:2022,format:'TV',
     season:'FALL',titles:['Lookup Setting Case'],evidence:{field:'genres',value:'Hentai'}}];
@@ -567,12 +612,18 @@ test('disabling automatic catalog lookup during an in-flight request preserves c
   let automaticLookupEnabled=true;
   const loadContext={
     adultCatalog:catalog,
+    store:{get:(_key,fallback)=>fallback,set(){}},
+    readAdultCatalogOverrides:catalogHelpers.readOverrides,
     window:{DinoPatchSettings:{get:path=>path==='patch02.autoMetadataLookup'?automaticLookupEnabled:undefined},lilac:{
       providerCatalog:async()=>({data:[sourceItem],total:1,done:true}),
       adultCatalogMetadata:async()=>{lookupCalls++;return new Promise(resolve=>{resolveLookup=resolve;});}
     }},
     hydrateAdultCatalogManualEntriesForPage(){},renderAdultCatalog(){},
-    adultCatalogIdentity:item=>({provider:item.provider,workKey:item.mal_id}),
+    adultCatalogIdentity:catalogHelpers.identity,
+    classifyAdultCatalogItem:catalogHelpers.classify,
+    adultCatalogMetadataNeedsLookup:loadFunction('adultCatalogMetadataNeedsLookup','updateAdultCatalogDecision',{
+      adultCatalogIdentity:catalogHelpers.identity,classifyAdultCatalogItem:catalogHelpers.classify
+    }),
     normalizedAdultCatalogRateLimit:()=>null,ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES:new Set(),
     sanitizeAdultCatalogMetadataDiagnostics:entries=>entries,
     cacheAdultCatalogMetadata(){cacheWrites++;},
@@ -678,8 +729,10 @@ test('recorded Frieren identity stays non-Hentai while a synthetic positive surv
   });
   assert.equal(frierenRequestedId,154587,'the recorded provider item is sent by exact AniList ID');
   assert.equal(frierenResult.available,true);
-  assert.deepEqual(frierenResult.records,[]);
-  assert.deepEqual(frierenResult.diagnostics,[{code:'NO_EXPLICIT_HENTAI_EVIDENCE',count:1}]);
+  assert.equal(frierenResult.records.length,1);
+  assert.equal(frierenResult.records[0].status,'NOT_HENTAI');
+  assert.deepEqual(frierenResult.diagnostics,[],
+    'a valid negative genre result is represented as data rather than a lookup failure');
   assert.deepEqual(frierenResult.revalidated.anilistIds,[154587]);
 
   const unresolved = await lookupAdultCatalogMetadata([
@@ -713,12 +766,23 @@ test('recorded Frieren identity stays non-Hentai while a synthetic positive surv
   const frierenStorage=new Map();
   const generalRuntime=runtime(frieren,frierenStorage,async()=>frierenResult);
   await generalRuntime.$('#adultCatalogMore').onclick();
+  assert.equal(vm.runInContext('adultCatalog.error',generalRuntime.vmContext),false,
+    'a valid non-Hentai metadata response remains a successful catalog page');
+  assert.equal(vm.runInContext('adultCatalog.offset',generalRuntime.vmContext),1,
+    'the validated provider page is consumed');
+  assert.equal(vm.runInContext('adultCatalog.dynamicMetadata.size',generalRuntime.vmContext),1,
+    'the explicit negative AniList result is cached');
+  assert.equal(vm.runInContext('typeof classifyAdultCatalogItems',generalRuntime.vmContext),'function');
+  assert.equal(vm.runInContext('adultCatalog.classifications.size',generalRuntime.vmContext),1,
+    'the catalog page is classified after verified metadata is cached');
+  assert.equal(vm.runInContext('JSON.stringify([...adultCatalog.classifications].map(([key,value])=>[key,value.status]))',generalRuntime.vmContext),
+    JSON.stringify([['reanime:frieren-beyond-journey-s-end-yw2a3j','NOT_HENTAI']]));
   assert.equal(generalRuntime.rendered.length,0,'a verified ordinary work is not rendered as Hentai');
   assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:frieren-beyond-journey-s-end-yw2a3j').status",
-    generalRuntime.vmContext),'UNKNOWN');
-  assert.match(generalRuntime.$('#adultCatalogStatus').textContent,/분류 메타데이터/);
-  assert.equal(frierenStorage.get('dinoAdultCatalogVerifiedMetadata').entries.length,0,
-    'no-explicit-evidence does not enter the positive metadata cache');
+    generalRuntime.vmContext),'NOT_HENTAI');
+  assert.equal(frierenStorage.get('dinoAdultCatalogVerifiedMetadata').entries.length,1,
+    'a verified negative result is cached separately from unresolved identity');
+  assert.equal(frierenStorage.get('dinoAdultCatalogVerifiedMetadata').entries[0].record.status,'NOT_HENTAI');
 
   // Separate synthetic positive input exercises the production adapter, storage, restart hydration,
   // retry preservation, classification, and the Adult Catalog renderer without a live service call.
@@ -744,13 +808,17 @@ test('recorded Frieren identity stays non-Hentai while a synthetic positive surv
 
   const restarted=runtime(positive,savedStorage,async()=>({available:false,records:[],
     diagnostics:[{code:'NETWORK_ERROR',count:1,phase:'request'}],retryWorkKeys:[positive.mal_id]}));
+  const retrySavedAt=Date.now();
+  savedStorage.set('dinoAdultCatalogMetadataRetryQueue',{version:1,savedAt:retrySavedAt,omittedCount:0,
+    entries:[{workKey:positive.mal_id,item:positive,savedAt:retrySavedAt}],
+    diagnostics:[{code:'NETWORK_ERROR',count:1,phase:'request'}]});
   await restarted.$('#adultCatalogMore').onclick();
   assert.deepEqual(restarted.rendered,['reanime:offline-positive-ova'],
     'cached verified classification remains visible after restart and a metadata outage');
   assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:offline-positive-ova').status",restarted.vmContext),
     'CONFIRMED_HENTAI');
   assert.equal(vm.runInContext("adultCatalog.metadataRetryItems.has('reanime:offline-positive-ova')",restarted.vmContext),true,
-    'failed revalidation stays queued while prior verified metadata remains usable');
+    'the persisted retry queue is restored while prior verified metadata remains usable');
   restarted.$('#adultCatalogSearch').value='재로드 검색 별칭';
   restarted.$('#adultCatalogSearch').oninput();
   assert.deepEqual(restarted.rendered,['reanime:offline-positive-ova'],
@@ -811,7 +879,8 @@ test('adult catalog keeps failed metadata retryable after pagination ends and pr
   await Promise.all([firstRetry,duplicateRetry]);
   assert.equal($('#adultCatalogMetadataRetry').hidden,false);
   assert.equal($('#adultCatalogMetadataRetry').disabled,false);
-  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),2);
+  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),1,
+    'the failed automatic lookup remains queued while the manually excluded work never enters the queue');
 
   await $('#adultCatalogMetadataRetry').onclick();
   assert.equal(providerCalls,1,'retry must not fetch the catalog page again');
@@ -838,9 +907,12 @@ test('adult catalog displays verified metadata from completed batches and retrie
       year:2021,type:'TV',season:'FALL 2021',genres:[]},
     {provider:'reanime',id:'rate-limited',mal_id:'reanime:rate-limited',title:'Rate Limited Work',anilistId:302,
       year:2021,type:'TV',season:'FALL 2021',genres:[]},
+    {provider:'reanime',id:'retryable',mal_id:'reanime:retryable',title:'Retryable Work',anilistId:303,
+      year:2021,type:'TV',season:'FALL 2021',genres:[]},
   ];
   const settings=new Map([['dinoAdultCatalogOverrides',{version:1,entries:[{workKey:'reanime:rate-limited',action:'exclude'}]}]]);
   let metadataCalls=0,providerCalls=0;
+  const requestedIds=[];
   const verifiedRecord={source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:301,malId:401,
     year:2021,format:'TV',season:'FALL',titles:['Verified Work'],evidence:{field:'genres',value:'Hentai'}};
   const context={
@@ -850,14 +922,15 @@ test('adult catalog displays verified metadata from completed batches and retrie
     titleOf:item=>item.title,
     renderCards:(_target,items)=>rendered.splice(0,rendered.length,...items.map(item=>item.mal_id)),
     window:{lilac:{
-      providerCatalog:async()=>{providerCalls++;return {data:pageItems,total:2,done:true};},
-      adultCatalogMetadata:async()=>{
+      providerCatalog:async()=>{providerCalls++;return {data:pageItems,total:3,done:true};},
+      adultCatalogMetadata:async items=>{
         metadataCalls++;
+        requestedIds.push(Array.from(items,item=>item.id));
         if(metadataCalls===1)return {available:true,records:[verifiedRecord],diagnostics:[
           {code:'HTTP_429',count:1,requested:2,phase:'request',httpStatus:429}],
-          revalidated:{anilistIds:[301],malIds:[401],sourceWorkKeys:[]},retryWorkKeys:['reanime:rate-limited']};
-        return {available:true,records:[{...verifiedRecord,anilistId:302,malId:402,titles:['Rate Limited Work']}],diagnostics:[],
-          revalidated:{anilistIds:[302],malIds:[402],sourceWorkKeys:[]}};
+          revalidated:{anilistIds:[301],malIds:[401],sourceWorkKeys:[]},retryWorkKeys:['reanime:retryable']};
+        return {available:true,records:[{...verifiedRecord,anilistId:303,malId:403,titles:['Retryable Work']}],diagnostics:[],
+          revalidated:{anilistIds:[303],malIds:[403],sourceWorkKeys:[]}};
       },
     }},
   };
@@ -865,6 +938,8 @@ test('adult catalog displays verified metadata from completed batches and retrie
   loadAdultCatalogRuntime(vmContext);
   await $('#adultCatalogMore').onclick();
   assert.equal(providerCalls,1,'metadata retry must not reload the catalog page');
+  assert.deepEqual(requestedIds,[['verified','retryable']],
+    'manual exclusions are not sent to AniList while automatic works remain eligible');
   assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),1);
   assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:verified').status",vmContext),'CONFIRMED_HENTAI');
   assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:rate-limited').manual",vmContext),'exclude');
@@ -875,7 +950,10 @@ test('adult catalog displays verified metadata from completed batches and retrie
   assert.equal(metadataCalls,2);
   assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),0);
   assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:rate-limited').manual",vmContext),'exclude');
-  assert.deepEqual(rendered,['reanime:verified'],'verified metadata must not override the saved manual exclusion');
+  assert.deepEqual(requestedIds,[['verified','retryable'],['retryable']],
+    'only the failed automatic work is sent during selected retry');
+  assert.deepEqual(rendered,['reanime:verified','reanime:retryable'],
+    'verified metadata is applied to automatic works without overriding the saved manual exclusion');
 });
 
 test('adult catalog metadata retry batches stay within the adapter limit and retain only failed batches', async () => {
@@ -1061,18 +1139,19 @@ test('adult catalog retry stops after an intermediate 429 and keeps failed and u
   await $('#adultCatalogMore').onclick();
   await $('#adultCatalogMore').onclick();
   await $('#adultCatalogMore').onclick();
-  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),120);
+  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),119,
+    'the manually excluded work is never added to the metadata retry queue');
 
   await $('#adultCatalogMetadataRetry').onclick();
 
-  assert.deepEqual(requestedSizes,[40,40,40,36,36],
+  assert.deepEqual(requestedSizes,[39,40,40,36,36],
     'after a mid-run 429, the remaining 36- and 12-item batches must not be sent');
   assert.equal(providerCalls,3,'metadata retry must not refetch provider pages');
   assert.equal(metadataCalls,5,'there must be no automatic retry after the rate limit');
-  assert.match(retryProgress[0],/요청 0\/120개/);
-  assert.match(retryProgress[1],/요청 36\/120개/);
-  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),84,
-    'the failed 36-item batch and 48 unattempted works must remain retryable');
+  assert.match(retryProgress[0],/요청 0\/119개/);
+  assert.match(retryProgress[1],/요청 36\/119개/);
+  assert.equal(vm.runInContext('adultCatalog.metadataRetryItems.size',vmContext),83,
+    'the failed 36-item batch and 47 unattempted works must remain retryable');
   assert.equal(vm.runInContext("adultCatalog.classifications.get('reanime:work-0').status",vmContext),'CONFIRMED_HENTAI',
     'verified metadata from the earlier completed batch must remain applied');
   assert.equal(vm.runInContext("adultCatalog.items.has('reanime:work-0')",vmContext),true);

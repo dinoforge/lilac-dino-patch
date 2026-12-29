@@ -17,10 +17,14 @@ const localBuild=read('scripts/dino-beta8-build-local.ps1');
 const preflight=read('scripts/dino-release-preflight.cjs');
 
 test('apply and uninstall preserve a pending crash-recovery record until swap and hash confirmation',()=>{
-  const apply=transaction.split('pub fn apply(')[1].split('pub fn uninstall(')[0];
-  const uninstall=transaction.split('pub fn uninstall(')[1].split('pub fn review_recovery(')[0];
-  assert.ok(apply.indexOf('write_json_atomic(&pending,&state)?') < apply.indexOf('fs::rename(&temp,archive_path(&root))?'));
-  assert.match(apply,/if sha\(&archive_path\(&root\)\)\?!=new_sha/);
+  const applyStart=transaction.indexOf('fn install_verified_selection_with_modules(');
+  const uninstallStart=transaction.indexOf('pub fn uninstall_with_registry(');
+  const recoveryStart=transaction.indexOf('pub fn review_recovery(');
+  const apply=transaction.slice(applyStart,uninstallStart);
+  const uninstall=transaction.slice(uninstallStart,recoveryStart);
+  assert.ok(applyStart>=0&&uninstallStart>applyStart&&recoveryStart>uninstallStart);
+  assert.ok(apply.indexOf('write_json_atomic(&pending_path, &next)?') < apply.indexOf('fs::rename(&temp, &archive_file)'));
+  assert.match(apply,/if sha\(&archive_file\)\? != expected_sha/);
   assert.ok(uninstall.indexOf('write_json_atomic(&pending,&new)?') < uninstall.indexOf('fs::rename(&temp,&archive)?'));
   assert.match(uninstall,/if sha\(&archive\)\?!=state\["originalSha256"\]/);
   assert.match(transaction,/Some\("APPLIED"\|"UNPATCHED"\)/);
@@ -77,23 +81,33 @@ test('Local release build runs preflight and Rust tests before compiling binarie
 
 test('an updated official app is assessed by exact anchors, not by a version allowlist',()=>{
   const inspect=transaction.split('pub fn inspect(')[1].split('fn ensure_state_dir(')[0];
-  const apply=transaction.split('pub fn apply(')[1].split('pub fn uninstall(')[0];
+  const applyStart=transaction.indexOf('fn install_verified_selection_with_modules(');
+  const apply=transaction.slice(applyStart,transaction.indexOf('pub fn uninstall_with_registry('));
   assert.doesNotMatch(transaction,/fn official_hashes\(/);
   assert.match(transaction,/fn select_manifest\(archive:&Archive\)/);
   assert.match(transaction,/fn profile_compatible\(archive:&Archive/);
-  assert.match(inspect,/replacements\(&archive,&version\)\.is_ok\(\)/);
-  assert.match(inspect,/state\["patchVersion"\]==PATCH_VERSION/);
-  assert.match(inspect,/sha\(&previous_backup\)\?==expected/);
-  assert.match(apply,/if current.status!="UNPATCHED" \{return Ok\(current\);\}/);
-  assert.match(apply,/let updated=previous\.as_ref\(\)\.is_some_and/);
-  assert.match(apply,/backup_filename\(&version\)/);
-  assert.match(apply,/write_state\(&root,&state\)\?/);
+  assert.match(inspect,/compatibility_report_with_registry\(&archive, registry\)/);
+  assert.match(inspect,/state\["patchVersion"\]\s*!=\s*PATCH_VERSION/,
+    'inspection refuses state records written by a different manager version');
+  assert.match(inspect,/state\["version"\]\s*!=\s*version/,
+    'official app version changes trigger a fresh compatibility assessment');
+  assert.match(inspect,/sha\(&backup\)\?\s*!=\s*original/,
+    'an applied state is not trusted unless its retained original backup matches');
+  assert.match(apply,/compose_verified_selection_with_modules/);
+  assert.match(apply,/validate_transition_source/);
+  assert.match(apply,/assert_not_running\(&root\)\?/);
+  assert.match(apply,/installed_sha\s*!=\s*previous\["patchedSha256"\]/,
+    'transitions reject an archive that changed since its recorded patch');
+  assert.match(apply,/write_json_atomic\(&pending_path, &next\)\?/);
+  assert.match(apply,/if sha\(&archive_file\)\? != expected_sha/);
   assert.match(transaction,/fn official_updates_keep_historical_backups_and_uninstall_current_version/);
 });
 test('existing original and state records remain version-specific across official upgrades',()=>{
   assert.match(transaction,/fn read_state\(root:&Path\)/);
   assert.match(transaction,/fn backup_for_state\(root:&Path,state:&Value\)/);
-  assert.match(transaction,/let preferred=directory\.join\(state_filename\(&version\)\)/);
+  assert.match(transaction,/let actual_sha=sha\(&archive_path\)\?/);
+  assert.match(transaction,/Some\("APPLIED"\) => state\["patchedSha256"\]\.as_str\(\)==Some\(actual_sha\.as_str\(\)\)/);
+  assert.match(transaction,/Some\("UNPATCHED"\) => state\["originalSha256"\]\.as_str\(\)==Some\(actual_sha\.as_str\(\)\)/);
   assert.match(transaction,/let backup=backup_for_state\(&root,&pending\)\?/);
   assert.match(transaction,/write_state\(&root,&new\)\?/);
   assert.match(transaction,/sha\(&archived_backup\)\?,original_hash/);
@@ -111,7 +125,7 @@ test('version-mismatch diagnostic script is read-only and checks the exact previ
 test('Rust CLI exposes versionless structural compatibility rather than claiming a registered-only patch',()=>{
   const main=read('tools/dino-patch-manager/native-rust/src/main.rs');
   assert.match(main,/"registeredVersionsRequired":false/);
-  assert.match(main,/"compatibility":"structural-anchor-validation"/);
+  assert.match(main,/"compatibility":"structural-anchors-and-generated-output-sha256"/);
 });
 
 test('all embedded JavaScript and CSS files retain exact bytes on Windows checkout',()=>{
