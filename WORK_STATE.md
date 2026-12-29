@@ -1374,4 +1374,11 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Patch 02 — PARTIAL:** Adult Catalog가 닫힌 동안 자동 메타데이터 설정이 바뀌어도 기존 페이지를 무효화한다. 다음 화면 진입 전까지 새 요청은 시작하지 않는다. 설정을 끄는 동안 진행 중인 페이지 요청은 취소·무효화한다.
 - **집중 검사 — PASS:** `integrated-search.test.cjs`, `adult-catalog-metadata.test.cjs`, `catalog-browser.test.cjs`, `linkkf-dns-fallback.test.cjs` 합계 121 tests, 119 pass, 0 fail, 2 skip. Skip는 생성 ASAR 입력이 필요한 두 계약 검사다. 변경 JS 구문 검사와 `git diff --check` 통과.
 - **실제 UI/서비스/패키지 — NOT_TESTED:** 실제 LilacAnime 화면, 실시간 AniList/TMDB 및 공급원, v0.5.68 ASAR 생성·적용은 확인하지 않았다.
-- **Git — PUSH BLOCKED:** 이 기능 단위는 일반 커밋·푸시 정책에 따라 반영한다. 현재 `git ls-remote origin refs/heads/main`은 `Could not resolve host: github.com`으로 실패했다. 로컬 commit은 보존하고 원격 반영은 확인된 것으로 표시하지 않는다.
+- **Git — PUSHED:** 당시 `git ls-remote`는 DNS 오류를 냈지만 이후 일반 푸시에 성공했다. 커밋 `8a44c2722917a9bfeb85520dab1c2153a9b105b3`와 GitHub `main` SHA 일치를 확인했다.
+
+## v0.2.4 Patch 03 패키지 사전검사 정합성 보완 — 2026-12-29
+
+- **무결성 — PASS:** `patches/patch03/manifest.json`의 `src/integrated-search.js` SHA-256을 현재 소스와 일치시켰다. `scripts/dino-release-preflight.cjs`는 누락됐던 `electron/dino-korean-search.cjs`와 `electron/provider-catalog-jobs.cjs`도 임베드·해시·구문 검사에 포함한다.
+- **집중 검사 — PASS:** `node scripts/dino-release-preflight.cjs` 통과. 총 249건 중 248 pass, 0 fail, 1 skip이며 미지정 source/ASAR가 필요한 계약 검사 1건만 생략됐다. 별도 Patch 03 후보 테스트는 25건 중 8 pass, 0 fail, 17 skip이다. 이 실행에서는 고정 v0.5.67 원본 후보 변환/조합 검사가 통과했고 나머지 source-contract 검사는 명시적 source root/ASAR가 없어 skip됐다.
+- **Rust 후보 안전 검사 — BLOCKED:** 변경한 Rust 후보 조합 테스트와 transaction anchor 테스트를 실행하려 했으나 Cargo가 공용 target의 `debug/.cargo-build-lock`을 열 때 `Access denied (os error 5)`로 빌드 전에 중단됐다. 공용 target, 잠금 파일, 권한을 바꾸거나 별도 target으로 우회하지 않았다. 해당 Rust 변경은 아직 검증·게시하지 않았다.
+- **범위와 제한:** 일반 프리뷰와 정식 패키지 상태는 변경하지 않았다. 실제 GUI, v0.5.68 ASAR 생성 및 설치 검증은 실행하지 않았다. Cargo.lock, workflow, companion 안내문과 화면 증거는 별도 미추적 자료로 보존한다.

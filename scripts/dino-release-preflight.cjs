@@ -17,6 +17,8 @@ const runtime = read(runtimePath);
 const rustMain = read(rustMainPath);
 const checks = [
   ['src/integrated-search.js','src/integrated-search.js','INTEGRATED_JS'],
+  ['electron/dino-korean-search.cjs','electron/dino-korean-search.cjs','KOREAN_SEARCH'],
+  ['electron/provider-catalog-jobs.cjs','electron/provider-catalog-jobs.cjs','PROVIDER_CATALOG_JOBS'],
   ['src/integrated-search.css','src/integrated-search.css','INTEGRATED_CSS'],
   ['patches/patch03/patch03-bridge.js','src/patch03-bridge.js','PATCH_BRIDGE'],
   ['src/dino-sqlite-sync.js','src/dino-sqlite-sync.js','SQLITE_SYNC'],
@@ -43,10 +45,12 @@ assert.ok(runtime.includes('include_str!("../../../../patches/patch03/manifest.j
   'Rust binary must embed the pinned manifest');
 assert.match(rustMain,/^#!\[cfg_attr\(all\(windows, feature = "gui"\), windows_subsystem = "windows"\)\]/m,
   'native GUI must use Windows subsystem 2');
-console.log('PASS: 5 bundled modules, manifest hashes and GUI subsystem; no GitHub Actions invoked');
+console.log('PASS: 7 bundled modules, manifest hashes and GUI subsystem; no GitHub Actions invoked');
 
 const syntaxFiles = [
   'src/integrated-search.js',
+  'electron/dino-korean-search.cjs',
+  'electron/provider-catalog-jobs.cjs',
   'src/dino-sqlite-sync.js',
   'patches/patch03/patch03-bridge.js',
   'patches/patch03/dino-work-db.cjs'
