@@ -788,36 +788,20 @@ second`;"#;
             WEEKLY_SORT_ID.to_owned(),
             RELATED_WORKS_ID.to_owned(),
         ]);
-        let prepared = registry
-            .prepare(&source, &selected, &BTreeMap::new(), None)
-            .expect("independent Patch 03 candidates should compose");
-        assert_eq!(prepared.ledger.records.len(), 6);
-        let html = String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
-        assert_eq!(html.matches("dino-patch03-korean-genre.js").count(), 1);
-        assert!(prepared
-            .artifact
-            .files
-            .contains_key("electron/dino-patch03-korean-tags.cjs"));
-        assert!(prepared
-            .artifact
-            .files
-            .contains_key("src/dino-patch03-home-rail-drag.js"));
-        assert!(prepared
-            .artifact
-            .files
-            .contains_key("src/dino-patch03-history-groups.js"));
-        assert!(prepared
-            .artifact
-            .files
-            .contains_key("src/dino-patch03-weekly-sort.js"));
-        assert!(prepared
-            .artifact
-            .files
-            .contains_key("src/dino-patch03-related-works.js"));
-        assert!(prepared
-            .artifact
-            .files
-            .contains_key("src/dino-patch03-related-works.css"));
+        // Each candidate passed individually above, but several of these
+        // independent modules claim the same whole host file. Preserve the
+        // production registry's fail-closed overlap rule instead of expecting
+        // an unauthorized all-candidate composition.
+        let original_files = source.files.clone();
+        match registry.prepare(&source, &selected, &BTreeMap::new(), None) {
+            Err(ModuleError::InvalidManifest(message)) => {
+                assert!(message.contains("모듈 간 파일 적용 범위가 겹칩니다"));
+                assert!(message.contains("src/app.js"));
+            }
+            Err(error) => panic!("unexpected candidate composition error: {error:?}"),
+            Ok(_) => panic!("overlapping independent candidate scopes must be rejected"),
+        }
+        assert_eq!(source.files, original_files);
     }
 
     #[test]

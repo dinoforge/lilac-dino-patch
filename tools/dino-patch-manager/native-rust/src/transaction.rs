@@ -3709,7 +3709,16 @@ mod versionless_tests {
             "let pendingResumeSeconds = null;",
             "function play(src,name='직접 재생',context={}) {\n  pendingResumeSeconds=Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null;",
             "function applyPendingResume(){",
-            "const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');",
+            "function refreshTitleElements(keys=null){\n  if(!keys||(currentPlaybackContext?.anime&&keys.includes(animeTitleKey(currentPlaybackContext.anime))))updatePlayerTitle();\n}",
+            "function switchView(name) {",
+            "  const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');",
+            "function showHomeList(list,label){switchView('search');",
+            "  query=query.trim(); if(!query)return; switchView('search'); $('#pageSearch').value=query;",
+            "  const search=text=>PROVIDER_SOURCES.includes(state.source)?window.lilac.providerCatalog(state.source,text):state.source==='linkkf'?window.lilac.linkkfSearch(text):window.lilac.search(text);",
+            "const localPromise=['reanime','animenosub'].includes(state.source)&&/[가-힣]/.test(query)?window.lilac.catalogKoreanSearch(state.source,query).catch(()=>[]):Promise.resolve([]);",
+            "const serverSearch=text=>['animenosub','miruro'].includes(state.source)&&/[가-힣]/.test(text)?Promise.resolve({data:[]}):search(text);",
+            "const token=doSearch.token=searchToken,variantsPromise=window.lilac.titleVariants(query).catch(()=>[]),[result,local]=await Promise.all([serverSearch(query),localPromise]);",
+            "  catch(e){if(doSearch.token===searchToken)$('#searchStatus').textContent=`검색 실패: ${String(e.message||e).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}`;}\n}",
             "if(name==='player'&&current&&current!=='player'){viewBeforePlayer=current;scrollBeforePlayer=main.scrollTop}",
             "if(current==='player'&&name===viewBeforePlayer)main.scrollTop=scrollBeforePlayer;else main.scrollTo({top:0,behavior:'smooth'})",
             "if (name === 'history') renderHistory();\nelse main.scrollTo({top:0,behavior:'smooth'})",
@@ -4138,12 +4147,16 @@ mod versionless_tests {
     #[test]
     fn unregistered_version_installs_transitions_restores_and_separates_source_generations() -> Result<()> {
         let _guard=APPDATA_LOCK.lock().map_err(|_|fail("APPDATA test lock poisoned"))?;
-        let base=std::env::temp_dir().join(format!(
+        let evidence_path=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../validation-evidence");
+        asar::dir_only(&evidence_path)?;
+        let evidence_root=fs::canonicalize(evidence_path)?;
+        let base=evidence_root.join(format!(
             "dino-versionless-test-{}-{}",
             std::process::id(),Utc::now().timestamp_nanos_opt().unwrap_or_default()));
         let raw_root=base.join("LilacAnime");
         let resources=raw_root.join("resources");
         let profile=base.join("isolated-appdata");
+        fs::create_dir(&base)?;
         fs::create_dir_all(&resources)?;
         fs::create_dir_all(&profile)?;
         fs::write(raw_root.join("LilacAnime.exe"),b"DinoPatch synthetic compatibility fixture only")?;
