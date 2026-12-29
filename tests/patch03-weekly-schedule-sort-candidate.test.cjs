@@ -75,6 +75,25 @@ test('weekly sort candidate refuses missing, duplicate, connected, and colliding
   assert.throws(() => applyCandidate(collision, scriptSource, styleSource), /resource destination already exists/);
 });
 
+test('weekly sort candidate stays connected to the current KST-aware renderer', () => {
+  const source = new Map([
+    ['src/index.html', fs.readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8')],
+    ['src/weekly-schedule.js', fs.readFileSync(path.join(__dirname, '..', 'src', 'weekly-schedule.js'), 'utf8')],
+  ]);
+  const before = new Map(source);
+  const result = applyCandidate(source, scriptSource, styleSource);
+  assert.equal(source.get('src/index.html'), before.get('src/index.html'));
+  assert.equal(source.get('src/weekly-schedule.js'), before.get('src/weekly-schedule.js'));
+  assert.match(result.get('src/weekly-schedule.js'), /const sortedItems = window\.__dinoPatch03WeeklySort\?\.sort\(items\) \|\| items/);
+  assert.match(result.get('src/weekly-schedule.js'), /timed = result\?\.timed === true; window\.__dinoPatch03WeeklySort\?\.update\(items, timed\)/);
+  assert.match(result.get('src/weekly-schedule.js'), /window\.LilacWeeklySchedule\.setSort = mode/);
+  assert.equal((result.get('src/weekly-schedule.js').match(/window\.LilacWeeklySchedule = \{/g) || []).length, 1);
+  assert.doesNotThrow(() => new vm.Script(result.get('src/weekly-schedule.js')));
+  assert.doesNotMatch(result.get('src/index.html'), /weekly-schedule-calendar\.js/);
+  assert.ok(result.get('src/index.html').indexOf('dino-patch03-weekly-sort.js') < result.get('src/index.html').indexOf('weekly-schedule.js'));
+  assert.match(result.get('src/weekly-schedule.js'), /root\.LilacWeeklyScheduleCalendar = calendarApi/);
+});
+
 function loadSortHelper(savedMode = '') {
   const options = ['default', 'time', 'episode', 'popularity', 'score', 'uploaded'].map(value => ({ value, disabled: false }));
   const listeners = new Map();

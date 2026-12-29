@@ -22,9 +22,14 @@ dialog { max-height: calc(100vh - 48px); }
 .related-group .poster-rail { grid-auto-columns: 128px; }
 
 .episode-section + .episode-section { margin-top: 10px; }
-.episode-tools { display: flex; align-items: center; gap: 6px; }
+.episode-tools { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .episode-sort { border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--text); padding: 8px 12px; font-size: 12px; cursor: pointer; }
 .episode-sort:hover { border-color: var(--lilac); color: var(--lilac); }
+.check-visible-subtitles { min-height: 40px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--lilac) 8%, transparent); color: var(--text); padding: 8px 11px; font: inherit; font-size: 11px; cursor: pointer; }
+.check-visible-subtitles:hover:not(:disabled) { border-color: var(--lilac); color: var(--lilac); }
+.check-visible-subtitles:disabled { opacity: .65; cursor: progress; }
+.episode-availability-progress { min-height: 0; margin: 0 0 6px; color: var(--muted); font-size: 11px; }
+.episode-availability-progress:empty { display: none; }
 .episode-pager { display: flex; gap: 6px; overflow-x: auto; padding: 0 0 10px; scrollbar-width: thin; }
 .episode-pager button { flex: 0 0 auto; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--muted); padding: 6px 10px; font-size: 11px; cursor: pointer; }
 .episode-pager button.selected { border-color: var(--lilac); color: var(--lilac); background: color-mix(in srgb, var(--lilac) 12%, transparent); font-weight: 700; }
@@ -34,6 +39,14 @@ dialog { max-height: calc(100vh - 48px); }
 .episode-row.rich .episode-btn { display: flex; align-items: center; gap: 14px; min-width: 0; padding: 10px 14px; border-radius: 12px; text-align: left; }
 .episode-row.rich .episode-btn:disabled { cursor: not-allowed; opacity: .55; }
 .episode-row.rich .episode-btn:disabled:hover { border-color: var(--line); color: var(--text); }
+.episode-row-actions { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; }
+.episode-subtitle-check { min-width: 44px; min-height: 44px; padding: 0 8px; border: 1px solid var(--line); border-radius: 11px; background: transparent; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; }
+.episode-subtitle-check:hover:not(:disabled), .episode-subtitle-check:focus-visible { border-color: var(--lilac); color: var(--lilac); }
+.episode-subtitle-check:disabled { opacity: .65; cursor: progress; }
+.episode-subtitle-state { width: fit-content; max-width: min(100%, 320px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 10px; line-height: 1.35; }
+.episode-subtitle-state[data-status="complete"] { color: var(--lilac); }
+.episode-subtitle-state[data-status="error"] { color: #e07a86; }
+.episode-subtitle-state[data-status="checking"] { color: var(--muted); }
 .episode-number { flex: 0 0 38px; color: var(--lilac); font-size: 15px; font-weight: 700; text-align: center; }
 .episode-copy { display: grid; gap: 3px; min-width: 0; }
 .episode-copy b, .episode-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -46,6 +59,15 @@ dialog { max-height: calc(100vh - 48px); }
 .episode-badge.recap { color: #7fb6d8; background: #7fb6d81a; }
 .episode-badge.dub { color: var(--lilac); background: color-mix(in srgb, var(--lilac) 12%, transparent); }
 .episode-download:disabled { opacity: .35; cursor: not-allowed; }
+@media (max-width: 620px) {
+  .episode-block-head { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .episode-tools { justify-content: flex-start; width: 100%; }
+  .episode-row.rich .episode-btn { gap: 8px; padding-inline: 8px; }
+  .episode-number { flex-basis: 32px; font-size: 13px; }
+  .episode-row-actions { gap: 0; }
+  .episode-subtitle-check { min-width: 42px; padding-inline: 5px; font-size: 10px; }
+  .episode-download { width: 38px; }
+}
 
 /* Subtitle sheet: Re:Anime track picker */
 .sheet-tracks { margin-top: 14px; padding: 12px; border: 1px solid #ffffff1a; border-radius: 12px; background: #ffffff08; }

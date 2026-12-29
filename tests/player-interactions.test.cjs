@@ -39,6 +39,7 @@ function setup() {
   const context = vm.createContext({ document, window: { addEventListener: (name, fn) => { events[name] = fn; } },
     $: selector => ({ '#video': video, '#immersivePlayer': player, '#playerSpeedBoost': indicator, '#videoStage': stage }[selector]), $$: () => [],
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    seekShortcutCode: direction => direction === 'backward' ? 'ArrowLeft' : 'ArrowRight',
     playerLocked: false, playerSettingsOpen: () => false, showPlayerControls: () => {},
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, { fn, at: now + ms }); return id; }, clearTimeout: id => timers.delete(id) });
   vm.runInContext(section('// Delay the short-press', '// Outside the player'), context);
@@ -228,6 +229,7 @@ test('keyboard seeks show the destination without raising the full player contro
     document: { activeElement: { tagName: 'BODY', isContentEditable: false }, fullscreenElement: null, createElement: () => ({ textContent: '' }) },
     $: selector => ({ '#video': video, '#immersivePlayer': player, '#playerSeekHint': hint }[selector] || null),
     localStorage: { getItem: key => key === 'seekSeconds' ? '10' : null },
+    seekShortcutCode: direction => direction === 'backward' ? 'ArrowLeft' : 'ArrowRight',
     playerLocked: false, playerSettingsOpen: () => false, playerFlag: () => false,
     showPlayerControls: () => { controlsShown++; }, seekPlayer: time => { video.currentTime = time; },
     formatTime: time => `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}`,
@@ -250,6 +252,17 @@ test('keyboard seeks show the destination without raising the full player contro
   assert.equal(video.currentTime, 80);
   assert.equal(hint.children[0].textContent, '−20초', 'repeated seeks in the same direction accumulate');
 
+  context.seekShortcutCode = direction => direction === 'backward' ? 'KeyJ' : 'KeyL';
+  context.handlePlayerKey(key('j', 'KeyJ'));
+  assert.equal(video.currentTime, 70, 'the configured backward key uses the same seek path');
+  context.handlePlayerKey(key('l', 'KeyL'));
+  assert.equal(video.currentTime, 80, 'the configured forward key uses the same seek path');
+  context.document.activeElement = { tagName: 'BUTTON', matches: () => true };
+  context.handlePlayerKey(key('j', 'KeyJ'));
+  assert.equal(video.currentTime, 80, 'focused controls keep their native keyboard behavior');
+  context.document.activeElement = { tagName: 'BODY', matches: () => false };
+  controlsShown = 0;
+
   context.handlePlayerKey(key('5', 'Digit5'));
   assert.equal(video.currentTime, 500);
   assert.equal(hint.className, 'player-seek-hint jump');
@@ -257,6 +270,47 @@ test('keyboard seeks show the destination without raising the full player contro
   assert.equal(controlsShown, 0);
   assert.equal(require('cheerio').load(indexHtml)('#playerSeekHint').length, 1);
   assert.match(playerCss, /\.player-seek-hint\.show\s*\{\s*opacity:\s*1/);
+});
+
+test('seek shortcut capture persists safe keys, rejects reserved or duplicate keys, and resets defaults', () => {
+  const storage = new Map(), nodes = new Map(), handlers = new Map();
+  const node = () => ({ textContent: '', attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } });
+  for (const id of ['seekBackwardCapture', 'seekForwardCapture', 'psSeekBackwardCapture', 'psSeekForwardCapture', 'seekShortcutStatus', 'psSeekShortcutStatus', 'seekShortcutsReset', 'psSeekShortcutsReset']) nodes.set(`#${id}`, node());
+  const context = vm.createContext({
+    window: { addEventListener(name, handler, capture) { handlers.set(name, { handler, capture }); } },
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
+    $: selector => nodes.get(selector) || null
+  });
+  const start = source.indexOf('const SEEK_SHORTCUTS='), end = source.indexOf('// The sheet is split into', start);
+  assert.ok(start >= 0 && end > start, 'shortcut settings implementation exists');
+  vm.runInContext(source.slice(start, end), context);
+  const key = code => ({ code, repeat: false, preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; } });
+
+  nodes.get('#seekBackwardCapture').onclick();
+  const accepted = key('KeyJ'); handlers.get('keydown').handler(accepted);
+  assert.equal(storage.get('seekBackwardKey'), 'KeyJ');
+  assert.equal(accepted.prevented, true);
+  assert.equal(nodes.get('#psSeekBackwardCapture').textContent, '뒤로: J');
+
+  nodes.get('#seekForwardCapture').onclick();
+  const duplicate = key('KeyJ'); handlers.get('keydown').handler(duplicate);
+  assert.equal(storage.has('seekForwardKey'), false, 'same key cannot be assigned in both directions');
+  assert.match(nodes.get('#seekShortcutStatus').textContent, /서로 다른 키/);
+  const reserved = key('KeyC'); handlers.get('keydown').handler(reserved);
+  assert.equal(storage.has('seekForwardKey'), false, 'subtitle toggle key remains reserved');
+
+  nodes.get('#psSeekForwardCapture').onclick();
+  handlers.get('keydown').handler(key('KeyL'));
+  assert.equal(storage.get('seekForwardKey'), 'KeyL');
+  nodes.get('#seekShortcutsReset').onclick();
+  assert.equal(storage.size, 0);
+  assert.equal(nodes.get('#seekBackwardCapture').textContent, '뒤로: ←');
+  assert.equal(nodes.get('#psSeekForwardCapture').textContent, '앞으로: →');
+  storage.set('seekBackwardKey', 'KeyC');
+  assert.equal(context.seekShortcutCode('backward'), 'ArrowLeft', 'a stale reserved key falls back safely');
+  storage.set('seekBackwardKey', 'KeyJ'); storage.set('seekForwardKey', 'KeyJ');
+  assert.equal(context.seekShortcutCode('backward'), 'ArrowLeft', 'a duplicated stored key does not hijack the player');
+  assert.equal(context.seekShortcutCode('forward'), 'ArrowRight', 'both directions recover when stored values conflict');
 });
 
 test('3x and 4x settings persist in the playback select and default slider', () => {

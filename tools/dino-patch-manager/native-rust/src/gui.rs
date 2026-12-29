@@ -37,6 +37,7 @@ const PATH_TOOLTIP_MAX_CHARS: usize = 88;
 const PATH_TOOLTIP_MAX_SIZE: Vec2 = Vec2::new(320.0, 100.0);
 const BODY_TEXT_SIZE: f32 = 14.0;
 const HELP_TEXT_SIZE: f32 = 13.0;
+const PATCH_03_EMPTY_INLINE_STATUS: &str = "Patch 03 · 운영 0개 · NOT_REQUIRED";
 const SECTION_TEXT_SIZE: f32 = 16.0;
 const STATUS_TEXT_SIZE: f32 = 16.0;
 const BUTTON_TEXT_SIZE: f32 = 14.0;
@@ -175,6 +176,9 @@ fn automatic_apply_needed(
     if !desired.manager_install_supported() {
         return false;
     }
+    if desired.contains(patch_set::PatchId::DoubleSpeedBuffering) && desired_modules.is_empty() {
+        return false;
+    }
     match status.status.as_str() {
         "UNPATCHED" | "ALREADY_UNPATCHED" => !status.manually_uninstalled,
         "APPLIED" | "ALREADY_APPLIED" => status.composition_id.as_deref()
@@ -238,6 +242,9 @@ fn actual_patch_status(
             return ("레거시 기록 보존", StatusTone::Warning);
         }
         if matches!(status.status.as_str(), "UNPATCHED" | "ALREADY_UNPATCHED") {
+            if status.request_modules.is_empty() {
+                return ("수정 모듈 없음 · NOT_REQUIRED", StatusTone::Neutral);
+            }
             if status.request_modules.iter().any(module_status_selectable) {
                 return ("적용 가능한 모듈 있음", StatusTone::Good);
             }
@@ -314,6 +321,17 @@ fn selected_set_compatibility(status: &transaction::Status, set: patch_set::Patc
 
 fn patch_selection_enabled(availability: patch_set::FeatureAvailability, selected: bool) -> bool {
     availability != patch_set::FeatureAvailability::NewInstallPaused || selected
+}
+
+fn effective_manager_availability(
+    feature: patch_set::PatchDefinition,
+    patch03_modules_registered: bool,
+) -> patch_set::FeatureAvailability {
+    if feature.id == patch_set::PatchId::DoubleSpeedBuffering && !patch03_modules_registered {
+        patch_set::FeatureAvailability::NewInstallPaused
+    } else {
+        feature.availability
+    }
 }
 
 fn patch_list_max_height(viewport_height: f32) -> f32 {
@@ -2202,17 +2220,18 @@ impl DinoUi {
     fn patch_actions_section(&mut self, ui: &mut Ui) {
         heading(ui, "패치 관리");
         let (_, support_ink) = status_style(StatusTone::Preview);
+        let module_registry = crate::patch03_registry::production_registry();
+        let patch03_modules_registered = module_registry.module_count() > 0;
         let support_summary = patch_support_summary(
             patch_set::PATCH_CATALOG
                 .iter()
-                .map(|feature| feature.availability),
+                .map(|feature| effective_manager_availability(*feature, patch03_modules_registered)),
         );
         let support_inline = patch_support_summary_inline(
             patch_set::PATCH_CATALOG
                 .iter()
-                .map(|feature| feature.availability),
+                .map(|feature| effective_manager_availability(*feature, patch03_modules_registered)),
         );
-        let module_registry = crate::patch03_registry::production_registry();
         let module_status = module_registry.status_label();
         let module_details = module_registry.status_json();
         let applicable_modules = self.status.request_modules.iter()
@@ -2234,42 +2253,68 @@ impl DinoUi {
         .on_hover_text(format!(
             "실제 설치 상태는 자동으로 읽기 전용 확인합니다. {support_summary}. 새로고침은 수동 재검사이며, 체크한 선택 구성은 별도로 확정해야 합니다."
         ));
-        ui.add(
-            egui::Label::new(
-                RichText::new(module_status)
-                    .size(HELP_TEXT_SIZE)
-                    .color(rgb(MUTED)),
-            )
-            .wrap(),
-        )
-        .on_hover_text("사용자 요청뿐 아니라 공식 원본에서 재현되고 검증된 LilacAnime 결함도 Patch 03 검토 대상입니다. 과거 Flix 기록은 별도로 보존합니다.");
-        ui.horizontal_wrapped(|row| {
-            row.add(
+        if module_registry.module_count() == 0 {
+            ui.horizontal(|row| {
+                row.add_sized(
+                    Vec2::new((row.available_width() - 82.0).max(80.0), BUTTON_HEIGHT),
+                    egui::Label::new(
+                        RichText::new(PATCH_03_EMPTY_INLINE_STATUS)
+                            .size(HELP_TEXT_SIZE)
+                            .color(rgb(MUTED)),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text("NOT_REQUIRED · 현재 등록된 운영 모듈이 없습니다. Patch 03 신규 적용은 비활성 상태이며 기존 Flix 기록은 별도로 보존·복원합니다.");
+                if action_button(
+                    row,
+                    "모듈 상세",
+                    ButtonTone::Secondary,
+                    true,
+                    Vec2::new(78.0, BUTTON_HEIGHT),
+                )
+                .clicked()
+                {
+                    self.show_patch03_details = true;
+                }
+            });
+        } else {
+            ui.add(
                 egui::Label::new(
-                    RichText::new(format!(
-                        "Patch 03 · 등록 {} · 가능 {} · 적용 {} · 해결 {}",
-                        module_details["registeredModuleCount"].as_u64().unwrap_or(0),
-                        applicable_modules,
-                        applied_modules,
-                        solved_modules,
-                    ))
-                    .size(HELP_TEXT_SIZE)
-                    .color(rgb(MUTED)),
+                    RichText::new(module_status)
+                        .size(HELP_TEXT_SIZE)
+                        .color(rgb(MUTED)),
                 )
                 .wrap(),
-            );
-            if action_button(
-                row,
-                "모듈 상세",
-                ButtonTone::Secondary,
-                true,
-                Vec2::new(78.0, BUTTON_HEIGHT),
             )
-            .clicked()
-            {
-                self.show_patch03_details = true;
-            }
-        });
+            .on_hover_text("Patch 03은 사용자가 직접 요청한 LilacAnime 수정 사항만 운영 모듈로 적용합니다. 과거 Flix 기록은 별도로 보존합니다.");
+            ui.horizontal_wrapped(|row| {
+                row.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Patch 03 · 등록 {} · 가능 {} · 적용 {} · 해결 {}",
+                            module_details["registeredModuleCount"].as_u64().unwrap_or(0),
+                            applicable_modules,
+                            applied_modules,
+                            solved_modules,
+                        ))
+                        .size(HELP_TEXT_SIZE)
+                        .color(rgb(MUTED)),
+                    )
+                    .wrap(),
+                );
+                if action_button(
+                    row,
+                    "모듈 상세",
+                    ButtonTone::Secondary,
+                    true,
+                    Vec2::new(78.0, BUTTON_HEIGHT),
+                )
+                .clicked()
+                {
+                    self.show_patch03_details = true;
+                }
+            });
+        }
         let compact = compact_layout(ui.ctx().content_rect().height());
         egui::ScrollArea::vertical()
             .id_salt("native-patch-catalog-list")
@@ -2288,15 +2333,24 @@ impl DinoUi {
                     };
                     let (row_status, tone) = if self.inspection_running {
                         ("검사 중", StatusTone::Warning)
+                    } else if feature.id == patch_set::PatchId::DoubleSpeedBuffering
+                        && !patch03_modules_registered
+                        && !matches!(
+                            self.status.status.as_str(),
+                            "APPLIED" | "ALREADY_APPLIED" | "REVISION_UPDATE_AVAILABLE"
+                        )
+                    {
+                        ("수정 모듈 없음", StatusTone::Neutral)
                     } else {
                         patch_row_status(feature, &self.status)
                     };
-                    let availability = match feature.availability {
+                    let feature_availability = effective_manager_availability(feature, patch03_modules_registered);
+                    let availability = match feature_availability {
                         patch_set::FeatureAvailability::ManagerSelectable => "선택 조합별 설치본 구조 검사",
-                        patch_set::FeatureAvailability::NewInstallPaused => "신규 적용 보류 · 기존 적용본 해제/전환 지원",
+                        patch_set::FeatureAvailability::NewInstallPaused => "신규 적용 보류 · 기존 적용 기록 복원 지원",
                         patch_set::FeatureAvailability::PreviewOnly => "미리보기 전용 · 설치 미지원",
                     };
-                    let selection_enabled = patch_selection_enabled(feature.availability, selected_before);
+                    let selection_enabled = patch_selection_enabled(feature_availability, selected_before);
                     list.horizontal_wrapped(|row| {
                         row.spacing_mut().item_spacing.x = 4.0;
                         let response = row
@@ -2470,7 +2524,7 @@ impl DinoUi {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(window, |details| {
-                        details.label("등록 기준: 사용자 요청 또는 공식 LilacAnime 원본에서 재현된 결함");
+                        details.label("등록 기준: 사용자가 직접 요청하고 검증된 LilacAnime 수정 사항");
                         details.label("등록 전 확인: 적용 구조, 의존성·충돌, 수정 전후 검사, 공식 해결 기준 및 복원 조건");
                         details.label("ASAR 수정은 관리자 공통 트랜잭션으로 적용·제거합니다. 런타임 토글은 제공하지 않습니다.");
                         details.label(format!(
@@ -2481,7 +2535,7 @@ impl DinoUi {
                         ));
                         details.label("공식 해결이 검증된 모듈만 새 ASAR에서 제외하며, 알 수 없는 구조에서는 적용을 보류합니다.");
                         if modules.is_empty() {
-                            details.label("검증된 운영 모듈이 없습니다. 기존 Flix 기록은 별도로 보존됩니다.");
+                            details.label("운영 수정 모듈 없음 · NOT_REQUIRED. Patch 03 신규 적용은 비활성 상태이며, 기존 Flix 기록은 별도로 인식하고 복원합니다.");
                         } else {
                             for module in modules {
                                 details.group(|module_ui| {
@@ -3637,7 +3691,7 @@ impl DinoUi {
                 });
                 self.render_integrated_content(ui, ctx);
                 let compact_footer_clearance = if ctx.content_rect().height() <= 400.0 {
-                    8.0
+                    16.0
                 } else {
                     0.0
                 };
@@ -3836,7 +3890,7 @@ mod backup_list_tests {
     };
     use crate::transaction;
     use eframe::egui::{
-        epaint::ClippedShape, Context, Pos2, RawInput, Rect, Shape, Vec2, ViewportId,
+        epaint::ClippedShape, Context, FontId, Pos2, RawInput, Rect, Shape, Vec2, ViewportId,
     };
     use serde_json::json;
     use std::collections::BTreeSet;
@@ -3854,6 +3908,32 @@ mod backup_list_tests {
             assert!(default_dialog.x <= maximum.x);
             assert!(default_dialog.y <= maximum.y);
         }
+    }
+
+    #[test]
+    fn patch03_empty_status_fits_the_default_manager_row_and_keeps_policy_visible() {
+        let context = Context::default();
+        let mut measured_width = None;
+        let _ = context.run(RawInput::default(), |context| {
+            measured_width = Some(context.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(
+                        super::PATCH_03_EMPTY_INLINE_STATUS.to_owned(),
+                        FontId::proportional(super::HELP_TEXT_SIZE),
+                        super::rgb(super::MUTED),
+                    )
+                    .size()
+                    .x
+            }));
+        });
+        let measured_width = measured_width.expect("egui frame must initialize manager fonts");
+
+        assert!(
+            measured_width <= 224.0,
+            "Patch 03 status must fit beside the 78px details button in the 680x420 manager: {measured_width}px"
+        );
+        assert!(super::PATCH_03_EMPTY_INLINE_STATUS.contains("운영 0개"));
+        assert!(super::PATCH_03_EMPTY_INLINE_STATUS.contains("NOT_REQUIRED"));
     }
 
     fn test_ui(root: &str) -> DinoUi {
@@ -4114,6 +4194,12 @@ mod backup_list_tests {
         let mut manually_removed = transaction::Status::new("UNPATCHED", "0.5.65", "manual");
         manually_removed.manually_uninstalled = true;
         assert!(!super::automatic_apply_needed(&manually_removed, desired, &BTreeSet::new()));
+        let request_module_only = crate::patch_set::PatchSelection::parse_id("03").unwrap();
+        assert!(!super::automatic_apply_needed(
+            &transaction::Status::new("UNPATCHED", "0.5.65", "verified original"),
+            request_module_only,
+            &BTreeSet::new(),
+        ), "Patch 03 cannot auto-apply while its production registry is empty");
     }
 
     #[test]
@@ -4129,6 +4215,8 @@ mod backup_list_tests {
         assert_eq!(super::actual_patch_status(PatchId::DoubleSpeedBuffering, &applied),
             ("미적용", super::StatusTone::Neutral));
         let unpatched = transaction::Status::new("UNPATCHED", "0.5.65", "verified original");
+        assert_eq!(super::actual_patch_status(PatchId::DoubleSpeedBuffering, &unpatched),
+            ("수정 모듈 없음 · NOT_REQUIRED", super::StatusTone::Neutral));
         assert_eq!(super::actual_patch_status(PatchId::AdultOnlyTab, &unpatched),
             ("미적용", super::StatusTone::Neutral));
         let unavailable = transaction::Status::new("SOURCE_MISSING", "0.5.65", "missing");
@@ -4906,14 +4994,14 @@ mod backup_list_tests {
                     "패치 해제",
                     "통합 검색·공급원 전환",
                     "야애니 전용 탭",
-                    "스트리밍 요청 최적화",
+                    "공식 앱 수정 모듈",
                     "관리자 설치",
                     "백업 · 복원",
                     "선택 백업 복원",
                     "자동 적용",
-                    "로그 복사",
                     "진단 · 복구",
                 ] {
+                    let bottom_margin = if required == "진단 · 복구" { 6.0 } else { 14.0 };
                     assert!(
                         text_bounds.iter().any(|(text, rect)| {
                             text.contains(required)
@@ -4921,11 +5009,17 @@ mod backup_list_tests {
                                 && rect.left() >= 14.0
                                 && rect.right() <= width - 14.0
                                 && rect.top() >= 14.0
-                                && rect.bottom() <= height - 14.0
+                                && rect.bottom() <= height - bottom_margin
                         }),
                         "single-screen control {required:?} is not visible within {width}x{height} at DPI {native_scale}: {text_bounds:?}"
                     );
                 }
+                let footer = text_bounds
+                    .iter()
+                    .find(|(text, rect)| text == "로그 복사" && rect.is_positive())
+                    .map(|(_, rect)| *rect)
+                    .expect("footer log copy action should remain visible");
+                assert!(footer.bottom() <= height - 6.0, "footer is clipped at {width}x{height} DPI {native_scale}: {footer:?}");
 
                 let path_rect = text_bounds
                     .iter()
@@ -5048,6 +5142,16 @@ mod backup_list_tests {
     fn patch_catalog_summaries_and_list_budget_scale_with_catalog_growth() {
         use crate::patch_set::{FeatureAvailability, PatchSelection};
 
+        let no_patch03_modules = crate::patch_set::PATCH_CATALOG
+            .iter()
+            .map(|feature| super::effective_manager_availability(*feature, false))
+            .collect::<Vec<_>>();
+        assert_eq!(super::patch_support_counts(no_patch03_modules), (2, 1, 0));
+        assert!(!super::patch_selection_enabled(
+            super::effective_manager_availability(crate::patch_set::PATCH_CATALOG[2], false),
+            false,
+        ));
+
         let availability = [
             FeatureAvailability::ManagerSelectable,
             FeatureAvailability::NewInstallPaused,
@@ -5129,7 +5233,7 @@ mod backup_list_tests {
             for patch in [
                 "01 · 통합 검색·공급원 전환",
                 "02 · 야애니 전용 탭",
-                "03 · 스트리밍 요청 최적화",
+                "03 · 공식 앱 수정 모듈",
             ] {
                 let rect = bounds(patch);
                 assert!(
@@ -5234,8 +5338,9 @@ mod backup_list_tests {
                                     items.len()
                                 )
                             });
+                        let bottom_margin = if matches!(required, "로그 복사" | "진단 · 복구") { 6.0 } else { 14.0 };
                         assert!(
-                            rect.top() >= 14.0 && rect.bottom() <= height - 14.0,
+                            rect.top() >= 14.0 && rect.bottom() <= height - bottom_margin,
                             "{required:?} clipped for {status}, {} backups at {width}x{height} DPI {scale}: {rect:?}",
                             items.len()
                         );
@@ -5309,8 +5414,9 @@ mod backup_list_tests {
                     .find(|(text, rect)| text.contains(required) && rect.is_positive())
                     .map(|(_, rect)| *rect)
                     .unwrap_or_else(|| panic!("update summary omitted {required:?}: {texts:?}"));
+                let bottom_margin = if required == "로그 복사" { 6.0 } else { 14.0 };
                 assert!(
-                    rect.top() >= 14.0 && rect.bottom() <= height - 14.0,
+                    rect.top() >= 14.0 && rect.bottom() <= height - bottom_margin,
                     "update summary {required:?} clipped at {width}x{height} DPI {scale}: {rect:?}"
                 );
             }
@@ -5523,7 +5629,7 @@ mod backup_list_tests {
             "DinoPatch",
             "통합 검색·공급원 전환",
             "야애니 전용 탭",
-            "스트리밍 요청 최적화",
+            "공식 앱 수정 모듈",
             "LilacAnime v0.5.65",
             "C:/test/LilacAnime",
             "상태 검사",

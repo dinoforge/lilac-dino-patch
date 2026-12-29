@@ -37,6 +37,26 @@ $('#video').addEventListener('resize', renderQualityChoices);
 $('#video').addEventListener('emptied', renderQualityChoices);
 
 function playerSettingsOpen() { return $('#playerSettings').classList.contains('open'); }
+const SEEK_SHORTCUTS={backward:{storage:'seekBackwardKey',fallback:'ArrowLeft'},forward:{storage:'seekForwardKey',fallback:'ArrowRight'}};
+const RESERVED_SEEK_CODES=new Set(['ArrowUp','ArrowDown','PageUp','PageDown','Space','Enter','Escape','Tab','BracketLeft','BracketRight','KeyC','KeyF','KeyM','KeyP','KeyS','KeyX','KeyZ',...Array.from({length:10},(_,index)=>`Digit${index}`)]);
+let seekShortcutCaptureTarget=null;
+function supportedSeekShortcut(code){return !RESERVED_SEEK_CODES.has(code)&&(/^Key[A-Z]$/.test(code)||code==='ArrowLeft'||code==='ArrowRight')}
+function seekShortcutCode(direction){const setting=SEEK_SHORTCUTS[direction],other=direction==='backward'?'forward':'backward',stored=localStorage.getItem(setting.storage),otherStored=localStorage.getItem(SEEK_SHORTCUTS[other].storage);return stored&&supportedSeekShortcut(stored)&&stored!==otherStored?stored:setting.fallback}
+function seekShortcutLabel(code){return code==='ArrowLeft'?'←':code==='ArrowRight'?'→':/^Key[A-Z]$/.test(code)?code.slice(3):code}
+function syncSeekShortcutUI(){for(const [direction,setting] of Object.entries(SEEK_SHORTCUTS)){const label=`${direction==='backward'?'뒤로':'앞으로'}: ${seekShortcutLabel(seekShortcutCode(direction))}`;for(const id of direction==='backward'?['seekBackwardCapture','psSeekBackwardCapture']:['seekForwardCapture','psSeekForwardCapture']){const button=$(`#${id}`);if(button){button.textContent=label;button.setAttribute('aria-label',`${direction==='backward'?'뒤로':'앞으로'} 탐색 단축키 ${seekShortcutLabel(seekShortcutCode(direction))}`)}}}}
+function setSeekShortcutStatus(message){for(const id of ['seekShortcutStatus','psSeekShortcutStatus']){const status=$(`#${id}`);if(status)status.textContent=message}}
+function beginSeekShortcutCapture(direction){seekShortcutCaptureTarget=direction;setSeekShortcutStatus('지정할 문자 키나 ←/→를 누르세요. Esc를 누르면 취소합니다.');}
+function stopSeekShortcutCapture(message){seekShortcutCaptureTarget=null;if(message)setSeekShortcutStatus(message)}
+function captureSeekShortcut(event){if(!seekShortcutCaptureTarget)return;if(event.code==='Tab')return;event.preventDefault();event.stopImmediatePropagation();if(event.code==='Escape'){stopSeekShortcutCapture('단축키 변경을 취소했습니다.');return}if(event.repeat)return;
+  const direction=seekShortcutCaptureTarget,other=direction==='backward'?'forward':'backward',code=event.code;
+  if(event.ctrlKey||event.altKey||event.metaKey||event.shiftKey||RESERVED_SEEK_CODES.has(code)||!(/^Key[A-Z]$/.test(code)||code==='ArrowLeft'||code==='ArrowRight')){setSeekShortcutStatus('다른 기능과 겹치지 않는 문자 키나 ←/→를 선택해 주세요.');return}
+  if(code===seekShortcutCode(other)){setSeekShortcutStatus('뒤로와 앞으로는 서로 다른 키를 선택해야 합니다.');return}
+  localStorage.setItem(SEEK_SHORTCUTS[direction].storage,code);syncSeekShortcutUI();stopSeekShortcutCapture(`${direction==='backward'?'뒤로':'앞으로'} 탐색 키를 ${seekShortcutLabel(code)}로 저장했습니다.`)
+}
+window.addEventListener('keydown',captureSeekShortcut,true);
+for(const [id,direction] of [['seekBackwardCapture','backward'],['psSeekBackwardCapture','backward'],['seekForwardCapture','forward'],['psSeekForwardCapture','forward']])$(`#${id}`).onclick=()=>beginSeekShortcutCapture(direction);
+$('#seekShortcutsReset').onclick=$('#psSeekShortcutsReset').onclick=()=>{for(const setting of Object.values(SEEK_SHORTCUTS))localStorage.removeItem(setting.storage);syncSeekShortcutUI();stopSeekShortcutCapture('탐색 단축키를 기본값으로 되돌렸습니다.')};
+syncSeekShortcutUI();
 // The sheet is split into 재생 / 자막 / 자막 모양; the tab used last opens next time.
 function showPlayerSettingsTab(name) {
   if (!$(`[data-ps-pane="${name}"]`)) name = 'play';
@@ -63,6 +83,7 @@ function openPlayerSettings(open, focusSection = null) {
 
 // Mirrors the settings page so both edit the same stored values.
 function syncPlayerSettingsUI() {
+  syncSeekShortcutUI();
   window.LilacAnime4K?.syncUI(); window.LilacCleanup?.syncUI();
   $('#arrowVolume').checked = playerFlag('arrowVolume');
   $('#psSkipButton').checked = playerFlag('playerSkipButton');
@@ -74,10 +95,12 @@ function syncPlayerSettingsUI() {
   $('#psSubtitleSize').value = String(size); $('#psSizeLabel').textContent = `${size}%`;
   $('#psSubtitlePosition').value = String(position); $('#psPositionLabel').textContent = `${position}%`;
   $('#psVttOutline').value = String(outline); $('#psOutlineLabel').textContent = `${outline.toFixed(1)}px`;
+  const assShadow=Number(localStorage.getItem('assSubtitleShadow')??1);$('#psAssShadow').value=String(assShadow);$('#psAssShadowLabel').textContent=`${assShadow.toFixed(1)}px`;
   $('#psSyncLabel').textContent = sync ? `${sync > 0 ? '+' : ''}${(sync / 1000).toFixed(2)}초 (${sync > 0 ? '늦게' : '빠르게'})` : '0초';
   $('#psSubtitleSync').value = String(sync);
   $('#psVttStyle').checked = playerFlag('vttStyle');
   $('#psVttBold').checked = localStorage.getItem('vttBold') !== 'false';
+  $('#assPlainDialogueStyle').checked = localStorage.getItem('assPlainDialogueStyle') === 'true';
   const fontFile = localStorage.getItem('subtitleFontPath') || '';
   $('#psFontName').textContent = fontFile ? fontFile.split(/[\\/]/).pop() : '기본 글꼴 사용 중';
   const speed = $('#video').playbackRate || 1;
@@ -153,7 +176,7 @@ async function selectAnissiaMaker(name) {
 // Writes one subtitle setting and keeps the settings page controls in step.
 function setSubtitleSetting(key, value) {
   localStorage.setItem(key, String(value));
-  const page = { subtitleSize: ['#subtitleSize', '#subtitleSizeLabel', v => `${v}%`], subtitlePosition: ['#subtitlePosition', '#positionLabel', v => `${v}%`], vttOutline: ['#vttOutline', '#outlineLabel', v => Number(v).toFixed(1)], subtitleSync: ['#subtitleSync', '#subtitleSyncLabel', v => `${v} ms`] }[key];
+  const page = { subtitleSize: ['#subtitleSize', '#subtitleSizeLabel', v => `${v}%`], subtitlePosition: ['#subtitlePosition', '#positionLabel', v => `${v}%`], vttOutline: ['#vttOutline', '#outlineLabel', v => Number(v).toFixed(1)], assSubtitleShadow: ['#assSubtitleShadow', '#assSubtitleShadowLabel', v => `${Number(v).toFixed(1)}px`], subtitleSync: ['#subtitleSync', '#subtitleSyncLabel', v => `${v} ms`] }[key];
   if (page) { const [input, label, format] = page; if ($(input)) $(input).value = String(value); if ($(label)) $(label).textContent = format(value); }
   if (key === 'vttBold' && $('#vttBold')) $('#vttBold').checked = Boolean(value);
   syncPlayerSettingsUI();
@@ -746,9 +769,11 @@ function handlePlayerKey(event) {
     if (document.activeElement?.type === 'range' && (arrow === 'left' || arrow === 'right')) { showPlayerControls(); return; }
     event.preventDefault(); moveFocus(arrow, playerSettingsOpen() ? $('#playerSettings') : player); showPlayerControls(); return;
   }
-  if (arrow === 'left' || arrow === 'right') {
+  const focusOnControl=document.activeElement?.matches?.('button,input,select,textarea,[contenteditable="true"]');
+  const seekDirection=event.code===seekShortcutCode('backward')?'backward':event.code===seekShortcutCode('forward')?'forward':'';
+  if (seekDirection&&!focusOnControl&&!playerSettingsOpen()&&!event.isComposing) {
     event.preventDefault();
-    const seconds = Number(localStorage.getItem('seekSeconds') || 10) * (arrow === 'left' ? -1 : 1);
+    const seconds = Number(localStorage.getItem('seekSeconds') || 10) * (seekDirection === 'backward' ? -1 : 1);
     const target = Math.min(video.duration || Infinity, Math.max(0, video.currentTime + seconds));
     seekPlayer(target); showSeekHint(seconds, target); return;
   }
@@ -878,8 +903,8 @@ $('#resetSeriesSubtitleSource').onclick = () => {
   renderSeriesSubtitlePreference();
   toast('이 작품은 설정 기본 자막 출처를 사용합니다.');
 };
-$('#psSubtitleSize').oninput = event => { setSubtitleSetting('subtitleSize', event.target.value); applyCueStyle(); };
-$('#psSubtitlePosition').oninput = event => { setSubtitleSetting('subtitlePosition', event.target.value); applyVttLayout(); };
+$('#psSubtitleSize').oninput = event => { setSubtitleSetting('subtitleSize', event.target.value); applyCueStyle(); scheduleAssPlainDialogueStyleRefresh(); };
+$('#psSubtitlePosition').oninput = event => { setSubtitleSetting('subtitlePosition', event.target.value); applyVttLayout(); scheduleAssPlainDialogueStyleRefresh(); };
 $('#psSubtitleSync').onchange = event => { if (!setSubtitleSync(event.target.value)) syncPlayerSettingsUI(); };
 $$('[data-ps-sync]').forEach(button => button.onclick = () => {
   const delta = Number(button.dataset.psSync), current = Number(localStorage.getItem('subtitleSync') || 0);
@@ -892,8 +917,9 @@ $$('[data-sync]').forEach(button => button.onclick = () => {
   setSubtitleSync(delta === 0 ? 0 : current + delta);
 });
 $('#psVttStyle').onchange = event => { localStorage.setItem('vttStyle', String(event.target.checked)); applyCueStyle(); };
-$('#psVttBold').onchange = event => { setSubtitleSetting('vttBold', event.target.checked); applyCueStyle(); };
-$('#psVttOutline').oninput = event => { setSubtitleSetting('vttOutline', event.target.value); applyCueStyle(); };
+$('#psVttBold').onchange = event => { setSubtitleSetting('vttBold', event.target.checked); applyCueStyle(); scheduleAssPlainDialogueStyleRefresh(); };
+$('#psVttOutline').oninput = event => { setSubtitleSetting('vttOutline', event.target.value); applyCueStyle(); scheduleAssPlainDialogueStyleRefresh(); };
+$('#psAssShadow').oninput = event => { setSubtitleSetting('assSubtitleShadow', event.target.value); scheduleAssPlainDialogueStyleRefresh(); $('#psAssShadowLabel').textContent=`${Number(event.target.value).toFixed(1)}px`; };
 $('#psChooseFont').onclick = () => $('#chooseSubtitleFont').click();
 $$('#psSpeeds button').forEach(button => button.onclick = () => {
   finishSpaceHold(false);

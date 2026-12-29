@@ -1,6 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),zlib=require('node:zlib');
 const {selectMiruroServer}=require('../electron/miruro-playback.cjs');
 const metadataCache=require('../electron/metadata-cache.cjs');
+const {mediaOriginsFromEvidence}=require('../electron/player-stream-headers.cjs');
 const server=(label,kind='soft',group=1)=>({label,kind,group});
 test('actual fast media wins over an answering but slow server and cancels other probes',async()=>{
   let cancelled=false;
@@ -29,7 +30,7 @@ test('if every playable server is slow, the fastest available one is used',async
   assert.equal(result.server.label,'two');
 });
 const source=fs.readFileSync(path.resolve(__dirname,'../electron/main.cjs'),'utf8');
-function isolate(name,end,fetch){const context=vm.createContext({fetch,miruroRequest:async url=>{const response=await fetch(url);return {response,body:Buffer.from(await response.arrayBuffer())}},AbortSignal,URL,Buffer,zlib,Date,setInterval:()=>0,clearInterval:()=>{},...metadataCache,LINKKF_UA:'test',MIRURO_WEB:'https://www.miruro.to',MIRURO_KEY:Buffer.from('miruro/catalog')});const abortStart=source.indexOf('function providerSearchAbortError()');const abortEnd=source.indexOf('\nfunction providerSearchTimeoutSignal(',abortStart);vm.runInContext(source.slice(abortStart,abortEnd),context);const at=source.indexOf(`async function ${name}(`);vm.runInContext(source.slice(at,source.indexOf(end,at)),context);return context[name];}
+function isolate(name,end,fetch){const context=vm.createContext({fetch,miruroRequest:async url=>{const response=await fetch(url);return {response,body:Buffer.from(await response.arrayBuffer())}},AbortSignal,URL,Buffer,zlib,Date,setInterval:()=>0,clearInterval:()=>{},...metadataCache,mediaOriginsFromEvidence,LINKKF_UA:'test',MIRURO_WEB:'https://www.miruro.to',MIRURO_KEY:Buffer.from('miruro/catalog')});const abortStart=source.indexOf('function providerSearchAbortError()');const abortEnd=source.indexOf('\nfunction providerSearchTimeoutSignal(',abortStart);vm.runInContext(source.slice(abortStart,abortEnd),context);const at=source.indexOf(`async function ${name}(`);vm.runInContext(source.slice(at,source.indexOf(end,at)),context);return context[name];}
 const encode=value=>{const data=zlib.gzipSync(JSON.stringify(value)),key=Buffer.from('miruro/catalog');for(let i=0;i<data.length;i++)data[i]^=key[i%key.length];return data;};
 test('catalog connection failures retry compatible mirrors with the same query; permanent errors do not',async()=>{
   const calls=[];
@@ -46,7 +47,7 @@ test('probe checks media segments even when the manifest responds; validates pla
   const calls=[],manifest='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1920x1080\nmedia/list.m3u8';
   const probe=isolate('hlsProbe','\n// --- Ohli24',async url=>{calls.push(String(url));const response=new Response(calls.length===1?manifest:calls.length===2?'#EXTM3U\n#EXTINF:5,\none.ts\n#EXTINF:5,\ntwo.ts':new Uint8Array(10000));Object.defineProperty(response,'url',{value:calls.length===1?'https://cdn.test/redirect/master.m3u8':String(url)});return response;});
   const result=await probe('https://original.test/master.m3u8');
-  assert.equal(calls[1],'https://cdn.test/redirect/media/list.m3u8');assert.match(calls[2],/one.ts$/);assert.match(calls[3],/two.ts$/);assert.ok(result.requiredSpeed>140);
+  assert.equal(calls[1],'https://cdn.test/redirect/media/list.m3u8');assert.match(calls[2],/one.ts$/);assert.match(calls[3],/two.ts$/);assert.ok(result.requiredSpeed>140);assert.deepEqual([...result.mediaOrigins],['https://cdn.test']);
   const broken=isolate('hlsProbe','\n// --- Ohli24',async()=>new Response('<html>not a playlist</html>'));
   await assert.rejects(broken('https://bad.test'),/HLS/);
 });

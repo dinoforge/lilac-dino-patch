@@ -29,7 +29,11 @@ test('weekday title fallback requires exact title and year and rejects season or
   assert.equal(matchesScheduledWork(anchor, { provider: 'animenosub', title: 'Example Season 2', year: 2025, type: 'TV' }), false);
   assert.equal(matchesScheduledWork(anchor, { provider: 'animenosub', title: 'Example Season 3', year: 2026, type: 'TV' }), false);
   assert.equal(matchesScheduledWork(anchor, { provider: 'ohli24', title: 'Example Season 2', year: 2026, type: 'Movie' }), false);
+  assert.equal(matchesScheduledWork(anchor, { provider: 'miruro', title: 'Example Season 2', year: 2026, type: 'OVA' }), false);
+  assert.equal(matchesScheduledWork(anchor, { provider: 'miruro', title: 'Example Season 2', year: 2026, type: 'Special' }), false);
   assert.equal(matchesScheduledWork(anchor, { provider: 'miruro', title: 'Example Season 2', type: 'TV' }), false);
+  const ova = { provider: 'reanime', title: 'Example Season 2', year: 2026, type: 'OVA' };
+  assert.equal(matchesScheduledWork(ova, { provider: 'animenosub', title: 'Example Season 2', year: 2026, type: 'OVA' }), true);
 });
 
 test('weekday source matching keeps at most one exact work per provider', () => {

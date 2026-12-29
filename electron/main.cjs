@@ -11,7 +11,7 @@ const AdmZip = require('adm-zip');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
 const { createFlixProxyUrl, createFlixAvProxyUrl, closeFlixProxy, primeFlix, flixReadable } = require('./flix-proxy.cjs');
-const { createPlayerStreamHeaders } = require('./player-stream-headers.cjs');
+const { createPlayerStreamHeaders, mediaOriginsFromEvidence } = require('./player-stream-headers.cjs');
 const { communityEpisodes, communityFileEpisode, communityLinkEpisodes, planCommunityLinks, pickCommunityFile, selectCommunityFile, COMMUNITY_FONT } = require('./community-matching.cjs');
 const { createTmdbClient } = require('./tmdb-client.cjs');
 const { DesktopState } = require('./desktop-state.cjs');
@@ -31,6 +31,7 @@ const subtitleSource = require('../src/subtitle-source.js');
 const { selectMiruroServer } = require('./miruro-playback.cjs');
 const { createMiruroBrowser } = require('./miruro-browser.cjs');
 const { createSubtitleSync } = require('./subtitle-sync.cjs');
+const { stylePlainAssDialogue } = require('./ass-dialogue-style.cjs');
 const { createWhisper } = require('./whisper.cjs');
 const { installCancelableIpc } = require('./provider-catalog-jobs.cjs');
 const { QUARTER_PROVIDERS, quarterForDate, quarterPeriod, quarterQuery } = require('./quarter-catalog.cjs');
@@ -671,11 +672,12 @@ async function resolveMiruroEpisode(episode){
     probe:(server,signal)=>hlsProbe(server.url,server.headers,{signal})
   });
   miruroWorkingProvider=selected.server.provider;
-  return result(selected.server,episode.download?{program:selected.probe.program,mirror:true}:{hls:true});
+  return result(selected.server,{mediaOrigins:selected.probe.mediaOrigins||[],...(episode.download?{program:selected.probe.program,mirror:true}:{hls:true})});
 }
 // The best variant of an HLS playlist and the speed of its sample segments (KB/s).
 async function hlsProbe(url,headers={},options={}){
-  const get=async(target,timeout)=>{const response=await fetch(target,{signal:options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(timeout)]):AbortSignal.timeout(timeout),headers:{'User-Agent':LINKKF_UA,...headers}});if(!response.ok)throw new Error(`HTTP ${response.status}`);return response};
+  const observedUrls=[];
+  const get=async(target,timeout)=>{const response=await fetch(target,{signal:options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(timeout)]):AbortSignal.timeout(timeout),headers:{'User-Agent':LINKKF_UA,...headers}});if(!response.ok)throw new Error(`HTTP ${response.status}`);observedUrls.push(response.url||target);return response};
   const response=await get(url,6000),master=await response.text();url=response.url||url;
   if(!master.trimStart().startsWith('#EXTM3U'))throw new Error('올바른 HLS 재생목록이 아닙니다.');
   const variants=[...master.matchAll(/#EXT-X-STREAM-INF:([^\r\n]*)\r?\n\s*([^\r\n#][^\r\n]*)/g)].map(match=>({height:Number(match[1].match(/RESOLUTION=\d+x(\d+)/)?.[1])||0,bandwidth:Number(match[1].match(/BANDWIDTH=(\d+)/)?.[1])||0,uri:match[2].trim()}));
@@ -688,7 +690,8 @@ async function hlsProbe(url,headers={},options={}){
   const first=segments.length>4?3:0,samples=segments.slice(first,first+2),speeds=[];let size=0,duration=0;
   for(const segment of samples){const started=Date.now(),bytes=(await(await get(new URL(segment.uri,base).href,6000)).arrayBuffer()).byteLength;if(!bytes)throw new Error('빈 영상 조각');size+=bytes;duration+=segment.duration;speeds.push(bytes/1024/Math.max(.05,(Date.now()-started)/1000));}
   const bitrate=program==null?0:variants[program].bandwidth;
-  return {program:variants.length>1?program:null,speed:Math.min(...speeds),requiredSpeed:Math.max(bitrate/8/1024,duration?size/1024/duration:0)*1.5};
+  return {program:variants.length>1?program:null,speed:Math.min(...speeds),requiredSpeed:Math.max(bitrate/8/1024,duration?size/1024/duration:0)*1.5,
+    mediaOrigins:mediaOriginsFromEvidence({playlists:[{text:master,baseUrl:url},{text:media,baseUrl:base}],observedUrls})};
 }
 
 // --- Ohli24 (애니24) -------------------------------------------------------------------------------------------------
@@ -1150,7 +1153,8 @@ async function resolveStreamPage(targetUrl, referer = '', timeoutMs = 30000, { p
     // The key appears with the player; a page that never sets it is given up instead of waiting forever.
     if(isFlixCloud){const keyDeadline=Date.now()+15000;while(!flixPk&&!resolver.isDestroyed()&&Date.now()<keyDeadline){flixPk=await resolver.webContents.mainFrame.executeJavaScript(`window.__pk||''`,true).catch(()=>'');if(!flixPk)await new Promise(resolve=>setTimeout(resolve,250))}if(!flixPk)throw new Error(resolver.isDestroyed()?'플레이어 창이 닫혀 복호화 키 탐색을 중단했습니다.':'FlixCloud 복호화 키를 찾지 못했습니다.');const headers={...lastHeaders,Referer:targetUrl,'User-Agent':ANDROID_WEBVIEW_UA};stream=flixVideo&&flixAudio?await createFlixAvProxyUrl(flixVideo,flixAudio,flixPk,headers):await createFlixProxyUrl(stream,flixPk,headers);}
     let subtitleUrl=subtitle,subtitlePath=null,subtitleAss=null;if(subtitle){try{const saved=subtitleResult(await saveRemoteSubtitle(subtitle,{referer:targetUrl,userAgent:browserUa,headers:lastHeaders}));subtitleUrl=saved.url;subtitlePath=saved.path;subtitleAss=saved.assUrl?{url:saved.assUrl,path:saved.assPath}:null}catch{/* Community subtitle fallback remains available. */}}
-    return {url:stream,subtitleUrl,subtitlePath,subtitleAss,subtitleTracks,headers:lastHeaders,referer:targetUrl};
+    return {url:stream,subtitleUrl,subtitlePath,subtitleAss,subtitleTracks,headers:lastHeaders,referer:targetUrl,
+      mediaOrigins:mediaOriginsFromEvidence({observedUrls:[...streams.keys(),stream]})};
   } finally {signal?.removeEventListener('abort',stop);ses.webRequest.onBeforeSendHeaders(null);if(!resolver.isDestroyed())resolver.destroy();}
 }
 
@@ -1326,23 +1330,26 @@ function tmdbQueries(titles){
   }
   return queries;
 }
+function standaloneTitleWork(type){return /^(?:movie|film|ova|oad|special|music)$/i.test(String(type||'').trim())}
 // The work a TMDB search means, with its ko-KR entry: the same search in English and Korean, the English names picking
 // the work (TMDB can rank a spin-off such as "Attack on Titan: Junior High" first). An animation named exactly like the
 // query, otherwise TMDB's own ranking with Japanese works first: "Grand Blue" is listed as "Grand Blue Dreaming", and a
 // prefix match would pick the unrelated "Grand Blues!".
 async function tmdbPick(query,kind,options={}){
-  const [enRoot,koRoot]=await Promise.all([tmdbFetch(`/search/${kind}`,{query,language:'en-US',include_adult:'false'},options),tmdbFetch(`/search/${kind}`,{query,language:'ko-KR',include_adult:'false'},options)]);
+  const {exact=false,...fetchOptions}=options;
+  const [enRoot,koRoot]=await Promise.all([tmdbFetch(`/search/${kind}`,{query,language:'en-US',include_adult:'false'},fetchOptions),tmdbFetch(`/search/${kind}`,{query,language:'ko-KR',include_adult:'false'},fetchOptions)]);
   const japanese=item=>Number(item.origin_country?.includes?.('JP')||item.original_language==='ja');
   const animation=(enRoot?.results||[]).filter(item=>(item.genre_ids||[]).includes(16)),wantedKey=titleCompareKey(query),nameKey=item=>titleCompareKey(item.name||item.title||'');
-  const pick=animation.find(item=>nameKey(item)===wantedKey)||animation.slice().sort((a,b)=>japanese(b)-japanese(a))[0];
+  const match=animation.find(item=>nameKey(item)===wantedKey),pick=match||(exact?null:animation.slice().sort((a,b)=>japanese(b)-japanese(a))[0]);
   return pick?(koRoot?.results||[]).find(item=>item.id===pick.id)||pick:null;
 }
-async function tmdbKoreanTitles(titles,{light=false,background=false}={}){
+async function tmdbKoreanTitles(titles,{light=false,background=false,type=''}={}){
+  const standalone=standaloneTitleWork(type),queries=standalone?titles.map(value=>String(value||'').trim()).filter(Boolean):tmdbQueries(titles);
   const options={background};
   const found=[];
-  for(const query of tmdbQueries(titles)){
-    for(const kind of ['tv','movie']){
-      const pick=await tmdbPick(query,kind,options),results=pick?[pick]:[];
+  for(const query of queries){
+    for(const kind of standalone?['movie']:['tv','movie']){
+      const pick=await tmdbPick(query,kind,{...options,exact:standalone}),results=pick?[pick]:[];
       // Everything after the first title must not name another season of the same franchise.
       const add=name=>{name=String(name||'').trim();if(/[가-힣]{2}/.test(name)&&!found.includes(name)&&!siblingTitle(found[0],name))found.push(name)};
       if(kind==='tv'&&results[0])add(await tmdbSeasonTitle(results[0].id,titles[0],options).catch(()=>''));
@@ -1427,7 +1434,7 @@ async function wikidataKoreanTitles(malId,anilistId){
 async function koreanTitleCandidates(title,anime={}){
   pruneMemoryKoreanTitleCache();
   const original=String(title||'').trim();if(!original||/[가-힣]/.test(original))return original?[original]:[];
-  const tmdb=Boolean(tmdbKey()),key=`${tmdb?'tmdb':'free'}:${anime.id||original}`;if(koreanTitleCache.has(key))return koreanTitleCache.get(key);
+  const tmdb=Boolean(tmdbKey()),key=`${tmdb?'tmdb':'free'}:${anime.id||original}${standaloneTitleWork(anime.type)?':standalone':''}`;if(koreanTitleCache.has(key))return koreanTitleCache.get(key);
   const disk=readKoreanTitleCache(),saved=disk[key];if(Array.isArray(saved?.titles)&&saved.titles.length){koreanTitleCache.set(key,saved.titles);koreanTitleCacheTimes.set(key,saved.time);return saved.titles}
   const found=[],add=value=>{const clean=String(value||'').replace(/\((?:애니메이션|TV|애니)[^)]*\)/g,'').replace(/\s+/g,' ').trim();if(/[가-힣]{2}/.test(clean)&&!found.includes(clean))found.push(clean)};
   if(tmdb){
@@ -1435,7 +1442,7 @@ async function koreanTitleCandidates(title,anime={}){
     let native='';
     if(anime.id&&anime.provider==='reanime'){try{const media=await providerFetch(`${REANIME_WEB}/api/v1/anime/${encodeURIComponent(anime.id)}`,{json:true,referer:`${REANIME_WEB}/`});native=String(media?.title?.native||'')}catch{/* English only */}}
     else if(anime.id&&anime.provider==='miruro')native=String(anime.title_japanese||'')||await miruroApi(`anime/${anime.id}`).then(media=>String(media?.title?.native||'')).catch(()=>'');
-    (await tmdbKoreanTitles([original,native]).catch(()=>[])).forEach(add);
+    (await tmdbKoreanTitles([original,native],{type:anime.type}).catch(()=>[])).forEach(add);
   }
   let media=null;
   if(!found.length){media=await anilistMedia(original,anime).catch(()=>null);(media?.synonyms||[]).forEach(add)}
@@ -1512,7 +1519,7 @@ async function englishTitleFor(anime){
   return anime.title_japanese||'';
 }
 async function displayKoreanTitle(title,anime){
-  if(tmdbKey()){const found=(await tmdbKoreanTitles([title],{light:true}).catch(()=>[])).find(hasHangul);if(found)return found}
+  if(tmdbKey()){const found=(await tmdbKoreanTitles([title],{light:true,type:anime.type}).catch(()=>[])).find(hasHangul);if(found)return found}
   const clean=cleanKoreanTitle;
   const media=await anilistMedia(title,anime).catch(()=>null),synonym=(media?.synonyms||[]).map(clean).find(value=>/[가-힣]{2}/.test(value));if(synonym)return synonym;
   const malId=Number(anime.malId)||media?.idMal||null,anilistId=Number(anime.anilistId)||media?.id||null;
@@ -1528,14 +1535,14 @@ function resolveDisplayTitle(anime={}){
 }
 async function resolveDisplayTitleUnshared(anime={}){
   const key=`${anime.provider||'jikan'}:${anime.id??anime.mal_id}`,store=displayTitleStore(),cached=store[key];
-  const title=String(anime.title||'').trim();
+  const title=String(anime.title||'').trim(),standalone=standaloneTitleWork(anime.type);
   // Keep any unexpired saved title first; a slow TMDB refresh must not delay an already known Korean name.
-  if(cached&&isFreshTimestamp(cached.time,displayTitleCacheTtl(cached)))return {key,ko:withSeason(cached.ko||'',title,anime.type),en:cached.en||''};
+  if(cached&&(!standalone||cached.exact===2)&&isFreshTimestamp(cached.time,displayTitleCacheTtl(cached)))return {key,ko:withSeason(cached.ko||'',title,anime.type),en:cached.en||''};
   const ko=hasHangul(title)?title:await displayKoreanTitle(title,anime).catch(()=>'');
   const en=await englishTitleFor(anime).catch(()=>'');
-  const merged={ko:ko||cached?.ko||'',en:en||cached?.en||''};
+  const merged={ko:ko||(!standalone?cached?.ko:'')||'',en:en||cached?.en||''};
   const changed=store[key]?.ko!==merged.ko||store[key]?.en!==merged.en;
-  store[key]={...merged,src:'lookup',time:Date.now()};if(changed)invalidateTitleVariantCache();saveDisplayTitles();
+  store[key]={...merged,src:'lookup',exact:standalone?2:0,time:Date.now()};if(changed)invalidateTitleVariantCache();saveDisplayTitles();
   merged.ko=withSeason(merged.ko,title,anime.type);
   return {key,...merged};
 }
@@ -1701,7 +1708,7 @@ async function lookupCatalogKorean(provider){
         // A failed series-page request must not cache a miss for an incomplete slug title.
         if(item.slugTitle){await CATALOGS[provider].title?.(item);titled=true}
         stage='tmdb';
-        const ko=(await tmdbKoreanTitles([item.title],{light:true})).find(hasHangul);
+        const ko=(await tmdbKoreanTitles([item.title],{light:true,type:item.type})).find(hasHangul);
         index.tried[item.id]={time:Date.now()};if(ko)storeIndexKorean(provider,item,ko,'tmdb');
       }catch(error){
         failed=true;
@@ -1832,15 +1839,25 @@ async function findCommunitySubtitleByTitles(source,titles,episode,options){
 // kept on disk for a day, a failed refresh falls back to the stale copy, and a miss refreshes once (below).
 const communityPostCache=new Map();
 const communityPostRequests=new Map(),communityPostRetryAt=new Map();
-async function communityPosts(blog,{force=false}={}){
+function awaitProviderRequest(promise,signal){
+  if(!signal)return promise;
+  if(signal.aborted)return Promise.reject(providerSearchAbortError());
+  return new Promise((resolve,reject)=>{
+    const abort=()=>{cleanup();reject(providerSearchAbortError())},cleanup=()=>signal.removeEventListener('abort',abort);
+    signal.addEventListener('abort',abort,{once:true});
+    Promise.resolve(promise).then(value=>{cleanup();resolve(value)},error=>{cleanup();reject(error)});
+  });
+}
+async function communityPosts(blog,{force=false,signal}={}){
   blog=new URL(blog).origin;
   const file=path.join(app.getPath('userData'),`community-${new URL(blog).hostname.split('.')[0]}.json`);
   let cached=communityPostCache.get(blog);if(!cached){try{cached=JSON.parse(fs.readFileSync(file,'utf8'))}catch{cached=null}}
   const age=cached?.posts?.length?Date.now()-cached.time:Infinity;
+  if(signal?.aborted)throw providerSearchAbortError();
   if(age<(force?10*60*1000:24*60*60*1000)||cached?.posts?.length&&Date.now()<(communityPostRetryAt.get(blog)||0)){communityPostCache.set(blog,cached);return cached.posts}
-  if(communityPostRequests.has(blog))return communityPostRequests.get(blog);
+  if(communityPostRequests.has(blog))return awaitProviderRequest(communityPostRequests.get(blog),signal);
   const work=(async()=>{try{
-    const page=start=>providerFetch(`${blog}/feeds/posts/default?alt=json&max-results=150&start-index=${start}`,{json:true,referer:`${blog}/`});
+    const page=start=>providerFetch(`${blog}/feeds/posts/default?alt=json&max-results=150&start-index=${start}`,{json:true,referer:`${blog}/`,signal});
     const first=await page(1),total=Number(first.feed?.openSearch$totalResults?.$t)||0,roots=[first],starts=[];
     for(let start=151;start<=total;start+=150)starts.push(start);
     let next=0,failure=null;
@@ -1851,7 +1868,7 @@ async function communityPosts(blog,{force=false}={}){
     const fresh={time:Date.now(),posts};communityPostCache.set(blog,fresh);try{fs.writeFileSync(file,JSON.stringify(fresh))}catch{}
     communityPostRetryAt.delete(blog);
     return posts;
-  }catch(error){communityPostRetryAt.set(blog,Date.now()+60000);if(cached?.posts?.length){communityPostCache.set(blog,cached);return cached.posts}throw error}})();
+  }catch(error){communityPostRetryAt.set(blog,Date.now()+60000);if(signal?.aborted)throw providerSearchAbortError();if(cached?.posts?.length){communityPostCache.set(blog,cached);return cached.posts}throw error}})();
   communityPostRequests.set(blog,work);try{return await work}finally{communityPostRequests.delete(blog)}
 }
 function communitySeason(text=''){
@@ -2292,11 +2309,12 @@ const COMMUNITY_SOURCES=['kairan','csora','anissia'];
 const DOWNLOAD_KOREAN_SOURCES=[...COMMUNITY_SOURCES,'gemini','linkkf','user'];
 function communitySubtitleLabel(source,result={}){return source==='anissia'?`Anissia${result.maker?` · ${result.maker}`:''} 자막`:`${source==='kairan'?'Kairan':'Csora'} 자막`}
 const anissiaResponseCache=new Map(),anissiaRequests=new Map();
-async function anissiaFetch(pathname){
+async function anissiaFetch(pathname,{signal}={}){
   const cached=anissiaResponseCache.get(pathname);if(cached&&Date.now()-cached.time<60000)return cached.data;
-  if(anissiaRequests.has(pathname))return anissiaRequests.get(pathname);
+  if(signal?.aborted)throw providerSearchAbortError();
+  if(anissiaRequests.has(pathname))return awaitProviderRequest(anissiaRequests.get(pathname),signal);
   const work=(async()=>{
-    const response=await fetch(`${ANISSIA_API}${pathname}`,{signal:AbortSignal.timeout(20000),headers:{Accept:'application/json','User-Agent':'LilacAnime/1.0'}});
+    const response=await fetch(`${ANISSIA_API}${pathname}`,{signal:providerSearchTimeoutSignal(signal,20000),headers:{Accept:'application/json','User-Agent':'LilacAnime/1.0'}});
     if(!response.ok)throw new Error(`Anissia HTTP ${response.status}`);
     const root=await response.json();if(root?.code&&root.code!=='ok')throw new Error(`Anissia ${root.code}`);
     if(root?.data==null)throw new Error('Anissia 응답을 읽지 못했습니다.');
@@ -2306,7 +2324,7 @@ async function anissiaFetch(pathname){
   anissiaRequests.set(pathname,work);try{return await work}finally{anissiaRequests.delete(pathname)}
 }
 // The Anissia entry for a Korean title, with the season required to match ("2기", "Season 3").
-async function anissiaAnime(title,originalTitle=''){
+async function anissiaAnime(title,originalTitle='',{signal}={}){
   const season=searchSeason(title,originalTitle)??1,wanted=communityTitle(title);
   const bare=wanted.replace(/[~〜～][^~〜～]*[~〜～]/g,' ').replace(/\s*(?:\d+\s*기|season\s*\d+|시즌\s*\d+)\s*$/i,'').replace(/\s+/g,' ').trim();
   // Anissia's search misses titles typed with their punctuation ("명탐정 프리큐어!").
@@ -2315,7 +2333,7 @@ async function anissiaAnime(title,originalTitle=''){
   const seen=new Map();let best=null,lastError=null,answered=false;
   for(const query of queries){
     for(let page=0;page<3;page++){
-      let result;try{result=await anissiaFetch(`/anime/list/${page}?q=${encodeURIComponent(query)}`);if(!Array.isArray(result?.content))throw new Error('Anissia 검색 응답을 읽지 못했습니다.');answered=true}catch(error){lastError=error;break}
+      let result;try{result=await anissiaFetch(`/anime/list/${page}?q=${encodeURIComponent(query)}`,{signal});if(signal?.aborted)throw providerSearchAbortError();if(!Array.isArray(result?.content))throw new Error('Anissia 검색 응답을 읽지 못했습니다.');answered=true}catch(error){lastError=error;break}
       for(const item of result.content)seen.set(item.animeNo,item);
       best=[...seen.values()].filter(item=>(communitySeason(item.subject)??1)===season).map(item=>({item,score:communityScore(wanted,item.subject)})).filter(x=>x.score>=.52).sort((a,b)=>b.score-a.score)[0];
       if(best?.score>=.98)return best.item;
@@ -2327,17 +2345,17 @@ async function anissiaAnime(title,originalTitle=''){
 }
 // Tistory: the RSS feed carries the latest posts; the blog search finds older ones. Post pages are fetched
 // only for the few candidates whose title matches, since attachments are not in the listing.
-async function tistoryPosts(origin,subject,extraQueries=[]){
+async function tistoryPosts(origin,subject,extraQueries=[],{signal}={}){
   const posts=new Map(),add=(url,title)=>{url=absoluteUrl(url,origin);title=String(title||'').replace(/\s+/g,' ').trim();if(url&&title&&!posts.has(url))posts.set(url,{url,title})};
   try{
     // Tistory answers 406 to an HTML-only Accept header.
-    const response=await fetch(`${origin}/rss`,{signal:AbortSignal.timeout(20000),headers:{'User-Agent':LINKKF_UA,Accept:'application/rss+xml,application/xml;q=0.9,*/*;q=0.8',Referer:`${origin}/`}});
+    const response=await fetch(`${origin}/rss`,{signal:providerSearchTimeoutSignal(signal,20000),headers:{'User-Agent':LINKKF_UA,Accept:'application/rss+xml,application/xml;q=0.9,*/*;q=0.8',Referer:`${origin}/`}});
     if(response.ok){const $=cheerio.load(await response.text(),{xmlMode:true});$('item').each((_,item)=>add($(item).find('link').first().text(),$(item).find('title').first().text()))}
   }catch{/* search below */}
   // Posts of a later season often omit "2기", so the series name is searched as well.
   const series=subject.replace(/\s*(?:\d+\s*기(?![가-힣])|season\s*\d+|시즌\s*\d+)\s*$/i,'').trim();
   for(const query of [...new Set([subject,series,...extraQueries])].filter(Boolean))try{
-    const html=await providerFetch(`${origin}/search/${encodeURIComponent(query)}`,{referer:`${origin}/`}),$=cheerio.load(html);
+    const html=await providerFetch(`${origin}/search/${encodeURIComponent(query)}`,{referer:`${origin}/`,signal}),$=cheerio.load(html);
     $('a[href]').each((_,a)=>{const href=$(a).attr('href')||'';if(/^(?:https?:\/\/[^/]+)?\/(?:entry\/)?\d+$/.test(href)){
       // Result cards repeat the title in their excerpt; keep the text up to the first episode number.
       const text=$(a).text().replace(/\s+/g,' ').trim(),cut=text.match(/^.*?\d+\s*(?:화|회|편)(?:\s*\((?:끝|완|完)\)|\s*-끝-)?/)?.[0]||text.slice(0,80);add(href,cut)}});
@@ -2351,9 +2369,9 @@ function anissiaNickname(pageTitle,subject){
   const name=(head||title).replace(/\d+\s*(?:화|회|편)?|\((?:끝|완|完)\)|完|자막|-끝-/g,' ').replace(/\s+/g,' ').trim();
   return name.length>=2&&communityScore(communityTitle(subject),name)<.52?name:'';
 }
-async function anissiaLinkedPost(url,subject,origin){
+async function anissiaLinkedPost(url,subject,origin,{signal}={}){
   try{
-    const html=await providerFetch(url,{referer:`${origin}/`}),$=cheerio.load(html);
+    const html=await providerFetch(url,{referer:`${origin}/`,signal}),$=cheerio.load(html);
     const pageTitle=($('meta[property="og:title"]').attr('content')||$('title').first().text()||'').replace(/\s*[-|:]\s*[^-|:]*$/,'').trim();
     return {url,title:`${subject} ${pageTitle}`.trim(),pageTitle,html};
   }catch{return null}
@@ -2366,16 +2384,16 @@ function naverBlogRef(url){
     return blogId?{blogId,logNo:u.searchParams.get('logNo')||(/^\d+$/.test(parts[1]||'')?parts[1]:'')}:null;
   }catch{return null}
 }
-async function naverPost(blogId,logNo){
+async function naverPost(blogId,logNo,{signal}={}){
   const url=`https://blog.naver.com/PostView.naver?blogId=${encodeURIComponent(blogId)}&logNo=${encodeURIComponent(logNo)}`;
-  const page=await providerFetch(url,{referer:`https://blog.naver.com/${blogId}`}),escape=value=>String(value||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const page=await providerFetch(url,{referer:`https://blog.naver.com/${blogId}`,signal}),escape=value=>String(value||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const files=[...page.matchAll(/aPostFiles\[\d+\] = JSON\.parse\('(.*?)'\.replace/g)].flatMap(x=>{try{return JSON.parse(x[1].replace(/\\'/g,''))}catch{return []}});
   const pageTitle=cheerio.load(page)('title').first().text().replace(/\s*:\s*네이버\s*블로그\s*$/,'').trim();
   // The attachments become plain links, so the post is matched like any other blog post.
   return {url,pageTitle,html:files.filter(file=>file?.encodedAttachFileUrl).map(file=>`<a href="${escape(file.encodedAttachFileUrl)}">${escape(file.encodedAttachFileName)}</a>`).join('')};
 }
-async function naverPosts(blogId,subject,extraQueries=[]){
-  const posts=new Map(),api=pathname=>providerFetch(`https://m.blog.naver.com/api/blogs/${encodeURIComponent(blogId)}${pathname}`,{json:true,referer:`https://m.blog.naver.com/${blogId}`});
+async function naverPosts(blogId,subject,extraQueries=[],{signal}={}){
+  const posts=new Map(),api=pathname=>providerFetch(`https://m.blog.naver.com/api/blogs/${encodeURIComponent(blogId)}${pathname}`,{json:true,referer:`https://m.blog.naver.com/${blogId}`,signal});
   const add=item=>{const logNo=String(item?.logNo||''),title=cheerio.load(`<p>${item?.title||item?.titleWithInspectMessage||''}</p>`)('p').text().replace(/\s+/g,' ').trim();if(logNo&&title&&!posts.has(logNo))posts.set(logNo,{url:`https://blog.naver.com/PostView.naver?blogId=${encodeURIComponent(blogId)}&logNo=${logNo}`,logNo,title})};
   try{((await api('/post-list?categoryNo=0&itemCount=30&page=1'))?.result?.items||[]).forEach(add)}catch{/* search below */}
   const series=subject.replace(/\s*(?:\d+\s*기(?![가-힣])|season\s*\d+|시즌\s*\d+)\s*$/i,'').trim();
@@ -2392,13 +2410,13 @@ function anissiaMakerSupport(website){
   if(/^(?:kairan03|csora556)\.blogspot\.com$/i.test(host))return 'own-source';
   return /\.blogspot\.com$|\.tistory\.com$|^(?:m\.)?blog\.naver\.com$/i.test(host)?'ok':'unsupported';
 }
-async function anissiaMakers(title,originalTitle=''){
-  const anime=await anissiaAnime(title,originalTitle);if(!anime)return null;
-  const captions=((await anissiaFetch(`/anime/caption/animeNo/${anime.animeNo}`))||[]).filter(item=>/^https?:\/\//i.test(item.website||'')).sort((a,b)=>String(b.updDt).localeCompare(String(a.updDt)));
+async function anissiaMakers(title,originalTitle='',{signal}={}){
+  const anime=await anissiaAnime(title,originalTitle,{signal});if(!anime)return null;
+  const captions=((await anissiaFetch(`/anime/caption/animeNo/${anime.animeNo}`,{signal}))||[]).filter(item=>/^https?:\/\//i.test(item.website||'')).sort((a,b)=>String(b.updDt).localeCompare(String(a.updDt)));
   return {anime,captions};
 }
-async function findAnissiaSubtitle(title,episode,{originalTitle='',offsets=[],maker=''}={}){
-  const found=await anissiaMakers(title,originalTitle);if(!found)throw subtitleNotFoundError('Anissia에서 작품을 찾지 못했습니다.');
+async function findAnissiaSubtitle(title,episode,{originalTitle='',offsets=[],maker='',signal}={}){
+  const found=await anissiaMakers(title,originalTitle,{signal});if(!found)throw subtitleNotFoundError('Anissia에서 작품을 찾지 못했습니다.');
   // A maker picked in the player is the only one tried.
   const anime=found.anime,captions=maker?found.captions.filter(item=>item.name===maker):found.captions;let lastError=null;
   for(const caption of captions){
@@ -2411,14 +2429,14 @@ async function findAnissiaSubtitle(title,episode,{originalTitle='',offsets=[],ma
       // The post Anissia links belongs to this anime even when the maker spells the title differently
       // ("후리렌 1기(完)" for 장송의 프리렌), so it is ranked under the Anissia title.
       const naver=naverBlogRef(caption.website);
-      const linked=naver?(naver.logNo?await naverPost(naver.blogId,naver.logNo).then(post=>({...post,title:`${anime.subject} ${post.pageTitle}`.trim()})).catch(error=>{lastError=error;return null}):null):await anissiaLinkedPost(caption.website,anime.subject,origin);
+      const linked=naver?(naver.logNo?await naverPost(naver.blogId,naver.logNo,{signal}).then(post=>({...post,title:`${anime.subject} ${post.pageTitle}`.trim()})).catch(error=>{lastError=error;return null}):null):await anissiaLinkedPost(caption.website,anime.subject,origin,{signal});
       const expectedSeason=communitySeason(anime.subject)??1,linkedPageSeason=communitySeason(linked?.pageTitle||'');
       const linkedSeasonConflict=linkedPageSeason!=null&&linkedPageSeason!==expectedSeason;
       const safeLinked=linkedSeasonConflict?null:linked;
       if(/\.blogspot\.com$/i.test(host)){
         const attempted=new Set();
         for(const force of [false,true]){
-          const posts=[...await communityPosts(origin,{force}),...(safeLinked?[safeLinked]:[])];
+          const posts=[...await communityPosts(origin,{force,signal}),...(safeLinked?[safeLinked]:[])];
           const matches=[];
           for(const name of [anime.subject,title])matches.push(...rankCommunityPosts(posts,name,episode,originalTitle,{offsets}));
           for(const candidate of matches){
@@ -2433,12 +2451,12 @@ async function findAnissiaSubtitle(title,episode,{originalTitle='',offsets=[],ma
         const nickname=anissiaNickname(safeLinked?.pageTitle||'',anime.subject);
         const nicknameEpisode=title=>{const at=title.indexOf(nickname),number=at<0?null:title.slice(at+nickname.length).match(/^\s*(\d{1,3})(?!\d)/)?.[1];return number?`${anime.subject} ${Number(number)}화`:null};
         const nicknames=nickname?[...new Set([nickname,nickname.replace(/\([^)]*\)/g,' ').replace(/\s+/g,' ').trim()])].filter(Boolean):[];
-        const listed=(naver?await naverPosts(naver.blogId,anime.subject,nicknames):await tistoryPosts(origin,anime.subject,nicknames)).map(post=>{const renamed=nickname&&post.title.includes(nickname)&&communityScore(communityTitle(anime.subject),communityPostTitle(post.title))<.52?nicknameEpisode(post.title):null;return renamed?{...post,title:renamed}:post}),season=communitySeason(anime.subject)??1;
+        const listed=(naver?await naverPosts(naver.blogId,anime.subject,nicknames,{signal}):await tistoryPosts(origin,anime.subject,nicknames,{signal})).map(post=>{const renamed=nickname&&post.title.includes(nickname)&&communityScore(communityTitle(anime.subject),communityPostTitle(post.title))<.52?nicknameEpisode(post.title):null;return renamed?{...post,title:renamed}:post}),season=communitySeason(anime.subject)??1;
         // The season's own number, or a continued one on posts without a season ("15화" for 2기 3화).
         const numbered=post=>{const postSeason=communitySeason(communityPostTitle(post.title)),episodes=communityPostEpisodes(post.title);return ((postSeason??1)===season&&episodes.has(episode))||(season>1&&postSeason==null&&offsets.some(offset=>episodes.has(episode+offset)))};
         const base=value=>communityTitle(value).replace(/\s*(?:\d+\s*기|season\s*\d+|시즌\s*\d+)\s*$/i,'');
         const likely=listed.filter(post=>numbered(post)&&Math.max(communityScore(base(anime.subject),communityPostTitle(post.title)),communityScore(base(title),communityPostTitle(post.title)))>=.52).slice(0,4);
-        for(const post of likely){try{post.html=naver?(await naverPost(naver.blogId,post.logNo)).html:await providerFetch(post.url,{referer:`${origin}/`})}catch(error){post.html='';lastError=error}}
+        for(const post of likely){try{post.html=naver?(await naverPost(naver.blogId,post.logNo,{signal})).html:await providerFetch(post.url,{referer:`${origin}/`,signal})}catch(error){post.html='';lastError=error}}
         const posts=[...likely.filter(post=>post.html),...(safeLinked&&!likely.some(post=>post.url===safeLinked.url)?[safeLinked]:[])];
         for(const name of [anime.subject,title])if(!match)match=rankCommunityPosts(posts,name,episode,originalTitle,{offsets})[0];
         // No download link: the files may be packed into the post's image (WinPNG). The episode's own posts first,
@@ -2456,6 +2474,96 @@ async function findAnissiaSubtitle(title,episode,{originalTitle='',offsets=[],ma
   }
   if(lastError)throw lastError;
   throw subtitleNotFoundError('Anissia 자막을 찾지 못했습니다.');
+}
+// Availability lookup uses only indexes and post attachment names; it never downloads subtitle/archive bodies.
+const episodeSubtitleAvailabilityCache=new Map(),episodeSubtitleAvailabilityRequests=new Map();
+const EPISODE_SUBTITLE_AVAILABILITY_TTL_MS=10*60*1000,EPISODE_SUBTITLE_AVAILABILITY_MAX=256;
+function episodeSubtitleAvailabilityKey(request={}){
+  return JSON.stringify([String(request.provider||''),String(request.workId||request.anime?.id||''),String(request.season||''),Number(request.number)||0,String(request.ref||''),String(request.format||'')]);
+}
+async function communitySubtitleListing(source,title,episode,{originalTitle='',offsets=[],signal}={}){
+  const blog=source==='kairan'?'https://kairan03.blogspot.com':'https://csora556.blogspot.com';
+  const posts=await communityPosts(blog,{force:true,signal});if(signal?.aborted)throw providerSearchAbortError();
+  const match=rankCommunityPosts(posts,title,episode,originalTitle,{offsets}).find(item=>item.links?.length&&item.linkInfo?.some(link=>!link.font));
+  if(match)return {status:'available',postTitle:String(match.post.title||'').slice(0,160)};
+  const snapshot=communityPostCache.get(new URL(blog).origin),age=snapshot?.time?Date.now()-snapshot.time:Infinity;
+  return age<EPISODE_SUBTITLE_AVAILABILITY_TTL_MS?{status:'unavailable'}:{status:'unknown',reason:'stale-or-incomplete-index'};
+}
+async function anissiaSubtitleListing(title,episode,{originalTitle='',offsets=[],signal}={}){
+  const found=await anissiaMakers(title,originalTitle,{signal});if(signal?.aborted)throw providerSearchAbortError();
+  if(!found)return {status:'unknown',reason:'identity-unresolved'};
+  if(!found.captions.length)return {status:'unavailable'};
+  const captions=found.captions.slice(0,3);let uncertain=found.captions.length>captions.length,lastFailure=null;
+  for(const caption of captions){
+    if(signal?.aborted)throw providerSearchAbortError();
+    let origin;try{origin=new URL(caption.website).origin}catch{uncertain=true;continue}
+    const host=new URL(origin).hostname.toLowerCase();
+    if(/^(?:kairan03|csora556)\.blogspot\.com$/i.test(host))continue;
+    if(/\.blogspot\.com$/i.test(host)){
+      try{
+        const posts=await communityPosts(origin,{force:true,signal});
+        for(const name of [found.anime.subject,title]){
+          const match=rankCommunityPosts(posts,name,episode,originalTitle,{offsets}).find(item=>item.links?.length&&item.linkInfo?.some(link=>!link.font));
+          if(match)return {status:'available',maker:String(caption.name||'').slice(0,100),postTitle:String(match.post.title||'').slice(0,160)};
+        }
+      }catch(error){if(error?.name==='AbortError')throw error;lastFailure=error}
+      continue;
+    }
+    const naver=naverBlogRef(caption.website);
+    if(naver?.logNo||/\.tistory\.com\/(?:entry\/)?\d+/i.test(caption.website)){
+      try{
+        const linked=naver?await naverPost(naver.blogId,naver.logNo,{signal}).then(post=>({...post,title:`${found.anime.subject} ${post.pageTitle}`.trim()})):
+          await anissiaLinkedPost(caption.website,found.anime.subject,origin,{signal});
+        if(linked)for(const name of [found.anime.subject,title]){
+          const match=rankCommunityPosts([linked],name,episode,originalTitle,{offsets}).find(item=>item.links?.length&&item.linkInfo?.some(link=>!link.font));
+          if(match)return {status:'available',maker:String(caption.name||'').slice(0,100),postTitle:String(match.post.title||'').slice(0,160)};
+        }
+        // A page with no direct attachment may still contain a WinPNG image or link to a separate post.
+        uncertain=true;
+      }catch(error){if(error?.name==='AbortError')throw error;lastFailure=error}
+      continue;
+    }
+    // Blog home pages, unsupported hosts and image-packed subtitle posts need deeper inspection. Do not label those absent.
+    uncertain=true;
+  }
+  if(lastFailure)return {status:'error',reason:/HTTP\s*429/i.test(String(lastFailure.message||''))?'rate-limited':'provider-request-failed'};
+  return uncertain?{status:'unknown',reason:'listing-not-conclusive'}:{status:'unavailable'};
+}
+async function checkEpisodeSubtitleAvailability(request={}, {signal}={}){
+  const number=Number(request.number),title=String(request.title||request.anime?.title||'').trim().slice(0,200);
+  if(!title||!Number.isFinite(number)||number<=0)return {sources:Object.fromEntries(COMMUNITY_SOURCES.map(source=>[source,{status:'unknown',reason:'request-input-invalid'}]))};
+  const key=episodeSubtitleAvailabilityKey(request),cached=episodeSubtitleAvailabilityCache.get(key);
+  if(cached&&Date.now()-cached.checkedAt<EPISODE_SUBTITLE_AVAILABILITY_TTL_MS){episodeSubtitleAvailabilityCache.delete(key);episodeSubtitleAvailabilityCache.set(key,cached);return cached.value}
+  if(episodeSubtitleAvailabilityRequests.has(key))return awaitProviderRequest(episodeSubtitleAvailabilityRequests.get(key),signal);
+  if(signal?.aborted)throw providerSearchAbortError();
+  const anime=request.anime||{},originalTitle=String(request.originalTitle||anime.title_original||anime.title_native||anime.title_japanese||'').slice(0,200);
+  const titles=[title,anime.title,anime.title_native,anime.title_original,anime.title_english,anime.title_japanese]
+    .map(value=>String(value||'').trim().slice(0,200)).filter((value,index,array)=>value&&array.indexOf(value)===index).slice(0,5);
+  const id=Number(anime.anilistId)||null,offsets=id?prequelEpisodeCache.get(id)||[]:[];
+  const work=(async()=>{
+    const sources={};
+    for(const source of COMMUNITY_SOURCES){
+      if(signal?.aborted)throw providerSearchAbortError();
+      try{
+        let result;
+        if(source==='anissia')result=await anissiaSubtitleListing(titles[0]||title,number,{originalTitle,offsets,signal});
+        else {
+          result={status:'unavailable'};
+          for(const candidate of titles){result=await communitySubtitleListing(source,candidate,number,{originalTitle,offsets,signal});if(result.status==='available'||result.status==='error')break}
+        }
+        sources[source]=result;
+      }catch(error){
+        if(signal?.aborted||error?.name==='AbortError')throw providerSearchAbortError();
+        sources[source]={status:'error',reason:/HTTP\s*429/i.test(String(error?.message||''))?'rate-limited':'provider-request-failed'};
+      }
+    }
+    if(signal?.aborted)throw providerSearchAbortError();
+    const value={identity:{provider:String(request.provider||anime.provider||''),workId:String(request.workId||anime.id||''),season:String(request.season||''),number,format:String(request.format||'')},sources};
+    episodeSubtitleAvailabilityCache.set(key,{checkedAt:Date.now(),value});
+    while(episodeSubtitleAvailabilityCache.size>EPISODE_SUBTITLE_AVAILABILITY_MAX)episodeSubtitleAvailabilityCache.delete(episodeSubtitleAvailabilityCache.keys().next().value);
+    return value;
+  })();
+  episodeSubtitleAvailabilityRequests.set(key,work);try{return await awaitProviderRequest(work,signal)}finally{if(episodeSubtitleAvailabilityRequests.get(key)===work)episodeSubtitleAvailabilityRequests.delete(key)}
 }
 async function downloadHls(url,filePath,event){
   let playlistUrl=url;let text=await providerFetch(playlistUrl,{referer:new URL(url).origin+'/'});
@@ -2577,8 +2685,8 @@ app.whenReady().then(async () => {
   },broadcast});
   // A Miruro stream's playlists and segments (main window video requests) carry its Referer/Origin, and those hosts
   // only allow their own site's origin, so the answer is opened to the player.
-  const playerMediaRequest=details=>playerStreamHeaders.hasFallback()&&['xhr','media'].includes(details.resourceType)&&/^https?:/i.test(details.url)&&!details.url.startsWith(MIRURO_WEB)&&details.webContentsId!==undefined&&details.webContentsId===mainWindow?.webContents?.id;
-  session.defaultSession.webRequest.onBeforeSendHeaders({urls:['*://*/*']},(details,callback)=>{let headers=details.requestHeaders||{};const host=new URL(details.url).host,remembered=playerStreamHeaders.forRequest(host,playerMediaRequest(details));if(remembered){for(const [key,value] of Object.entries(remembered))headers[key]=value;}callback({requestHeaders:headers});});
+  const playerMediaRequest=details=>playerStreamHeaders.hasFallback(details.url)&&['xhr','media'].includes(details.resourceType)&&details.webContentsId!==undefined&&details.webContentsId===mainWindow?.webContents?.id;
+  session.defaultSession.webRequest.onBeforeSendHeaders({urls:['*://*/*']},(details,callback)=>{let headers=details.requestHeaders||{};const isPlayerMedia=['xhr','media'].includes(details.resourceType)&&details.webContentsId!==undefined&&details.webContentsId===mainWindow?.webContents?.id,remembered=isPlayerMedia?playerStreamHeaders.forRequest(details.url,true):null;if(remembered){for(const [key,value] of Object.entries(remembered))headers[key]=value;}callback({requestHeaders:headers});});
   session.defaultSession.webRequest.onHeadersReceived({urls:['*://*/*']},(details,callback)=>{
     if(!playerMediaRequest(details))return callback({});
     const headers={...details.responseHeaders};for(const key of Object.keys(headers))if(/^access-control-allow-(?:origin|credentials)$/i.test(key))delete headers[key];
@@ -2842,7 +2950,8 @@ app.whenReady().then(async () => {
     return stream;
   });
   ipcMain.handle('provider:prepare', (_, episode) => episode?.resolveKind === 'linkkf' || episode?.provider === 'linkkf' ? resolveLinkkfStream(episode) : resolveProviderEpisode(episode));
-  ipcMain.handle('stream:use', (_, episode, stream) => {
+  ipcMain.handle('stream:use', (event, episode, stream) => {
+    if(event.sender!==mainWindow?.webContents)return false;
     const requestId=playerStreamHeaders.begin();
     playerStreamHeaders.complete(requestId,episode?.provider || (episode?.resolveKind === 'linkkf' ? 'linkkf' : ''),stream);
     return true;
@@ -2989,6 +3098,23 @@ app.whenReady().then(async () => {
   // The player asks Kairan, Csora and Anissia at once: the titles and season offsets they all need are looked up once.
   const subtitleSearchTitles = new Map();
   ipcMain.handle('subtitle:find', (_, source, title, episode, anime = null, options = {}) => findOnlineSubtitle(source, title, episode, anime, options));
+  const episodeSubtitleAvailabilityControllers=new Map();
+  ipcMain.handle('subtitle:availability',async(_,request={})=>{
+    const requestId=String(request?.requestId||'');if(!/^episode-subtitle-\d{1,12}$/.test(requestId))throw new Error('자막 확인 요청 ID가 올바르지 않습니다.');
+    episodeSubtitleAvailabilityControllers.get(requestId)?.abort();const controller=new AbortController();episodeSubtitleAvailabilityControllers.set(requestId,controller);
+    try{return await checkEpisodeSubtitleAvailability(request,{signal:controller.signal})}
+    finally{if(episodeSubtitleAvailabilityControllers.get(requestId)===controller)episodeSubtitleAvailabilityControllers.delete(requestId)}
+  });
+  ipcMain.on('subtitle:availability:cancel',(_,requestId)=>episodeSubtitleAvailabilityControllers.get(String(requestId||''))?.abort());
+  ipcMain.handle('subtitle:style-ass',(_,request={})=>{
+    const subtitlesRoot=path.resolve(app.getPath('userData'),'subtitles'),sourceFile=path.resolve(String(request?.path||''));
+    let rootReal,sourceReal;try{rootReal=fs.realpathSync(subtitlesRoot);sourceReal=fs.realpathSync(sourceFile)}catch{throw new Error('변환할 ASS 자막 파일이 없습니다.')}
+    const relative=path.relative(rootReal,sourceReal);
+    if(!relative||relative==='..'||relative.startsWith(`..${path.sep}`)||path.isAbsolute(relative)||!/\.(?:ass|ssa)$/i.test(sourceReal))throw new Error('변환할 ASS 자막 파일이 없습니다.');
+    if(fs.statSync(sourceReal).size>8*1024*1024)throw new Error('ASS 파일이 너무 커 안전하게 변환할 수 없습니다.');
+    const original=fs.readFileSync(sourceReal,'utf8');if(Buffer.byteLength(original,'utf8')>8*1024*1024)throw new Error('ASS 파일이 너무 커 안전하게 변환할 수 없습니다.');
+    return stylePlainAssDialogue(original,{size:request?.size,bold:request?.bold,outline:request?.outline,shadow:request?.shadow,fontName:request?.fontName,position:request?.position,preserveFileColor:request?.preserveFileColor!==false});
+  });
   async function findOnlineSubtitle(source, title, episode, anime = null, options = {}) {
     // Kairan/Csora posts use Korean titles; Re:ANIME titles are resolved to Korean first (TMDB, AniList, Wikidata).
     // Korean subtitle blogs need the Korean title of English-titled sources.

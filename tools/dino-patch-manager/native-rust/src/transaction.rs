@@ -195,6 +195,24 @@ fn assert_isolated_candidate_write_root(root: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "isolated-validation-candidates")]
+fn assert_isolated_candidate_profile() -> Result<()> {
+    let evidence_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../validation-evidence");
+    asar::dir_only(&evidence_path)?;
+    let evidence_root = fs::canonicalize(evidence_path)?;
+    let appdata = env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| fail("격리 Patch 03 검증에는 APPDATA 테스트 프로필이 필요합니다."))?;
+    asar::dir_only(&appdata)?;
+    let appdata = fs::canonicalize(appdata)?;
+    if !candidate_root_is_within_evidence(&appdata, &evidence_root) {
+        return Err(fail(
+            "격리 Patch 03 검증 프로필은 저장소 validation-evidence 아래에 있어야 합니다.",
+        ));
+    }
+    Ok(())
+}
+
 fn appdata() -> Result<PathBuf> {
     let base = env::var_os("APPDATA").ok_or_else(||fail("APPDATA 사용자 데이터 경로가 없습니다."))?;
     let p=PathBuf::from(base);
@@ -2230,14 +2248,29 @@ pub fn apply_patch_selection(
     manual: bool,
     selected_modules: Option<&BTreeSet<String>>,
 ) -> Result<Status> {
+    apply_patch_selection_with_registry(
+        root,
+        selection,
+        manual,
+        selected_modules,
+        &patch03_registry::production_registry(),
+    )
+}
+
+fn apply_patch_selection_with_registry(
+    root: &Path,
+    selection: PatchSelection,
+    manual: bool,
+    selected_modules: Option<&BTreeSet<String>>,
+    registry: &ModuleRegistry<'_>,
+) -> Result<Status> {
     let set = selection.as_patch_set()
         .ok_or_else(|| fail("적용할 패치 구성이 선택되지 않았습니다."))?;
-    let registry = patch03_registry::production_registry();
     let module_ids = if selection.contains(PatchId::DoubleSpeedBuffering) {
         let ids = if let Some(selected) = selected_modules {
             selected.clone()
         } else {
-            let status = inspect_with_registry(root, &registry);
+            let status = inspect_with_registry(root, registry);
             default_request_module_ids(&status.request_modules)
         };
         if ids.is_empty() {
@@ -2251,8 +2284,67 @@ pub fn apply_patch_selection(
         BTreeSet::new()
     };
     apply_selection_with_request_modules(
-        root, set, manual, &registry, &module_ids, &BTreeMap::new(),
+        root, set, manual, registry, &module_ids, &BTreeMap::new(),
     )
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+pub fn inspect_isolated_validation_candidates(root: &Path) -> Result<Status> {
+    let root = installed_root(root)?;
+    assert_isolated_candidate_write_root(&root)?;
+    assert_isolated_candidate_profile()?;
+    let registry = patch03_registry::isolated_validation_candidate_registry();
+    Ok(inspect_with_registry(&root, &registry))
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+pub fn apply_isolated_validation_candidates(
+    root: &Path,
+    selection: PatchSelection,
+    selected_modules: &BTreeSet<String>,
+) -> Result<Status> {
+    if !selection.contains(PatchId::DoubleSpeedBuffering) {
+        return Err(fail(
+            "격리 Patch 03 후보 적용에는 03 모듈 구성이 포함되어야 합니다.",
+        ));
+    }
+    if selected_modules.is_empty() {
+        return Err(fail(
+            "격리 Patch 03 후보 적용에는 하나 이상의 검증 후보 모듈이 필요합니다.",
+        ));
+    }
+    let root = installed_root(root)?;
+    assert_isolated_candidate_write_root(&root)?;
+    assert_isolated_candidate_profile()?;
+    let registry = patch03_registry::isolated_validation_candidate_registry();
+    apply_patch_selection_with_registry(&root, selection, true, Some(selected_modules), &registry)
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+pub fn uninstall_isolated_validation_candidates(root: &Path) -> Result<Status> {
+    let root = installed_root(root)?;
+    assert_isolated_candidate_write_root(&root)?;
+    assert_isolated_candidate_profile()?;
+    let registry = patch03_registry::isolated_validation_candidate_registry();
+    uninstall_with_registry(&root, &registry)
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+pub fn review_isolated_validation_candidate_recovery(root: &Path) -> Result<Status> {
+    let root = installed_root(root)?;
+    assert_isolated_candidate_write_root(&root)?;
+    assert_isolated_candidate_profile()?;
+    let registry = patch03_registry::isolated_validation_candidate_registry();
+    review_recovery_with_registry(&root, &registry)
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+pub fn recover_isolated_validation_candidates(root: &Path) -> Result<Status> {
+    let root = installed_root(root)?;
+    assert_isolated_candidate_write_root(&root)?;
+    assert_isolated_candidate_profile()?;
+    let registry = patch03_registry::isolated_validation_candidate_registry();
+    recover_with_registry(&root, &registry)
 }
 
 /// Apply Patch 01/02 and verified Patch 03 modules as one generated ASAR
@@ -2957,6 +3049,9 @@ mod versionless_tests {
         let result = (|| -> Result<()> {
             fixture(&raw, "0.5.999", false)?;
             let mut setup_files = BTreeMap::new();
+            let mut transaction_app = Archive::open(&raw)?.read("src/app.js")?;
+            transaction_app.extend_from_slice(b"\n// transaction-module\n");
+            setup_files.insert("src/app.js".into(), transaction_app);
             setup_files.insert("src/theme.css".into(), b".theme{color:white}\n".to_vec());
             setup_files.insert("resources/dino-module/remove.txt".into(), b"official resource".to_vec());
             setup_files.insert("resources/dino-module/replace.txt".into(), b"original resource".to_vec());
@@ -2982,14 +3077,18 @@ mod versionless_tests {
                     anchor_occurrences: BTreeMap::from([("src/app.js:transaction-module".into(), 1)]),
                     ..ModuleEvidence::default()
                 })]);
-                let set = PatchSet::parse_id("01+02").map_err(fail)?;
+                let set = PatchSet::parse_id("01+02+03").map_err(fail)?;
                 let rejected_module = TransactionModule::new();
                 let rejected_dependent = DependentTransactionModule { fail_preview: true, ..DependentTransactionModule::new() };
                 let rejected_registry = ModuleRegistry::new(vec![&rejected_module, &rejected_dependent]).map_err(|error| fail(error.to_string()))?;
                 let rejected = apply_selection_with_request_modules(
                     &install, set, true, &rejected_registry, &selection, &evidence,
                 );
-                assert!(rejected.is_err());
+                assert!(
+                    rejected.is_err(),
+                    "the rejected dependent module unexpectedly returned success: {:?}",
+                    rejected.map(|status| (status.status, status.reason)),
+                );
                 assert_eq!(sha(&archive_path(&install))?, original_sha);
                 assert!(!state_root(&install)?.exists());
                 inject_failure_after_next_asar_swap();
@@ -3016,7 +3115,8 @@ mod versionless_tests {
                 assert!(!patched_archive.contains("resources/dino-module/remove.txt"));
                 // The real pending record is reconciled after the simulated crash.
                 assert!(review_recovery_with_registry(&install, &registry)?.recovery_available);
-                assert_eq!(recover_with_registry(&install, &registry)?.status, "APPLIED");
+                let recovered = recover_with_registry(&install, &registry)?;
+                assert_eq!(recovered.status, "APPLIED", "{}", recovered.reason);
                 assert_eq!(inspect_with_registry(&install, &registry).status, "APPLIED");
                 assert_eq!(sha(&archive_path(&install))?, state["patchedSha256"]);
 
@@ -3242,8 +3342,8 @@ mod versionless_tests {
     }
 
     #[test]
-    #[ignore = "requires the locally preserved official v0.5.67 ASAR; run explicitly for the production module smoke"]
-    fn production_patch03_module_applies_and_restores_through_shared_transaction_on_official_copy() -> Result<()> {
+    #[ignore = "requires the locally preserved official v0.5.67 ASAR; run explicitly for the test-only Patch 03 module smoke"]
+    fn test_only_remote_focus_module_applies_and_restores_through_shared_transaction_on_official_copy() -> Result<()> {
         let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
         let official = std::env::var_os("DINO_PATCH03_OFFICIAL_ASAR")
             .map(PathBuf::from)
@@ -3256,7 +3356,7 @@ mod versionless_tests {
         }
 
         let base = env::temp_dir().join(format!(
-            "dino-patch03-production-module-{}-{}",
+            "dino-patch03-test-module-{}-{}",
             std::process::id(),
             Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
@@ -3268,7 +3368,7 @@ mod versionless_tests {
         fs::write(root.join("LilacAnime.exe"), b"isolated transaction fixture only")?;
         let archive = resources.join("app.asar");
         let sentinel = profile.join("profile-sentinel.json");
-        fs::write(&sentinel, br#"{"keep":"patch03-production-module-test"}"#)?;
+        fs::write(&sentinel, br#"{"keep":"patch03-test-module-test"}"#)?;
         let result = (|| -> Result<()> {
             fs::copy(&official, &archive)?;
             let original_sha = sha(&archive)?;
@@ -3279,7 +3379,7 @@ mod versionless_tests {
             env::set_var("APPDATA", &profile);
             let outcome = (|| -> Result<()> {
                 let install = installed_root(&root)?;
-                let registry = patch03_registry::production_registry();
+                let registry = patch03_registry::test_remote_focus_registry();
                 let module_id = registry.status_json()["registeredModules"][0]["id"]
                     .as_str()
                     .ok_or_else(|| fail("운영 모듈 ID가 없습니다."))?
@@ -3329,7 +3429,7 @@ mod versionless_tests {
                     assert_eq!(ledger.records.len(), 1);
                     assert_eq!(ledger.records[&module_id].revision, 1);
                     assert_eq!(ledger.records[&module_id].file_paths.len(), 2);
-                    assert_eq!(fs::read(&sentinel)?, br#"{"keep":"patch03-production-module-test"}"#);
+                    assert_eq!(fs::read(&sentinel)?, br#"{"keep":"patch03-test-module-test"}"#);
                     println!("Patch 03 official-copy {set_id} ASAR SHA-256: {installed_sha}");
                 }
 
@@ -3619,6 +3719,15 @@ mod versionless_tests {
             "  if(name==='player'&&current&&current!=='player')",
             "  if (name === 'history') renderHistory();",
         ]);
+        if broken {
+            // Keep the Adult Catalog's toggleLibrary anchor intact while
+            // invalidating the distinct source-settings connection used by
+            // Patch 01's shared compatibility path.
+            app=app.replace(
+                "const state = { season: [], top: [], library: store.get('library'), history: store.get('history'), downloads:[], source: localStorage.getItem('contentSource') || 'reanime',",
+                "const state = { season: [], top: [], library: store.get('library'), history: store.get('history'), downloads:[], source: 'reanime',",
+            );
+        }
         let app=app.into_bytes();
         let mut html=anchors["src/index.html"].join("\n\n");
         append_missing(&mut html, &[
@@ -3628,7 +3737,6 @@ mod versionless_tests {
             "<section class=\"settings-group update-group\" data-settings-pane=\"about\"",
             "<script src=\"app.js\"></script>",
         ]);
-        if broken {html=html.replace("<script src=\"app.js\"></script>","<script src=\"new-app.js\"></script>");}
         let html=html.into_bytes();
         let player=format!("// official player entry\n{player_marker}\n").into_bytes();
         let mut main=anchors["electron/main.cjs"].join("\n\n");
@@ -4107,7 +4215,8 @@ mod versionless_tests {
             assert!(replacements(&rejected,"0.6.1").is_err());
             let reports=compatibility_report(&rejected);
             assert_eq!(reports.iter().find(|item|item.composition_id=="01").map(|item|item.state.as_str()),Some("INCOMPATIBLE"));
-            assert_eq!(reports.iter().find(|item|item.composition_id=="02").map(|item|item.state.as_str()),Some("APPLICABLE"));
+            let patch02 = reports.iter().find(|item|item.composition_id=="02").expect("Patch 02 compatibility result");
+            assert_eq!(patch02.state,"APPLICABLE","Patch 02 should remain independently applicable: {}",patch02.reason);
             assert_eq!(reports.iter().find(|item|item.composition_id=="01+02").map(|item|item.state.as_str()),Some("INCOMPATIBLE"));
 
             let partial_root=base.join("patch02-only");

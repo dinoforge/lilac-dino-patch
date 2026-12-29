@@ -1317,3 +1317,45 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **검증 범위 — NOT_TESTED:** 최신 ASAR 생성·지문, 공통 트랜잭션 적용/복원, 실제 GUI/CDP, 라이브 공급원·AniList, 실제 자막 제공, 영상 재생, Electron 성능/CPU/RAM, 관리자 및 공개 Updater 교체는 실행하지 않았다. 따라서 해당 실사용 기능과 시각 디자인은 완료 처리하지 않는다.
 - **Rust 관리자 테스트 — BLOCKED:** 공용 Cargo 설정을 읽어 target을 `D:/Codex-Coding-Folder/tools/rust/target`으로 확인하고 `CARGO_INCREMENTAL=0`을 적용했다. `cargo +1.100.1-x86_64-pc-windows-msvc test --bin dino-native-manager --features isolated-validation-candidates --locked --offline patch03_registry_candidates::tests`는 `D:/Codex-Coding-Folder/tools/rust/target\debug\.cargo-build-lock` 열기 `Access denied (os error 5)`로 시작 전에 중단됐다. 권한, 잠금 파일 또는 target 위치를 바꾸지 않았다. Rust 소스는 이 상태로 미검증 상태를 유지한다.
 - **보호 및 Git — PRESERVED:** 실제 `D:\LilacAnime`, 사용자 프로필, v0.2.3 `release/current`와 기존 검증·복구 자료를 건드리지 않았다. 기존 미커밋 변경 및 미추적 자료를 유지했고 staging/commit/push/package/tag/release는 하지 않았다.
+
+## v0.2.4 KST 주간 방영표 런타임 및 패키지 경계 안정화 — 2026-12-29
+
+- 요일 변경 — COMPLETE (Node renderer): 주간 화면의 달력 계산을 서울 민간 날짜로 고정하고 서울 자정마다 오늘 표시를 갱신한다. 사용자가 오늘 탭을 따라가던 중 자정이 되면 새 요일 일정을 다시 조회하며, 다음 주로 넘어갈 때 선택 요일도 새 주에 맞춰 갱신한다. 선택한 공급원을 요청 시점에 캡처하고 요청 중 공급원이 바뀌면 오래된 응답을 버린다. 화면 종료 시 자정 타이머를 해제한다.
+- 패키지 경계 — COMPLETE (source contract): 달력 helper를 새 weekly-schedule-calendar.js 리소스로 분리하지 않고 기존 src/weekly-schedule.js에 포함했다. 공식 앱의 기존 HTML/ASAR 자원 목록에 새 리소스를 추가하지 않아도 된다. Node 테스트에서는 renderer DOM 초기화 없이 같은 helper를 불러오며, 합성 renderer 검사는 helper가 window에 스스로 등록되는 것을 확인한다.
+- Patch 03 일정 정렬 후보 — PARTIAL: weekly-schedule-sort.candidate.cjs를 기존 및 현재 KST renderer 구조에서 적용할 수 있도록 호스트 anchor 처리를 맞췄다. 후보는 테스트/격리용이며 production registry 등록이나 설치 가능 승격은 하지 않았다.
+- 공급원 작품 연결 — COMPLETE (Node): 외부 작품 ID가 없는 경우 TV, OVA, ONA, Special 형식을 별도 그룹으로 비교한다. 기존에는 OVA/ONA/Special을 모두 series로 취급해 같은 제목·연도만으로 다른 형식을 연결할 수 있었다. 동일 AniList ID가 있는 연결은 기존 권위 기준을 유지한다.
+- 접근성 — COMPLETE (Node renderer): 주간 일정 카드의 접근성 이름에 화면에 보이는 회차, 자막 track, 공급원 메모 및 장르를 넣어 시각 정보가 스크린리더 이름에서 빠지지 않게 했다.
+- 검사 — PASS: 집중 일정·공급원·분기·후보 검사 32/32 통과. 최종 전체 npm test: 976건, 954 통과, 0 실패, 22 skip. 변경 JS node --check 및 git diff --check 통과. 공식 v0.5.67 원본 ASAR의 고정 SHA와 후보 anchor 검사는 기존 후보 회귀 검사에서 읽기 전용으로 확인됐다.
+- 전체 검사 변동 — NOTE: 같은 작업의 앞선 기본 병렬 npm test 1회에서 기존 download-manager HLS fixture가 fetch failed로 실패했다. download-manager 단독 13/13 통과 후 전체 npm test를 재실행해 976건, 954 통과, 0 실패, 22 skip을 확인했다. 첫 실패 원인은 재현되지 않아 미확정으로 둔다.
+- 화면·실서비스·패키지 적용 — NOT_TESTED: 실제 LilacAnime GUI/CDP 화면, 라이브 공급원, 생성 ASAR, 후보 지문 등록, 설치·전환·복원 및 Electron 성능은 이번 변경에서 검증하지 않았다. DINO_OFFICIAL_SOURCE_ROOT, DINO_COMBINED_PREVIEW_ASAR, DINO_PATCHED_ASAR가 설정되지 않아 최신 생성 ASAR는 만들지 않았다.
+- 다른 영역 — NOT_TESTED: 이 증분에서는 Patch 01 검색, Patch 02 분류/Adult Catalog, AniList 실서비스, 자막·ASS, 관리자 GUI 및 Updater 동작을 새로 바꾸거나 실사용 검증하지 않았다. 기존 Patch 03 운영 registry는 비어 있는 NOT_REQUIRED 상태로 둔다.
+- 보호 및 Git — PRESERVED: 실제 D:\LilacAnime, 사용자 프로필, v0.2.3 release/current, 초기 13개 미정리 항목을 수정·삭제·스테이징하지 않았다. 새 변경도 스테이징하지 않았다. 이번 요청의 게시 절차에 따라 별도 범위 승인 전까지 commit/push/package/tag/release를 보류한다.
+
+## v0.2.4 자막·플레이어 기능 경로 및 검증 하네스 보완 — 2026-12-29
+
+- **회차 자막 확인 — PARTIAL (제품 코드 + Node 통합 계약):** 회차·시즌·공급원·sub/dub 형식을 키에 포함하는 메타데이터 전용 확인 경로를 추가했다. 자막 본문을 내려받지 않으며, 화면 작업 최대 동시 2건, TTL 10분·LRU 256개, 중복 요청 공유, 직접 선택 회차 우선순위, 소유자별 취소와 늦은 응답 무시를 적용한다. 검색 실패와 HTTP 오류는 “자막 없음”으로 바꾸지 않고 미확인/오류 상태를 유지한다. 실제 공급원 요청 및 화면 동작은 NOT_TESTED다.
+- **ASS 사용자 스타일 — PARTIAL (옵트인 소스 기능 + 문법 fixture):** 기본값은 꺼짐이다. 사용자 자막 파일에만 적용하며 main IPC가 userData/subtitles 실경로와 8 MiB 상한을 확인한다. 기본 스타일의 일반 대사 중 레이어 0, 이름/효과가 없고 복합 ASS 태그가 없는 이벤트만 별도 스타일로 바꾼다. 간판·가사·카라오케·루비·위치/이동·회전·애니메이션 및 알 수 없는 표현은 원본을 유지한다. 원본색 존중, 글꼴/크기/굵기/테두리/그림자/위치 설정을 반영하고 원본 renderer로 복구할 수 있다. 실제 JASSUB 렌더링은 NOT_TESTED다.
+- **플레이어 탐색 단축키 — COMPLETE (Node 동작 검사):** ←/→ 기본값을 유지하며 재생 설정 두 곳에서 문자 키/←/→를 지정·초기화할 수 있다. 기존 재생·자막 키, 두 방향 간 충돌, modifier 및 반복 입력을 막고 잘못되거나 중복된 저장값은 기본 키로 되돌린다. 입력·버튼 포커스, 설정 시트 및 IME 조합 중에는 seek하지 않는다. 기존 seek 시간 설정을 그대로 사용한다. 실제 화면/키보드 조작은 NOT_TESTED다.
+- **시크바 장면 미리보기 — NOT_IMPLEMENTED:** 공급원 또는 플레이어가 안전하게 제공하는 시간별 썸네일 근거를 이번 검사에서 확보하지 않았다. 숨은 플레이어/영상 다운로드/디스크 캐시는 추가하지 않고 기존 시각 미리보기를 시간 표시만 하는 경로로 유지했다.
+- **Patch 01 및 02 — PARTIAL / 이번 증분에서 알고리즘 변경 없음:** 기존 검색 취소·공급원·작품 식별 및 AniList·분류·수동 결정 보호 검사가 전체 Node suite에서 통과했다. 이번 변경에서 새 검색/분류 정확도 개선을 주장하지 않는다. 실제 공급원 검색, 실제 AniList, 영상 재생 및 라이브러리 반영은 NOT_TESTED다.
+- **Patch 03 및 패키지 소속 — PARTIAL:** 자막/ASS/탐색 기능은 현재 제품 소스 및 main/preload/renderer 경로에 추가했으나 운영 Patch 03 registry에 등록하거나 설치 가능 상태로 승격하지 않았다. Patch 01·02와 조합된 생성 ASAR 및 공통 트랜잭션 검증은 NOT_TESTED다.
+- **ASAR 및 실제 GUI — BLOCKED / NOT_TESTED:** 공식 v0.5.67 원본 `validation-evidence/lilacanime-v0.5.67-official-source/app.asar` SHA-256은 `5C48586F0DC7A2F00A099315D8915813590DA25533B0E6861B32A6E139A89786`으로 확인했다. 기존 격리 사본도 같은 SHA다. `DINO_PREVIEW_ASAR`, `LILAC_FUNCTIONAL_ASAR_PATH` 등 ASAR 경로 환경값이 없고 생성 preview가 없어 package-boundary 검사 2건은 조건부 skip됐다. 공식 원본은 읽기만 했고 새 ASAR를 만들거나 앱을 실행하지 않았다.
+- **검사 — PASS (Node):** 자막/ASS/플레이어 집중 검사 62/62, `tests/community-search.test.cjs` 17/17, 최종 `npm test` 994건 중 972 pass, 0 fail, 22 skip. 첫 전체 실행의 단일 실패는 VM fixture가 실제 `anissiaFetch` 의존 함수(`providerSearchTimeoutSignal`, `awaitProviderRequest`)를 로드하지 않은 테스트 격리 결함이었다. harness가 production helper를 포함하도록 보완했고 단독 및 전체 실행에서 통과했다. JS 구문 검사와 `git diff --check`도 통과했다.
+- **성능·라이브·GUI — NOT_TESTED:** 동일 조건의 전후 성능 수치, Electron CPU/RAM/렌더 시간, 공급원/Anilist 라이브 요청, 실제 subtitle availability UI, 화면 캡처, 실제 ASS 표현 및 접근성 검증은 확보하지 않았다. Node test 실행시간을 앱 성능으로 해석하지 않는다.
+- **보호 및 Git — PRESERVED:** 실제 `D:\LilacAnime`, 사용자 프로필, v0.2.3 release/current, 공식 원본 및 기존 미정리·미추적 자료를 변경/삭제하지 않았다. 현재 기준 HEAD는 `d0d111ca727272ff7663fc4f03eb15409cdc0354`다. 이 요청 §16의 범위별 사용자 승인 조건에 따라 이번 변경은 커밋/푸시하지 않았다.
+
+## v0.2.4 공식 v0.5.68 대응 조사 및 Patch 01 경계 보완 — 2026-12-29
+
+- **공식 릴리스 근거 — 확인:** 공식 GitHub 릴리스의 최신 버전은 v0.5.68이다. Windows 설치 자산 API digest는 `e34e91f55034f7aeaac4742f92afaedf6ade0de789291bb49084c39b07a93b97`로 확인했다. 설치 EXE는 내려받거나 실행하지 않았다. 릴리스 설명과 v0.5.67→v0.5.68 변경에는 플레이어 헤더 범위, 단독 작품 제목 매칭, 재생 failover 및 일부 자막/카탈로그 변경이 포함된다.
+- **Patch 01 제품 변경 — PARTIAL:** 플레이어 요청 헤더를 현재 LilacAnime 메인 창의 XHR/media 요청과 선택된 스트림에서 관측하거나 HLS manifest가 참조한 origin으로 제한했다. 다른 origin에는 Cookie/Authorization을 전달하지 않고, `stream:use`는 메인 창 sender만 받는다. renderer는 최종 선택된 공급원 stream을 재생 직전에 활성화해 서버 선택과 헤더 상태가 어긋나지 않게 했다. 검증된 작품 식별 기준은 바꾸지 않았다.
+- **단독 작품 번역 제목 — PARTIAL:** Movie/Film/OVA/OAD/Special/Music은 TMDB 영화 검색의 정규화된 정확 제목만 채택하고 시리즈 검색 결과를 fallback으로 연결하지 않는다. 단독 작품 캐시 키를 구분하고 이전 시리즈 번역 제목이 단독 작품에 남지 않게 갱신한다.
+- **집중 검사 — PASS:** 관련 Node 검사 30/30, 변경 JS 구문 검사가 통과했다. `git diff --check`도 통과했으며 기존 CRLF 변환 안내만 출력했다. 화면/성능 측정 결과를 주장하지 않는다.
+- **패키지 및 실사용 — NOT_TESTED:** 로컬 공식 v0.5.67 ASAR와 격리 복사본은 읽기 전용으로 SHA-256 `5C48586F0DC7A2F00A099315D8915813590DA25533B0E6861B32A6E139A89786` 일치를 확인했다. v0.5.68 ASAR는 로컬에 없어 최신 원본 기반 ASAR 생성, v0.5.68 패키지 경계, 실제 GUI/CDP, 실시간 공급원 및 재생은 확인하지 못했다. 따라서 v0.5.68 호환 완료로 판정하지 않는다.
+- **보호 및 게시 — PRESERVED:** 실제 설치본/프로필, v0.2.3 `release/current`와 기존 미정리 파일은 변경·삭제·스테이징하지 않았다. 현재 요청 문서의 별도 범위 승인 조건에 따라 commit/push/package/tag/release는 진행하지 않았다.
+
+## v0.2.4 통합 변경의 게시 전 집중 검사 — 2026-12-29
+
+- **Node — PASS:** 변경 기능 집중 실행 133 tests, 131 pass, 0 fail, 2 skip. Skip는 `DINO_PREVIEW_ASAR`가 없어 실행되지 않는 생성 ASAR 계약 2건이다. 변경 JS `node --check`와 `git diff --check` 통과.
+- **생성 ASAR 통합 — BLOCKED:** `tests/integrated-search.electron.cjs`가 `dist/win-unpacked/resources/app.asar` 부재로 시작하지 못했다. v0.5.68 ASAR도 확보되지 않아 최신 원본 기반 UI/패키지 검증은 미완료다.
+- **Rust — NOT_TESTED:** 공용 `D:\Codex-Coding-Folder\tools\rust\target`, MSVC 1.100.1, `CARGO_INCREMENTAL=0`을 사용해 `cargo test --test selected_composition_matrix_e2e`를 시도했다. 출력 없이 1분 이상 대기해 중단했고 결과를 얻지 못했다. `rustfmt`는 현재 toolchain에 component가 없어 실행 불가였다. Rust 변경의 컴파일·통합 테스트 완료를 주장하지 않는다.
+- **게시 범위:** 사용자가 이번 게시 보류를 해제하고 진행하라고 확인했다. 제품/테스트 변경만 선택하고 workflow, companion prototype 설명 및 `docs/verification` 화면 자료는 제외한다. 패키징·태그·공개 릴리스는 포함하지 않는다.

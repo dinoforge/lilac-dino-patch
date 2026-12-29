@@ -1246,6 +1246,7 @@ fn patch01_r2_and_0102_r5_upgrade_to_bridge_revisions_and_restore() -> Result<()
         "01": {"oldStatus": before01.status, "upgrade": upgraded01.status, "installed": installed01, "sameSelection": repeated01.status, "restore": restored01},
         "01+02": {"oldStatus": before0102.status, "upgrade": upgraded0102.status, "installed": installed0102},
         "transitions": [transitioned01_evidence, transitioned02_evidence],
+        "finalOfficialRestore": restored0102,
         "crossCompositionStateHistoryCount": history_count,
         "restoredSha256": original_sha,
         "isolatedSentinelSha256": sentinel_sha,
@@ -1418,6 +1419,7 @@ fn beta13_02_r4_and_0102_r6_upgrade_to_current_revisions_and_restore() -> Result
 }
 
 #[test]
+#[ignore = "requires an explicitly provisioned evidence directory and copies registered ASAR fixtures"]
 fn beta17_patch_revisions_install_transition_and_restore() -> Result<()> {
     use std::ffi::OsString;
 

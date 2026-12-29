@@ -142,14 +142,15 @@ test('quarter selection uses the existing list and the official schedule UI uses
   assert.match(html, /id="scheduleTabs" role="tablist"/);
   assert.match(html, /id="scheduleRail" class="schedule-grid"/);
   assert.match(html, /weekly-schedule\.css/);
-  assert.match(html, /<script src="app\.js"><\/script>\s*<script src="weekly-schedule\.js"><\/script>/);
+  assert.match(html, /<script src="app\.js"><\/script>\s*<script src="weekly-schedule\.js"><\/script>/,
+    'the Korean calendar helper ships inside its schedule renderer');
   assert.equal(fs.existsSync(path.join(root, 'src/season-calendar.js')), false);
   assert.equal(fs.existsSync(path.join(root, 'electron/weekday-episodes.cjs')), false);
   assert.equal(fs.existsSync(path.join(root, 'electron/season-jst-schedule.cjs')), false);
   assert.equal(fs.existsSync(path.join(root, 'src/weekday-schedule.js')), true, 'shared Companion schedule helper stays intact');
   assert.match(html, /<section id="allView" class="view">[\s\S]*?id="catalogFilters"/);
   assert.doesNotMatch(fs.readFileSync(path.join(root, 'src/weekly-schedule.js'), 'utf8'), /LilacSeasonCalendar/);
-  assert.match(fs.readFileSync(path.join(root, 'src/weekly-schedule.js'), 'utf8'), /window\.lilac\.providerSchedule\(state\.source, dates\[index\]\.getUTCDay\(\)\)/);
+  assert.match(fs.readFileSync(path.join(root, 'src/weekly-schedule.js'), 'utf8'), /window\.lilac\.providerSchedule\(requestProvider, requestWeekday\)/);
 });
 
 test('quarter lists are reused from the 12-hour cache and stale data survives a failed refresh', async () => {

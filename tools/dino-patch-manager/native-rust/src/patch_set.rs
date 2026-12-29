@@ -144,6 +144,15 @@ const PATCH_02_V067_VALIDATION_R21_SHA256: &str =
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_02_V067_VALIDATION_R33_SHA256: &str =
     "54F96576DC42F76ADD125AD673638751B3D86EF88CC2FB0C89FAA5C230A5930D";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_V067_VALIDATION_R22_SHA256: &str =
+    "E0FEE0E5A94AFB502F04714965EF0FD81DA87C7DFEC335E100E7FC8BDE041D1E";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_02_V067_VALIDATION_R22_SHA256: &str =
+    "FBFECA36C9D0C8A6486780751B8AA031FEBCF2A9256FEF5EC6BAEA87521328DB";
+#[cfg(feature = "isolated-validation-candidates")]
+const PATCH_01_02_V067_VALIDATION_R34_SHA256: &str =
+    "7F826D4BF023024E19034BC5190E3AD5F4D93AAA2393C5090281D2A1152F53FC";
 
 #[cfg(feature = "isolated-validation-candidates")]
 const PATCH_01_V067_VALIDATION_R11_FILES: &[&str] = &[
@@ -1373,9 +1382,13 @@ pub fn latest_installable_revision(set: PatchSet) -> Option<PatchRevision> {
 /// `transaction`, not from this version-indexed history.
 pub fn registered_revisions_for(set: PatchSet, app_version: &str) -> Vec<PatchRevision> {
     if app_version == VERIFIED_APP_VERSION {
-        let mut revisions = registered_revisions(set);
+        let revisions = registered_revisions(set);
         #[cfg(feature = "isolated-validation-candidates")]
-        revisions.extend(isolated_v065_validation_candidates(set));
+        let revisions = {
+            let mut revisions = revisions;
+            revisions.extend(isolated_v065_validation_candidates(set));
+            revisions
+        };
         return revisions;
     }
     if app_version != VERIFIED_APP_V067_VERSION || !new_install_allowed(set) {
@@ -1884,6 +1897,41 @@ fn isolated_v067_validation_candidates(set: PatchSet) -> Vec<PatchRevision> {
                 result_sha256,
                 changed_files,
                 evidence: "격리 검증 전용: DinoPatch 버전·실제 조합 표시, Patch 03과 레거시 DoubleSpeedBuffering 구분 및 설정 저장 경합 보호를 포함한 v0.5.67 생성 ASAR 전체 SHA-256 검증",
+            },
+        });
+    }
+    let current_source_preview = match set.0 {
+        PatchSet::PATCH_01 => Some((
+            "r22",
+            22,
+            PATCH_01_V067_VALIDATION_R22_SHA256,
+            PATCH_01_V067_VALIDATION_R16_FILES,
+        )),
+        PatchSet::PATCH_02 => Some((
+            "r22",
+            22,
+            PATCH_02_V067_VALIDATION_R22_SHA256,
+            PATCH_02_V067_VALIDATION_R16_FILES,
+        )),
+        PatchSet::PATCH_01_02 => Some((
+            "r34",
+            34,
+            PATCH_01_02_V067_VALIDATION_R34_SHA256,
+            PATCH_01_02_V067_VALIDATION_R28_FILES,
+        )),
+        _ => None,
+    };
+    if let Some((id, number, result_sha256, changed_files)) = current_source_preview {
+        revisions.push(PatchRevision {
+            id,
+            number,
+            installable: true,
+            fingerprint: KnownFingerprint {
+                app_version: VERIFIED_APP_V067_VERSION,
+                original_sha256: OFFICIAL_V067_SHA256,
+                result_sha256,
+                changed_files,
+                evidence: "격리 검증 전용: 현재 소스 프리뷰의 파일별 해시와 공식 v0.5.67 원본에서 생성한 전체 ASAR SHA-256을 검증한 후보",
             },
         });
     }
@@ -2505,7 +2553,9 @@ mod tests {
                     .filter(|id| set.contains(*id))
                     .collect::<Vec<_>>();
                 let selection = PatchSelection::from_ids(&selected_ids).unwrap();
-                assert_eq!(selection.manager_install_supported(), install_allowed);
+                // Selection is a structural non-empty draft. Runtime module
+                // availability is enforced by the registry and transaction.
+                assert!(selection.manager_install_supported());
             }
         }
     }
@@ -2527,9 +2577,9 @@ mod tests {
             let revisions = registered_revisions_for(set, VERIFIED_APP_V067_VERSION);
             let expected_count = if cfg!(feature = "isolated-validation-candidates") {
                 match id {
-                    "01" => 12,
-                    "02" => 14,
-                    "01+02" => 17,
+                    "01" => 13,
+                    "02" => 15,
+                    "01+02" => 18,
                     _ => unreachable!(),
                 }
             } else {
@@ -2590,15 +2640,15 @@ mod tests {
             {
                 let candidate = revisions.last().unwrap();
                 let (candidate_id, candidate_sha) = match id {
-                    "01" => ("r21", PATCH_01_V067_VALIDATION_R21_SHA256),
-                    "02" => ("r21", PATCH_02_V067_VALIDATION_R21_SHA256),
-                    "01+02" => ("r33", PATCH_01_02_V067_VALIDATION_R33_SHA256),
+                    "01" => ("r22", PATCH_01_V067_VALIDATION_R22_SHA256),
+                    "02" => ("r22", PATCH_02_V067_VALIDATION_R22_SHA256),
+                    "01+02" => ("r34", PATCH_01_02_V067_VALIDATION_R34_SHA256),
                     _ => unreachable!(),
                 };
                 assert_eq!(candidate.id, candidate_id, "{id}");
                 assert_eq!(candidate.fingerprint.result_sha256, candidate_sha, "{id}");
                 assert!(candidate.installable, "{id}");
-                let expected_evidence = "격리 검증 전용: DinoPatch 버전·실제 조합 표시, Patch 03과 레거시 DoubleSpeedBuffering 구분 및 설정 저장 경합 보호를 포함한 v0.5.67 생성 ASAR 전체 SHA-256 검증";
+                let expected_evidence = "격리 검증 전용: 현재 소스 프리뷰의 파일별 해시와 공식 v0.5.67 원본에서 생성한 전체 ASAR SHA-256을 검증한 후보";
                 assert_eq!(candidate.fingerprint.evidence, expected_evidence, "{id}");
                 assert_eq!(latest_installable_revision_for(set, VERIFIED_APP_V067_VERSION, OFFICIAL_V067_SHA256), Some(*candidate));
                 let manifest = CandidateManifest {
@@ -2615,12 +2665,12 @@ mod tests {
                 if id != "02" {
                     let preserved_ids = if id == "01" {
                         &[
-                            "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20",
+                            "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21",
                         ][..]
                     } else {
                         &[
                             "r18", "r21", "r22", "r23", "r24", "r25", "r26", "r27", "r28", "r29",
-                            "r30", "r31", "r32",
+                            "r30", "r31", "r32", "r33",
                         ][..]
                     };
                     assert!(
@@ -2654,11 +2704,17 @@ mod tests {
                         ("r18", PATCH_02_V067_VALIDATION_R18_SHA256),
                         ("r19", PATCH_02_V067_VALIDATION_R19_SHA256),
                         ("r20", PATCH_02_V067_VALIDATION_R20_SHA256),
+                        ("r21", PATCH_02_V067_VALIDATION_R21_SHA256),
                     ] {
                         assert!(revisions.iter().any(|revision| revision.id == revision_id
                             && revision.fingerprint.result_sha256 == expected_sha),
                             "previous Patch 02 candidate {revision_id} and its exact hash must remain recognizable");
                     }
+                }
+                if id == "01+02" {
+                    assert!(revisions.iter().any(|revision| revision.id == "r33"
+                        && revision.fingerprint.result_sha256 == PATCH_01_02_V067_VALIDATION_R33_SHA256),
+                        "previous combined candidate r33 and its exact hash must remain recognizable");
                 }
                 if id == "01+02" {
                     assert!(revisions.iter().any(|revision| revision.id == "r22"

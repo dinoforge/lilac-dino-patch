@@ -14,6 +14,7 @@ function setup(extra = {}) {
   class Clock extends Date { static now() { return now; } }
   const context = vm.createContext({ URL, AbortSignal, Buffer, TextDecoder, Date: Clock, path, cheerio, AdmZip, fs,
     ...matching, hasHangul: value => /[가-힣]/.test(value), absoluteUrl: (url, base) => new URL(url, base).href,
+    providerSearchTimeoutSignal: (signal, timeoutMs) => signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     app: { getPath: () => '/stub-cache' }, ANISSIA_API: 'https://api.anissia.net', driveFolderId: () => null,
     driveFolderFiles: async () => [],
     subtitleNotFoundError: message => Object.assign(new Error(message), { code: 'SUBTITLE_NOT_FOUND' }), ...extra });
@@ -146,6 +147,8 @@ test('Anissia keeps seasons separate and distinguishes an empty search from a ne
 test('Anissia shares successful requests, expires its cache and retries failed responses', async () => {
   let calls = 0, fail = true;
   const h = setup({ fetch: async () => { calls++; await new Promise(resolve => setImmediate(resolve)); if (fail) throw Error('offline'); return { ok: true, json: async () => ({ code: 'ok', data: [] }) }; } });
+  h.load('function providerSearchAbortError()', 'async function providerFetch(');
+  h.load('function awaitProviderRequest(', 'async function communityPosts(');
   h.load('const anissiaResponseCache=', '// The Anissia entry');
   await assert.rejects(h.context.anissiaFetch('/test'), /offline/); fail = false;
   const results = await Promise.all([h.context.anissiaFetch('/test'), h.context.anissiaFetch('/test')]); assert.equal(calls, 2); assert.equal(results[0], results[1]);

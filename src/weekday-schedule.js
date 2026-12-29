@@ -28,7 +28,10 @@
   function typeFamily(item) {
     const type = String(item?.type || item?.format || '').toLocaleLowerCase();
     if (/movie|film|극장판/.test(type)) return 'movie';
-    if (/tv|series|ova|ona|special|tv\s*short/.test(type)) return 'series';
+    if (/ova|oad/.test(type)) return 'ova';
+    if (/special|\bsp\b|스페셜|특별편/.test(type)) return 'special';
+    if (/\bona\b/.test(type)) return 'ona';
+    if (/tv|series|anime|tv\s*short/.test(type)) return 'series';
     return '';
   }
 

@@ -2,8 +2,6 @@
 // npm run test:phase1-electron
 // To run against a patched official source copy, set LILAC_FUNCTIONAL_SOURCE_ROOT.
 let testStage = 'initialization';
-process.on('uncaughtException', fail);
-process.on('unhandledRejection', fail);
 
 const { app, BrowserWindow, ipcMain, session } = require('electron');
 const assert = require('node:assert/strict');
@@ -27,8 +25,9 @@ assert.ok(['patched-official-source', 'packaged-root'].includes(sourceProfile),
 assert.ok(!officialSourceRoot || path.resolve(officialSourceRoot).toLocaleLowerCase() !== repo.toLocaleLowerCase(),
   'the DinoPatch repository is not an extracted official source tree; use LILAC_FUNCTIONAL_ASAR_PATH to test a composed patch artifact');
 const isPatchedOfficialProfile = sourceProfile === 'patched-official-source';
-const expectPatch02 = process.env.LILAC_FUNCTIONAL_EXPECT_PATCH02 === '1'
-  || process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1';
+const expectPatch02 = process.env.LILAC_FUNCTIONAL_EXPECT_PATCH02 === '1';
+const expectManualCatalogBadge = process.env.LILAC_FUNCTIONAL_EXPECT_MANUAL_BADGE !== '0';
+const expectSettings44pxTargets = process.env.LILAC_FUNCTIONAL_SETTINGS_44PX !== '0';
 const expectPatch01 = process.env.LILAC_FUNCTIONAL_EXPECT_PATCH01 === '1' || !expectPatch02;
 const usesSeparateDinoSearchMode = expectPatch01 || isPatchedOfficialProfile;
 const asarPath = officialSourceRoot ? null : path.resolve(process.env.LILAC_FUNCTIONAL_ASAR_PATH
@@ -45,6 +44,11 @@ const preloadSource = officialSourceRoot
 const appScriptSource = officialSourceRoot
   ? fs.readFileSync(path.join(officialSourceRoot, 'src', 'app.js'), 'utf8')
   : asar.extractFile(asarPath, 'src/app.js').toString('utf8');
+const adultCatalogCssSource = expectPatch02
+  ? (officialSourceRoot
+    ? fs.readFileSync(path.join(officialSourceRoot, 'src', 'adult-catalog.css'), 'utf8')
+    : asar.extractFile(asarPath, 'src/adult-catalog.css').toString('utf8'))
+  : '';
 const supportsExpiredProxyHistoryMigration = appScriptSource.includes('function sanitizeExpiredProxyHistory');
 const supportsDetailResumeChoice = appScriptSource.includes('function bindResumeActions')
   && appScriptSource.includes('detail-resume-choice');
@@ -53,6 +57,13 @@ const supportsPlaybackDiagnostics = appScriptSource.includes('function showPlaye
   && appScriptSource.includes('copyPlayerDiagnostics');
 const supportsPatch02Metadata = appScriptSource.includes('function retryAdultCatalogMetadata')
   && appScriptSource.includes('metadataRetryQueue');
+const supportsAdultCatalogSyncRefresh = appScriptSource.includes('adultCatalogLibraryMembershipChanged(state.library,library)')
+  && appScriptSource.includes('else renderAdultCatalog();return;');
+if (expectPatch02) assert.ok(supportsAdultCatalogSyncRefresh,
+  'the generated Patch 02 ASAR includes both active-sync and view-reentry catalog refresh paths');
+if (expectPatch02) assert.match(adultCatalogCssSource,
+  /#adultCatalogView \.adult-catalog-manual-decisions\{\s*box-sizing:border-box;width:100%;/,
+  'the generated Patch 02 ASAR includes the full-width manual decision manager layout');
 const supportsLiveProgressFlush = appScriptSource.includes('window.addEventListener(\'beforeunload\',flushPlaybackHistory)')
   && appScriptSource.includes('window.addEventListener(\'pagehide\',flushPlaybackHistory)');
 const expectsExpiredProxyHistoryMigration = expectPatch01 && !isPatchedOfficialProfile && supportsExpiredProxyHistoryMigration;
@@ -112,6 +123,7 @@ if (captureRoot) fs.mkdirSync(captureRoot, { recursive: true });
 
 const blockedRequests = [];
 const ipcCalls = [];
+const searchCancelCalls = [];
 const rendererErrors = [];
 let copiedDiagnostics = '';
 let titleVariantsResolved = false;
@@ -122,6 +134,8 @@ let resolveDelayedProviderSearchResults;
 const delayedProviderSearchStartedPromise = new Promise(resolve => { resolveDelayedProviderSearchStarted = resolve; });
 const delayedProviderSearchResults = new Promise(resolve => { resolveDelayedProviderSearchResults = resolve; });
 let win;
+process.on('uncaughtException', fail);
+process.on('unhandledRejection', fail);
 
 function fail(error) {
   console.error(`E2E_STAGE=${testStage}`);
@@ -173,14 +187,8 @@ function providerSearch(provider, query) {
     return { data: overseas ? [overseas] : [], total: overseas ? 1 : 0, nextOffset: null, done: true };
   }
   if (query === '경합 확인 테스트') {
-    const raceItem = provider === 'reanime' ? { ...items.reanime, title: query, title_english: query }
-      : provider === 'ohli24' ? { ...items.ohli24, title: query, title_english: query }
-        : null;
+    const raceItem = provider === 'reanime' ? { ...items.reanime, title: query, title_english: query } : null;
     return { data: raceItem ? [{ ...raceItem }] : [], total: raceItem ? 1 : 0, nextOffset: null, done: true };
-  }
-  if (query === '제목 변형 검색' && provider === 'ohli24') {
-    const exactKoreanMatch = { ...items.ohli24, title: query, title_korean: query };
-    return { data: [exactKoreanMatch], total: 1, nextOffset: null, done: true };
   }
   const item = items[provider];
   return { data: item ? [{ ...item }] : [], total: item ? 1 : 0, nextOffset: null, done: true };
@@ -295,6 +303,9 @@ async function waitFor(label, predicate, timeoutMs = 5000) {
 
 app.whenReady().then(async () => {
   testStage = 'window creation and renderer load';
+  ipcMain.on('dino:search:cancel', (_event, channel, requestId) => {
+    searchCancelCalls.push({ channel, requestId });
+  });
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
     if (/^(?:file:|data:|blob:)/i.test(details.url)) callback({ cancel: false });
     else { blockedRequests.push(details.url); callback({ cancel: true }); }
@@ -610,6 +621,10 @@ app.whenReady().then(async () => {
     if (captureRoot) await saveCapture('patched-v058-detail-classification-controls.png', '#detailContent [data-adult-classification-panel]');
 
     testStage = 'Patch 02 standalone catalogue UI';
+    await win.webContents.executeJavaScript(`(() => {
+      const dialog = document.querySelector('#detailDialog');
+      if (dialog?.open) dialog.querySelector('.dialog-close')?.click();
+    })()`);
     const standaloneCatalogUi = await win.webContents.executeJavaScript(`(() => {
       const rows = [
         { ...${JSON.stringify(items.reanime)}, title: '합성 자동 분류 예시', adultCatalogManual: false, score: 8.7 },
@@ -628,6 +643,12 @@ app.whenReady().then(async () => {
       const actions = [...document.querySelectorAll('#adultCatalogMore,#adultCatalogMetadataRetry')]
         .filter(button => !button.classList.contains('hidden'));
       return { cards: document.querySelectorAll('#adultCatalogGrid .anime-card').length,
+        manualItems: [...adultCatalog.items.values()].map(item => ({
+          title: item.title, manual: Boolean(item.adultCatalogManual)
+        })),
+        manualBadges: [...document.querySelectorAll('#adultCatalogGrid .adult-catalog-manual-badge')]
+          .map(badge => ({ text: badge.textContent.trim(), visible: badge.getBoundingClientRect().height > 0
+            && getComputedStyle(badge).visibility === 'visible' })),
         retryVisible: !document.querySelector('#adultCatalogMetadataRetry').classList.contains('hidden'),
         state: document.querySelector('#adultCatalogStatus').dataset.state,
         filterHeight: parseFloat(getComputedStyle(document.querySelector('#adultCatalogSearch')).minHeight),
@@ -635,7 +656,129 @@ app.whenReady().then(async () => {
         viewport: document.documentElement.clientWidth, page: document.documentElement.scrollWidth };
     })()`);
     assert.equal(standaloneCatalogUi.cards, 3);
+    if (expectManualCatalogBadge) assert.deepEqual(standaloneCatalogUi.manualBadges, [{ text: '직접 지정', visible: true }],
+      `a manually included work is visibly distinguished in the Adult Catalog card list: ${JSON.stringify(standaloneCatalogUi)}`);
     assert.equal(standaloneCatalogUi.retryVisible, true);
+    const manualDecisionUi = await win.webContents.executeJavaScript(`(() => {
+      const include = { provider: 'reanime', id: 'synthetic-manual-include', mal_id: 'reanime:synthetic-manual-include',
+        title: '합성 직접 지정 작품', title_native: '手動指定作品', title_english: 'Synthetic Manual Include', year: 2024, type: 'TV' };
+      const exclude = { provider: 'reanime', id: 'synthetic-manual-exclude', mal_id: 'reanime:synthetic-manual-exclude',
+        title: '합성 직접 제외 작품', title_native: '手動除外作品', title_english: 'Synthetic Manual Exclude', year: 2023, type: 'OVA' };
+      writeAdultCatalogOverride(store, include.mal_id, 'include', include);
+      writeAdultCatalogOverride(store, exclude.mal_id, 'exclude', exclude);
+      renderAdultCatalog();
+      const manager = document.querySelector('#adultCatalogManualDecisions');
+      manager.open = true;
+      const rows = [...document.querySelectorAll('#adultCatalogManualDecisionList .adult-catalog-manual-row')];
+      return { rows: rows.map(row => ({ key: row.dataset.workKey, text: row.textContent.trim(),
+          state: row.querySelector('.adult-catalog-manual-state')?.textContent || '',
+          restoreHeight: parseFloat(getComputedStyle(row.querySelector('.adult-catalog-manual-restore')).minHeight) })),
+        count: document.querySelector('#adultCatalogManualDecisionCount')?.textContent || '',
+        settingsKey: 'dinoAdultCatalogOverrides', viewport: document.documentElement.clientWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        managerWidth: manager.getBoundingClientRect().width,
+        filterWidth: document.querySelector('#adultCatalogView > .catalog-filter-fields')?.getBoundingClientRect().width || 0 };
+    })()`);
+    assert.equal(manualDecisionUi.rows.length, 2, 'the Adult Catalog manager lists both manual includes and exclusions');
+    assert.deepEqual(manualDecisionUi.rows.map(row => row.state).sort(), ['직접 제외', '직접 지정']);
+    assert.ok(manualDecisionUi.rows.every(row => row.restoreHeight >= 44),
+      `manual decision restore actions retain accessible targets: ${JSON.stringify(manualDecisionUi)}`);
+    assert.ok(manualDecisionUi.documentWidth <= manualDecisionUi.viewport,
+      `manual decision manager has no document-level horizontal overflow: ${JSON.stringify(manualDecisionUi)}`);
+    assert.ok(manualDecisionUi.filterWidth > 0 && Math.abs(manualDecisionUi.managerWidth - manualDecisionUi.filterWidth) <= 1,
+      `manual decisions and catalog search controls share the same content width: ${JSON.stringify(manualDecisionUi)}`);
+    if (captureRoot) await saveCapture('patched-v058-adult-catalog-manual-decisions-synthetic-fixture.png', '#adultCatalogManualDecisions');
+    const exclusionRestored = await win.webContents.executeJavaScript(`(() => {
+      const row = document.querySelector('#adultCatalogManualDecisionList [data-work-key="reanime:synthetic-manual-exclude"]');
+      row?.querySelector('.adult-catalog-manual-restore')?.click();
+      const stored = JSON.parse(localStorage.getItem('dinoAdultCatalogOverrides') || '{"version":1,"entries":[]}');
+      return { remaining: stored.entries.map(entry => entry.workKey), count: document.querySelector('#adultCatalogManualDecisionCount')?.textContent || '',
+        status: document.querySelector('#adultCatalogManualDecisionStatus')?.textContent || '' };
+    })()`);
+    assert.deepEqual(exclusionRestored.remaining, ['reanime:synthetic-manual-include'],
+      'restoring one exclusion removes only its own saved decision');
+    assert.ok(exclusionRestored.status.includes('자동 분류로 복원했습니다'));
+    await win.webContents.executeJavaScript(`document.querySelector('#adultCatalogManualDecisionList [data-work-key="reanime:synthetic-manual-include"] .adult-catalog-manual-restore')?.click()`);
+    assert.equal(await win.webContents.executeJavaScript(`JSON.parse(localStorage.getItem('dinoAdultCatalogOverrides') || '{"version":1,"entries":[]}').entries.length`), 0,
+      'automatic restore clears only the last manual decision');
+    const standaloneCatalogReentry = await win.webContents.executeJavaScript(`(() => {
+      const priorLibrary = state.library;
+      const item = adultCatalog.items.values().next().value;
+      const workKey = adultCatalogIdentity(item)?.workKey || String(item?.mal_id ?? item?.id ?? '');
+      const card = [...document.querySelectorAll('#adultCatalogGrid .adult-catalog-card')]
+        .find(candidate => candidate.dataset.adultCatalogWorkKey === workKey);
+      const beforeSaved = Boolean(card?.querySelector('.heart')?.classList.contains('saved'));
+      switchView('search');
+      state.library = [{ ...item }, ...priorLibrary.filter(entry => entry.mal_id !== item.mal_id)];
+      switchView('adultCatalog');
+      const refreshed = [...document.querySelectorAll('#adultCatalogGrid .adult-catalog-card')]
+        .find(candidate => candidate.dataset.adultCatalogWorkKey === workKey);
+      const afterSaved = Boolean(refreshed?.querySelector('.heart')?.classList.contains('saved'));
+      state.library = priorLibrary;
+      switchView('search');
+      switchView('adultCatalog');
+      return { available: Boolean(item && card), beforeSaved, afterSaved };
+    })()`);
+    assert.equal(standaloneCatalogReentry.available, true, 'the standalone catalog card is available for a return navigation');
+    assert.equal(standaloneCatalogReentry.beforeSaved, false, 'the fixture starts without a saved library entry');
+    assert.equal(standaloneCatalogReentry.afterSaved, true,
+      'returning to the standalone catalog refreshes saved state after an off-screen library change');
+    console.log(`ADULT_CATALOG_REENTRY_REFRESH=VERIFIED ${JSON.stringify(standaloneCatalogReentry)}`);
+    if (captureRoot) {
+      await saveCapture('patched-v058-adult-catalog-synthetic-fixture.png');
+      const retryQueueVisible = await win.webContents.executeJavaScript(`(() => {
+        const queue = document.querySelector('#adultCatalogRetryQueue');
+        if (!queue || queue.classList.contains('hidden')) return false;
+        queue.open = true;
+        return true;
+      })()`);
+      if (retryQueueVisible) {
+        await saveCapture('patched-v058-adult-catalog-retry-queue-synthetic-fixture.png');
+        await win.webContents.executeJavaScript("document.querySelector('#adultCatalogRetryQueue').open = false");
+      }
+    }
+    const focusWindowRequested = process.env.LILAC_FUNCTIONAL_SHOW_WINDOW === '1';
+    if (focusWindowRequested) { win.show(); win.focus(); win.webContents.focus(); await new Promise(resolve => setTimeout(resolve, 100)); }
+    const focusWindowAvailable = focusWindowRequested && win.isVisible() && win.isFocused();
+    const standaloneCatalogFocus = await win.webContents.executeJavaScript(`(() => {
+      const grid = document.querySelector('#adultCatalogGrid');
+      const original = grid.querySelector('.anime-card');
+      const workKey = original?.dataset.adultCatalogWorkKey || '';
+      const action = original?.querySelector('.heart');
+      if (!original || !workKey || !action) return { available: false };
+      const priorLibrary = state.library;
+      action.focus();
+      const focusBefore = document.activeElement === action;
+      const focusTargetBefore = { hasFocus: document.hasFocus(), tagName: action.tagName, tabIndex: action.tabIndex,
+        disabled: action.disabled, connected: action.isConnected,
+        activeTag: document.activeElement?.tagName || '', activeId: document.activeElement?.id || '',
+        rect: (() => { const box = action.getBoundingClientRect(); return { width: box.width, height: box.height }; })(),
+        display: getComputedStyle(action).display, visibility: getComputedStyle(action).visibility };
+      const libraryItem = { ...adultCatalog.items.get(workKey) };
+      state.library = [...state.library.filter(item => item.mal_id !== libraryItem.mal_id), libraryItem];
+      adultCatalog.renderRevision++;
+      renderAdultCatalog();
+      const replacement = [...grid.children].find(card => card.dataset.adultCatalogWorkKey === workKey);
+      const result = { available: true, replaced: replacement !== original,
+        focusTransferred: document.activeElement === replacement?.querySelector('.heart'), workKey,
+        focusBefore, focusTargetBefore,
+        replacementWorkKey: replacement?.dataset.adultCatalogWorkKey || '',
+        activeTag: document.activeElement?.tagName || '', activeClass: document.activeElement?.className || '',
+        activeLabel: document.activeElement?.getAttribute('aria-label') || '' };
+      state.library = priorLibrary;
+      adultCatalog.renderRevision++;
+      renderAdultCatalog();
+      return result;
+    })()`);
+    assert.equal(standaloneCatalogFocus.available, true, 'the packaged catalogue card exposes a stable focus identity');
+    assert.equal(standaloneCatalogFocus.replaced, true, 'a changed saved state refreshes the card');
+    if (focusWindowAvailable) {
+      assert.equal(standaloneCatalogFocus.focusBefore, true,
+        `the visible Electron window accepts focus on the catalogue card action: ${JSON.stringify(standaloneCatalogFocus)}`);
+      assert.equal(standaloneCatalogFocus.focusTransferred, true,
+        `a library-state card replacement keeps keyboard focus on that work action: ${JSON.stringify(standaloneCatalogFocus)}`);
+      console.log(`ADULT_CARD_FOCUS_TRANSFER=VERIFIED ${JSON.stringify(standaloneCatalogFocus)}`);
+    } else console.log('ADULT_CARD_FOCUS_TRANSFER=NOT_TESTED; the isolated Electron window did not own native focus.');
     if (process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1') {
       assert.ok(standaloneCatalogUi.filterHeight >= 44);
       assert.ok(standaloneCatalogUi.actionHeights.every(height => height >= 44));
@@ -644,6 +787,50 @@ app.whenReady().then(async () => {
         assert.ok(standaloneCatalogUi.page <= standaloneCatalogUi.viewport + 1);
       }
     }
+    const standaloneSettingsLayouts = [];
+    for (const [width, height, label] of [[430, 420, 'small'], [680, 420, 'compact'], [1200, 900, 'large']]) {
+      win.setSize(width, height);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      await win.webContents.executeJavaScript(`(() => {
+        document.querySelector('[data-view="home"]')?.click();
+        const nav = document.querySelector('#settingsView .settings-nav');
+        if (nav) nav.scrollLeft = 0;
+        window.showSettingsPane('dino');
+        document.querySelector('[data-view="settings"]')?.click();
+      })()`);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const layout = await win.webContents.executeJavaScript(`(() => {
+        const nav = document.querySelector('#settingsView .settings-nav');
+        const tab = document.querySelector('#dinoPatchSettingsTab');
+        const pane = document.querySelector('#dinoPatchSettings');
+        const navBounds = nav.getBoundingClientRect(), tabBounds = tab.getBoundingClientRect();
+        const innerLeft = navBounds.left + nav.clientLeft, innerRight = innerLeft + nav.clientWidth;
+        return { viewport: document.documentElement.clientWidth, documentWidth: document.documentElement.scrollWidth,
+          navClientWidth: nav.clientWidth, navScrollWidth: nav.scrollWidth, navScrollLeft: nav.scrollLeft,
+          selected: tab.getAttribute('aria-selected') === 'true', paneVisible: !pane.hidden,
+          selectedTabVisible: tabBounds.left >= innerLeft - 1 && tabBounds.right <= innerRight + 1,
+          paneRect: (() => { const rect = pane.getBoundingClientRect(); return { left: rect.left, top: rect.top, width: rect.width, height: rect.height }; })(),
+          paneTextLength: pane.textContent.trim().length,
+          paneDisplay: getComputedStyle(pane).display,
+          paneVisibility: getComputedStyle(pane).visibility,
+          paneOpacity: getComputedStyle(pane).opacity,
+          navHeight: nav.getBoundingClientRect().height,
+          shortestTabHeight: Math.min(...[...nav.querySelectorAll('button')].map(button => button.getBoundingClientRect().height)) };
+      })()`);
+      assert.equal(layout.selected, true, `${label} Patch 02 window keeps the DinoPatch tab selected`);
+      assert.equal(layout.paneVisible, true, `${label} Patch 02 window displays the DinoPatch settings pane`);
+      assert.ok(layout.selectedTabVisible,
+        `${label} Patch 02 settings keeps the selected category visible: ${JSON.stringify(layout)}`);
+      assert.ok(layout.documentWidth <= layout.viewport, `${label} Patch 02 settings has no document-level overflow`);
+      if (expectSettings44pxTargets) assert.ok(layout.shortestTabHeight >= 43.5,
+        `${label} Patch 02 settings rail keeps 44px tab targets (${layout.shortestTabHeight}px)`);
+      if (width <= 680) {
+        assert.ok(layout.navScrollWidth > layout.navClientWidth, `${label} Patch 02 categories stay reachable in the rail`);
+      }
+      if (captureRoot) await saveCapture(`dinopatch-settings-${label}-${width}x${height}.png`, '#dinoPatchSettings');
+      standaloneSettingsLayouts.push({ label, ...layout });
+    }
+    console.log(`PATCH02_DINO_SETTINGS_LAYOUTS=${JSON.stringify(standaloneSettingsLayouts)}`);
     assert.deepEqual(blockedRequests, []);
     assert.deepEqual(rendererErrors, []);
     console.log('Patch 02 standalone smoke passed: detail classification controls, manual exclusion and return to automatic mode, 3 synthetic adult-catalog rows and retry affordance.');
@@ -655,6 +842,7 @@ app.whenReady().then(async () => {
   }
 
   testStage = 'integrated search race';
+  const integratedProviderRequestStart = ipcCalls.length;
   await win.webContents.executeJavaScript(`(() => {
     const input = document.querySelector('#pageSearch');
     input.value = '통합 검색 테스트';
@@ -678,7 +866,6 @@ app.whenReady().then(async () => {
   })`);
   assert.equal(pendingVariantSearch.cards, 0, 'the integrated-search renderer waits for title variants before applying a partial result set');
   assert.ok(pendingVariantSearch.status.includes('검색 중'));
-
   const staleVariantSearchesBefore = ipcCalls.filter(call => call.channel === 'provider:catalog'
     && call.args[1] === 'stale-only variant must never reach providers').length;
   await win.webContents.executeJavaScript(`(() => {
@@ -686,12 +873,17 @@ app.whenReady().then(async () => {
     input.value = '경합 확인 테스트';
     document.querySelector('#searchButton').click();
   })()`);
+  await waitFor('superseded title-variant cancellation IPC', () =>
+    searchCancelCalls.find(call => call.channel === 'titles:variants'));
+  assert.ok(searchCancelCalls.some(call => call.channel === 'titles:variants'
+    && /^dino-search-v1-/.test(call.requestId)),
+  'starting a replacement query cancels the outstanding title-variant IPC request');
   const replacementSearch = await waitFor('replacement results without title variants', async () => {
     const state = await win.webContents.executeJavaScript(`({
       cards: document.querySelectorAll('#searchGrid .anime-card').length,
       status: document.querySelector('#searchStatus')?.textContent || ''
     })`);
-    return state.cards === 2 && state.status.includes('경합 확인 테스트') ? state : null;
+    return state.cards === 1 && state.status.includes('경합 확인 테스트') ? state : null;
   }).catch(async error => {
     const searchState = await win.webContents.executeJavaScript(`({
       mode: state.contentSourceMode,
@@ -708,7 +900,8 @@ app.whenReady().then(async () => {
     cards: document.querySelectorAll('#searchGrid .anime-card').length,
     status: document.querySelector('#searchStatus')?.textContent || ''
   })`);
-  assert.equal(afterStaleResponse.cards, 2);
+  assert.equal(afterStaleResponse.cards, 1,
+    'only the Re:Anime exact Korean fixture is eligible until a trusted foreign-title fallback returns');
   assert.ok(afterStaleResponse.status.includes('경합 확인 테스트'), 'a late previous search cannot replace the current query');
   assert.equal(ipcCalls.filter(call => call.channel === 'provider:catalog'
     && call.args[1] === 'stale-only variant must never reach providers').length, staleVariantSearchesBefore,
@@ -722,6 +915,11 @@ app.whenReady().then(async () => {
   })()`);
   await waitFor('delayed provider search request', () => delayedProviderSearchStarted);
   await win.webContents.executeJavaScript("document.querySelector('#seeAllTop').click()");
+  await waitFor('search navigation cancellation IPC', () =>
+    searchCancelCalls.find(call => call.channel === 'provider:catalog'));
+  assert.ok(searchCancelCalls.some(call => call.channel === 'provider:catalog'
+    && /^dino-search-v1-/.test(call.requestId)),
+  'leaving the search view cancels an in-flight provider catalog IPC request');
   const homeListBeforeLateSearch = await win.webContents.executeJavaScript(`({
     ids: [...document.querySelectorAll('#searchGrid .anime-card')].map(card => card.dataset.id),
     status: document.querySelector('#searchStatus')?.textContent || ''
@@ -757,7 +955,7 @@ app.whenReady().then(async () => {
       && group.sourceItems.some(item => item.provider === 'reanime')
       && group.sourceItems.some(item => item.provider === 'miruro')
       && group.sourceItems.some(item => item.provider === 'animenosub'));
-    return state.cards === 2 && state.status.includes('제목 변형 검색') && state.providers.length === 6 && grouped ? state : null;
+    return state.cards === 1 && state.status.includes('제목 변형 검색') && state.providers.length === 4 && grouped ? state : null;
   }).catch(async error => {
     const searchState = await win.webContents.executeJavaScript(`({
       query: document.querySelector('#pageSearch')?.value,
@@ -768,7 +966,33 @@ app.whenReady().then(async () => {
     })`).catch(rendererError => ({ error: String(rendererError) }));
     throw new Error(`${error.message}; renderer: ${JSON.stringify(searchState)}; recent IPC: ${JSON.stringify(ipcCalls.slice(-30))}`);
   });
-  assert.equal(mergedVariantResults.groups.length, 2);
+  assert.equal(mergedVariantResults.groups.length, 1,
+    'three approved suppliers for one identity remain a single grouped result');
+  const integratedCatalogProviders = [...new Set(ipcCalls.slice(integratedProviderRequestStart)
+    .filter(call => call.channel === 'provider:catalog').map(call => call.args[0]))].sort();
+  assert.deepEqual(integratedCatalogProviders, ['animenosub', 'miruro', 'reanime'],
+    'integrated queries and title variants only request the three approved providers');
+  const groupedProviderUi = await win.webContents.executeJavaScript(`(() => {
+    const group = window.__dinoPatch03Bridge?.getSearchSnapshot?.()
+      ?.find(item => item.sourceItems.length === 3);
+    if (!group) return { groupFound: false };
+    const sourceIds = new Set(group.sourceItems.map(item => item.sourceId));
+    const card = [...document.querySelectorAll('#searchGrid .anime-card')]
+      .find(item => sourceIds.has(item.dataset.id));
+    return {
+      groupFound: true,
+      cardFound: Boolean(card),
+      labels: [...(card?.querySelectorAll('.integrated-card-source') || [])].map(item => item.textContent),
+      accessibleName: card?.getAttribute('aria-label') || ''
+    };
+  })()`);
+  assert.equal(groupedProviderUi.groupFound, true, 'the fixture contains one result linked across all three integrated providers');
+  assert.equal(groupedProviderUi.cardFound, true, 'the grouped source identity maps to its rendered card');
+  assert.deepEqual([...groupedProviderUi.labels].sort(), ['RE:Anime', 'Miruro', 'Animenosub'].sort(),
+    'the card exposes every available integrated provider before opening details regardless of selected-source sort order');
+  for (const provider of groupedProviderUi.labels) {
+    assert.ok(groupedProviderUi.accessibleName.includes(provider), `${provider} is included in the card accessible name`);
+  }
   if (process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1') {
     const searchUi = await win.webContents.executeJavaScript(`(() => {
       const chip = document.querySelector('#searchProviderFilters .search-provider-chip');
@@ -785,7 +1009,7 @@ app.whenReady().then(async () => {
     assert.ok(searchUi.statusText.includes('제목 변형 검색'), 'the current query remains visible in the search status');
     assert.ok(searchUi.statusVisible, 'the search status remains visible in the patched renderer');
     assert.equal(searchUi.statusBorderLeftWidth, 3);
-    assert.equal(searchUi.cards, 2);
+    assert.equal(searchUi.cards, 1);
   }
   await saveCapture('patched-v058-integrated-search-grouped-results.png', '#searchGrid .anime-card');
 
@@ -1155,6 +1379,10 @@ app.whenReady().then(async () => {
   }
 
   if (expectPatch02 && (captureRoot || process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1')) {
+    await win.webContents.executeJavaScript(`(() => {
+      const dialog = document.querySelector('#detailDialog');
+      if (dialog?.open) dialog.querySelector('.dialog-close')?.click();
+    })()`);
     const syntheticCatalogItems = [
       { ...items.reanime, title: '합성 자동 분류 예시', title_english: 'Synthetic automatic example', adultCatalogManual: false, score: 8.7 },
       { ...items.miruro, title: '합성 직접 지정 예시', title_english: 'Synthetic manual example', adultCatalogManual: true, score: 7.9 },
@@ -1180,6 +1408,9 @@ app.whenReady().then(async () => {
       switchView('adultCatalog');
       return {
         cards: document.querySelectorAll('#adultCatalogGrid .anime-card').length,
+        manualBadges: [...document.querySelectorAll('#adultCatalogGrid .adult-catalog-manual-badge')]
+          .map(badge => ({ text: badge.textContent.trim(), visible: badge.getBoundingClientRect().height > 0
+            && getComputedStyle(badge).visibility === 'visible' })),
         state: document.querySelector('#adultCatalogStatus').dataset.state,
         pending: document.querySelector('#adultCatalogMetadataRetry').classList.contains('hidden') === false,
         progressHidden: document.querySelector('#adultCatalogProgress')?.classList.contains('hidden') ?? true,
@@ -1192,7 +1423,86 @@ app.whenReady().then(async () => {
       };
     })()`);
     assert.equal(catalogUi.cards, 3, 'the isolated Patch 02 UI fixture renders all synthetic catalog items');
+    if (expectManualCatalogBadge) assert.deepEqual(catalogUi.manualBadges, [{ text: '직접 지정', visible: true }],
+      'a manually included work is visibly distinguished in the Adult Catalog card list');
     assert.equal(catalogUi.pending, true, 'the isolated Patch 02 UI shows the explicit metadata retry action');
+    const catalogReentry = await win.webContents.executeJavaScript(`(() => {
+      const priorLibrary = state.library;
+      const item = adultCatalog.items.values().next().value;
+      const card = [...document.querySelectorAll('#adultCatalogGrid .adult-catalog-card')]
+        .find(candidate => candidate.dataset.adultCatalogWorkKey === (adultCatalogIdentity(item)?.workKey || String(item?.mal_id ?? item?.id ?? '')));
+      const beforeSaved = Boolean(card?.querySelector('.heart')?.classList.contains('saved'));
+      switchView('search');
+      state.library = [{ ...item }, ...priorLibrary.filter(entry => entry.mal_id !== item.mal_id)];
+      switchView('adultCatalog');
+      const refreshed = [...document.querySelectorAll('#adultCatalogGrid .adult-catalog-card')]
+        .find(candidate => candidate.dataset.adultCatalogWorkKey === (adultCatalogIdentity(item)?.workKey || String(item?.mal_id ?? item?.id ?? '')));
+      const afterSaved = Boolean(refreshed?.querySelector('.heart')?.classList.contains('saved'));
+      state.library = priorLibrary;
+      switchView('search');
+      switchView('adultCatalog');
+      return { available: Boolean(item && card), beforeSaved, afterSaved };
+    })()`);
+    assert.equal(catalogReentry.available, true, 'the catalog card can be revisited through the packaged renderer');
+    assert.equal(catalogReentry.beforeSaved, false, 'the fixture begins with an unsaved catalog item');
+    assert.equal(catalogReentry.afterSaved, true,
+      're-entering the initialized catalog refreshes saved state after the library changes off-screen');
+    console.log(`ADULT_CATALOG_REENTRY_REFRESH=VERIFIED ${JSON.stringify(catalogReentry)}`);
+    if (captureRoot) {
+      await saveCapture('patched-v058-adult-catalog-synthetic-fixture.png');
+      const retryQueueVisible = await win.webContents.executeJavaScript(`(() => {
+        const queue = document.querySelector('#adultCatalogRetryQueue');
+        if (!queue || queue.classList.contains('hidden')) return false;
+        queue.open = true;
+        return true;
+      })()`);
+      if (retryQueueVisible) {
+        await saveCapture('patched-v058-adult-catalog-retry-queue-synthetic-fixture.png');
+        await win.webContents.executeJavaScript("document.querySelector('#adultCatalogRetryQueue').open = false");
+      }
+    }
+    const focusWindowRequested = process.env.LILAC_FUNCTIONAL_SHOW_WINDOW === '1';
+    if (focusWindowRequested) { win.show(); win.focus(); win.webContents.focus(); await new Promise(resolve => setTimeout(resolve, 100)); }
+    const focusWindowAvailable = focusWindowRequested && win.isVisible() && win.isFocused();
+    const catalogFocus = await win.webContents.executeJavaScript(`(() => {
+      const grid = document.querySelector('#adultCatalogGrid');
+      const original = grid.querySelector('.anime-card');
+      const workKey = original?.dataset.adultCatalogWorkKey || '';
+      const action = original?.querySelector('.heart');
+      if (!original || !workKey || !action) return { available: false };
+      const priorLibrary = state.library;
+      action.focus();
+      const focusBefore = document.activeElement === action;
+      const focusTargetBefore = { hasFocus: document.hasFocus(), tagName: action.tagName, tabIndex: action.tabIndex,
+        disabled: action.disabled, connected: action.isConnected,
+        activeTag: document.activeElement?.tagName || '', activeId: document.activeElement?.id || '',
+        rect: (() => { const box = action.getBoundingClientRect(); return { width: box.width, height: box.height }; })(),
+        display: getComputedStyle(action).display, visibility: getComputedStyle(action).visibility };
+      const libraryItem = { ...adultCatalog.items.get(workKey) };
+      state.library = [...state.library.filter(item => item.mal_id !== libraryItem.mal_id), libraryItem];
+      adultCatalog.renderRevision++;
+      renderAdultCatalog();
+      const replacement = [...grid.children].find(card => card.dataset.adultCatalogWorkKey === workKey);
+      const result = { available: true, replaced: replacement !== original,
+        focusTransferred: document.activeElement === replacement?.querySelector('.heart'), workKey,
+        focusBefore, focusTargetBefore,
+        replacementWorkKey: replacement?.dataset.adultCatalogWorkKey || '',
+        activeTag: document.activeElement?.tagName || '', activeClass: document.activeElement?.className || '',
+        activeLabel: document.activeElement?.getAttribute('aria-label') || '' };
+      state.library = priorLibrary;
+      adultCatalog.renderRevision++;
+      renderAdultCatalog();
+      return result;
+    })()`);
+    assert.equal(catalogFocus.available, true, 'the packaged catalogue card exposes a stable focus identity');
+    assert.equal(catalogFocus.replaced, true, 'a changed saved state refreshes the card');
+    if (focusWindowAvailable) {
+      assert.equal(catalogFocus.focusBefore, true,
+        `the visible Electron window accepts focus on the catalogue card action: ${JSON.stringify(catalogFocus)}`);
+      assert.equal(catalogFocus.focusTransferred, true,
+        `a library-state card replacement keeps keyboard focus on that work action: ${JSON.stringify(catalogFocus)}`);
+      console.log(`ADULT_CARD_FOCUS_TRANSFER=VERIFIED ${JSON.stringify(catalogFocus)}`);
+    } else console.log('ADULT_CARD_FOCUS_TRANSFER=NOT_TESTED; the isolated Electron window did not own native focus.');
     if (process.env.LILAC_FUNCTIONAL_EXPECT_PATCH_UI === '1') {
       assert.equal(catalogUi.state, 'warning');
       assert.equal(catalogUi.progressHidden, true, 'an idle retry queue does not show a misleading active progress bar');
@@ -1206,7 +1516,7 @@ app.whenReady().then(async () => {
     if (captureRoot) {
       const captureName = process.env.LILAC_FUNCTIONAL_VIEWPORT === 'mobile'
         ? 'patched-v058-adult-catalog-synthetic-fixture-mobile.png'
-        : 'patched-v058-adult-catalog-synthetic-fixture.png';
+        : 'patched-v058-adult-catalog-filter-layout.png';
       await saveCapture(captureName, '#adultCatalogView .catalog-filter-fields');
     }
     else await new Promise(resolve => setTimeout(resolve, 350));
@@ -1284,6 +1594,9 @@ app.whenReady().then(async () => {
           () => renderCards('#searchGrid', searchRows),
           () => void searchGrid.offsetHeight));
 
+        const adultCatalogAvailable = typeof adultCatalog !== 'undefined'
+          && typeof renderAdultCatalog === 'function' && typeof renderAdultCatalogRetryQueue === 'function';
+        if (adultCatalogAvailable) {
         adultCatalog.items = new Map(Array.from({ length: count }, (_, index) => {
           const item = makeItem(index, 'catalog-');
           item.adultCatalogManual = index % 17 === 0;
@@ -1360,11 +1673,13 @@ app.whenReady().then(async () => {
         retry[retry.length - 1].pageClickMedianMs = Number(quantile(pageSamples, .5).toFixed(3));
         retry[retry.length - 1].pageCount = adultCatalog.metadataRetryPageCount;
         retry[retry.length - 1].visibleRows = retryList.children.length;
+        }
       }
       const results = {
         viewport: { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
         search, catalog, retry,
-        renderedCardLimit: adultCatalog.displayPageSize,
+        adultCatalogAvailable: typeof adultCatalog !== 'undefined',
+        renderedCardLimit: typeof adultCatalog !== 'undefined' ? adultCatalog.displayPageSize : null,
         finalDomElementCount: document.getElementsByTagName('*').length,
         heapUsedBytes: performance.memory?.usedJSHeapSize ?? null,
         heapLimitBytes: performance.memory?.jsHeapSizeLimit ?? null
@@ -1375,15 +1690,16 @@ app.whenReady().then(async () => {
       const counts = { cycles: 30, listenerAddCalls: 0, listenerRemoveCalls: 0,
         mutationObserverCreated: 0, mutationObserverObserveCalls: 0,
         mutationObserverDisconnectCalls: 0, observedTargetsActive: 0 };
+      const main = document.querySelector('main');
       const originalAdd = EventTarget.prototype.addEventListener;
       const originalRemove = EventTarget.prototype.removeEventListener;
       const NativeMutationObserver = window.MutationObserver;
       EventTarget.prototype.addEventListener = function(type, listener, options) {
-        counts.listenerAddCalls++;
+        if (this === main && type === 'scroll') counts.listenerAddCalls++;
         return originalAdd.call(this, type, listener, options);
       };
       EventTarget.prototype.removeEventListener = function(type, listener, options) {
-        counts.listenerRemoveCalls++;
+        if (this === main && type === 'scroll') counts.listenerRemoveCalls++;
         return originalRemove.call(this, type, listener, options);
       };
       window.MutationObserver = class extends NativeMutationObserver {
@@ -1408,7 +1724,8 @@ app.whenReady().then(async () => {
         }
       };
       const search = document.querySelector('.nav[data-view="search"]');
-      const catalog = document.querySelector('.nav[data-view="adultCatalog"]');
+      const catalog = document.querySelector('.nav[data-view="adultCatalog"]')
+        || document.querySelector('.nav[data-view="home"]');
       const before = document.getElementsByTagName('*').length;
       const heapBefore = performance.memory?.usedJSHeapSize ?? null;
       let state = 'measured';
@@ -1422,7 +1739,6 @@ app.whenReady().then(async () => {
         const sorted = [...values].sort((a, b) => a - b);
         return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * q))] || 0;
       };
-      const main = document.querySelector('main');
       const nativeMainScrollTo = main?.scrollTo?.bind(main);
       if (main && nativeMainScrollTo) main.scrollTo = (...args) => {
         const began = performance.now();
@@ -1489,6 +1805,7 @@ app.whenReady().then(async () => {
         if (main && nativeMainScrollTo) main.scrollTo = nativeMainScrollTo;
       }
       counts.state = state;
+      counts.destinationView = catalog?.dataset.view || null;
       counts.elapsedMs = Number(elapsedMs.toFixed(3));
       counts.searchClickMedianMs = Number(quantile(searchClickSamples, .5).toFixed(3));
       counts.searchClickP95Ms = Number(quantile(searchClickSamples, .95).toFixed(3));
@@ -1519,7 +1836,7 @@ app.whenReady().then(async () => {
       ? Number((rendererAfter.cpu.cumulativeCPUUsage - rendererBefore.cpu.cumulativeCPUUsage).toFixed(3)) : null;
     const result = { source: asarPath, rendererBefore, renderer: renderMetrics,
       navigation: navigationMetrics, rendererAfter, cpuDeltaSeconds };
-    assert.ok(renderMetrics.catalog.every(entry => entry.visibleCards === Math.min(entry.count, renderMetrics.renderedCardLimit)),
+    if (renderMetrics.adultCatalogAvailable) assert.ok(renderMetrics.catalog.every(entry => entry.visibleCards === Math.min(entry.count, renderMetrics.renderedCardLimit)),
       'classification list renderer only materializes the current 80-item page');
     const largeCatalog = renderMetrics.catalog.find(entry => entry.count === 1000);
     assert.equal(navigationMetrics.mainScrollUnnecessarySmoothCalls, 0,
@@ -1540,12 +1857,15 @@ app.whenReady().then(async () => {
       'tab navigation does not duplicate the passive main-scroll cache listener');
     assert.equal(navigationMetrics.listenerRemoveCalls, 0,
       'the single scroll cache listener remains attached to the persistent main element');
-    assert.equal(largeCatalog?.pageCount, 13, 'the full 1,000-item catalog remains reachable across 13 pages');
-    assert.equal(largeCatalog?.nextPageCards, 80, 'next-page navigation renders the next catalog page');
-    assert.equal(largeCatalog?.filterResetPage, 0, 'changing the title filter returns to the first page');
-    assert.equal(largeCatalog?.filterResultCards, 1, 'the title filter still searches the full catalog');
+    if (renderMetrics.adultCatalogAvailable) {
+      assert.equal(largeCatalog?.pageCount, 13, 'the full 1,000-item catalog remains reachable across 13 pages');
+      assert.equal(largeCatalog?.nextPageCards, 80, 'next-page navigation renders the next catalog page');
+      assert.equal(largeCatalog?.filterResetPage, 0, 'changing the title filter returns to the first page');
+      assert.equal(largeCatalog?.filterResultCards, 1, 'the title filter still searches the full catalog');
+    }
     if (captureRoot) {
       fs.writeFileSync(path.join(captureRoot, 'electron-renderer-scaling.json'), JSON.stringify(result, null, 2), { flag: 'wx' });
+      if (supportsPatch02Metadata) {
       await win.webContents.executeJavaScript(`(() => {
         adultCatalog.items = new Map([['rean:ui-sample', { provider: 'rean', id: 'ui-sample', mal_id: 'rean:ui-sample', title: '합성 분류 화면 예시', title_korean: '합성 분류 화면 예시', title_english: 'Synthetic catalog screen sample', year: 2024, type: 'TV', score: 8.2 }]]);
         adultCatalog.metadataRetryItems = new Map(Array.from({ length: 1000 }, (_, index) => {
@@ -1563,9 +1883,70 @@ app.whenReady().then(async () => {
         switchView('adultCatalog');
       })()`);
       await saveCapture('patched-v058-adult-catalog-retry-queue-1000.png', '#adultCatalogRetryQueue');
+      }
     }
     console.log(`ELECTRON_RENDERER_SCALING=${JSON.stringify(result)}`);
   }
+
+  testStage = 'narrow-window DinoPatch settings navigation';
+  const settingsLayouts = [];
+  for (const [width, height, label] of [[430, 420, 'small'], [680, 420, 'compact'], [1200, 900, 'large']]) {
+    win.setSize(width, height);
+    const resizedWidth = await waitFor(`${label} native window resize`, () => win.webContents.executeJavaScript(`(() => {
+      const width = document.documentElement.clientWidth;
+      return width >= ${width - 40} && width <= ${width + 2} ? width : null;
+    })()`));
+    assert.ok(resizedWidth >= width - 40 && resizedWidth <= width + 2,
+      `${label} settings layout runs at the requested native window width (${resizedWidth}px)`);
+    await win.webContents.executeJavaScript(`(() => {
+      document.querySelector('[data-view="home"]')?.click();
+      const nav = document.querySelector('#settingsView .settings-nav');
+      if (nav) nav.scrollLeft = 0;
+      window.showSettingsPane('dino');
+      document.querySelector('[data-view="settings"]')?.click();
+    })()`);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const layout = await waitFor(`DinoPatch pane and selected tab in ${label} settings layout`, () => win.webContents.executeJavaScript(`(() => {
+      const nav = document.querySelector('#settingsView .settings-nav');
+      const tab = document.querySelector('#dinoPatchSettingsTab');
+      const pane = document.querySelector('#dinoPatchSettings');
+      if (!nav || !tab || !pane || pane.hidden || tab.getAttribute('aria-selected') !== 'true') return null;
+      const navBounds = nav.getBoundingClientRect(), tabBounds = tab.getBoundingClientRect();
+      const innerLeft = navBounds.left + nav.clientLeft, innerRight = innerLeft + nav.clientWidth;
+      return {
+        viewport: { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight },
+        documentWidth: document.documentElement.scrollWidth,
+        navHeight: nav.getBoundingClientRect().height,
+        navClientWidth: nav.clientWidth,
+        navScrollWidth: nav.scrollWidth,
+        navScrollLeft: nav.scrollLeft,
+        selectedTabVisible: tabBounds.left >= innerLeft - 1 && tabBounds.right <= innerRight + 1,
+        paneTop: pane.getBoundingClientRect().top,
+        paneRect: (() => { const rect = pane.getBoundingClientRect(); return { left: rect.left, top: rect.top, width: rect.width, height: rect.height }; })(),
+        paneTextLength: pane.textContent.trim().length,
+        paneDisplay: getComputedStyle(pane).display,
+        paneVisibility: getComputedStyle(pane).visibility,
+        paneOpacity: getComputedStyle(pane).opacity,
+        longestTabWidth: Math.max(...[...nav.querySelectorAll('button')].map(button => button.getBoundingClientRect().width)),
+        shortestTabHeight: Math.min(...[...nav.querySelectorAll('button')].map(button => button.getBoundingClientRect().height))
+      };
+    })()`));
+    assert.ok(layout.documentWidth <= layout.viewport.width, `${label} settings has no document-level horizontal overflow`);
+    assert.ok(layout.selectedTabVisible,
+      `${label} settings keeps the selected category visible in its navigation rail: ${JSON.stringify(layout)}`);
+    if (expectSettings44pxTargets) assert.ok(layout.shortestTabHeight >= 43.5,
+      `${label} settings keeps every primary category hit target at least 44px tall (${layout.shortestTabHeight}px)`);
+    if (width <= 680) {
+      assert.ok(layout.navHeight <= 68, `${label} settings categories fit a compact horizontal rail (${layout.navHeight}px)`);
+      assert.ok(layout.navScrollWidth > layout.navClientWidth, `${label} settings keeps overflowing categories reachable in the rail`);
+      assert.ok(layout.longestTabWidth < 300, `${label} settings tab buttons stay compact (${layout.longestTabWidth}px)`);
+      assert.ok(layout.paneTop < 240, `${label} selected settings content appears near the top (${layout.paneTop}px)`);
+    }
+    if (label === 'compact') assert.ok(layout.viewport.width >= 640 && layout.viewport.width <= 680, `renderer inner width accounts for the native window frame (${layout.viewport.width}px)`);
+    if (captureRoot) await saveCapture(`dinopatch-settings-${label}-${width}x${height}.png`, '#dinoPatchSettings');
+    settingsLayouts.push({ label, ...layout });
+  }
+  console.log(`DINO_SETTINGS_RESPONSIVE_LAYOUTS=${JSON.stringify(settingsLayouts)}`);
 
   assert.deepEqual(blockedRequests, [], `unexpected external request attempts were blocked: ${blockedRequests.join(', ')}`);
   assert.deepEqual(rendererErrors, [], `renderer console errors: ${rendererErrors.join('; ')}`);

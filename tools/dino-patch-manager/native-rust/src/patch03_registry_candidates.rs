@@ -1,0 +1,903 @@
+use super::*;
+
+#[cfg(any(test, feature = "isolated-validation-candidates"))]
+fn isolated_candidate_modules() -> Vec<&'static dyn PatchModule> {
+    static GENRE: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::genre_labels);
+    static TAGS: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::catalog_tags);
+    static HOME_DRAG: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::home_rail_drag);
+    static HISTORY_GROUPING: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::history_grouping);
+    static WEEKLY_SORT: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::weekly_schedule_sort);
+    static RELATED_WORKS: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::related_works);
+    vec![
+        &*GENRE,
+        &*TAGS,
+        &*HOME_DRAG,
+        &*HISTORY_GROUPING,
+        &*WEEKLY_SORT,
+        &*RELATED_WORKS,
+    ]
+}
+
+/// Unit tests exercise the same registry role used by the isolated developer
+/// validation binary; this registry is never the production registry.
+#[cfg(test)]
+pub(crate) fn test_requested_label_registry() -> ModuleRegistry<'static> {
+    ModuleRegistry::new_isolated_validation_candidates(isolated_candidate_modules())
+        .expect("test-only Patch 03 candidate manifests must be valid")
+}
+
+/// Developer builds may compose these modules only through the isolated
+/// validation transaction. The normal product registry remains empty.
+#[cfg(feature = "isolated-validation-candidates")]
+pub(crate) fn isolated_validation_candidate_registry() -> ModuleRegistry<'static> {
+    ModuleRegistry::new_isolated_validation_candidates(isolated_candidate_modules())
+        .expect("isolated Patch 03 candidate manifests must be valid")
+}
+
+#[cfg(any(test, feature = "isolated-validation-candidates"))]
+#[derive(Clone)]
+struct CandidateTextEdit {
+    path: &'static str,
+    anchor_key: &'static str,
+    anchor: &'static str,
+    replacement: String,
+}
+
+#[cfg(any(test, feature = "isolated-validation-candidates"))]
+struct StaticCandidateModule {
+    manifest: ModuleManifest,
+    edits: Vec<CandidateTextEdit>,
+    resources: BTreeMap<String, Vec<u8>>,
+}
+
+#[cfg(any(test, feature = "isolated-validation-candidates"))]
+fn candidate_template_constant(source: &'static str, name: &str) -> &'static str {
+    let marker = format!("const {name} = ");
+    let mut matches = source.match_indices(&marker);
+    let (start, _) = matches
+        .next()
+        .unwrap_or_else(|| panic!("candidate template constant is missing: {name}"));
+    assert!(
+        matches.next().is_none(),
+        "candidate template constant is duplicated: {name}"
+    );
+    let tail = &source[start + marker.len()..];
+    let delimiter = tail
+        .as_bytes()
+        .first()
+        .copied()
+        .unwrap_or_else(|| panic!("candidate string constant is empty: {name}"));
+    assert!(
+        delimiter == 96 || delimiter == 34 || delimiter == 39,
+        "candidate string constant uses unsupported literal byte {delimiter}: {name}"
+    );
+    let mut escaped = false;
+    let mut end = None;
+    for (index, byte) in tail.as_bytes().iter().copied().enumerate().skip(1) {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if byte == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if byte == delimiter {
+            end = Some(index);
+            break;
+        }
+    }
+    let end = end.unwrap_or_else(|| panic!("candidate string constant is unterminated: {name}"));
+    let value = &tail[1..end];
+    assert!(
+        !value.contains('\\'),
+        "candidate string constant cannot contain escapes: {name}"
+    );
+    assert!(
+        delimiter != 96 || !value.contains("${"),
+        "candidate template constant cannot contain interpolation: {name}"
+    );
+    assert!(
+        tail[end + 1..].trim_start().starts_with(';'),
+        "candidate string constant is missing its terminator: {name}"
+    );
+    value
+}
+
+#[cfg(any(test, feature = "isolated-validation-candidates"))]
+impl StaticCandidateModule {
+    fn new(
+        id: &'static str,
+        title: &'static str,
+        order: u16,
+        edits: Vec<CandidateTextEdit>,
+        resources: BTreeMap<String, Vec<u8>>,
+        purpose: &'static str,
+        reproduction_condition: &'static str,
+        specific_applicability_condition: &'static str,
+        performance_evidence: &'static str,
+        post_verification_condition: &'static str,
+        official_resolution_criteria: &'static str,
+    ) -> Self {
+        let mut changed_files = edits
+            .iter()
+            .map(|edit| edit.path.to_owned())
+            .chain(resources.keys().cloned())
+            .collect::<Vec<_>>();
+        changed_files.sort();
+        changed_files.dedup();
+        let required_anchors = edits
+            .iter()
+            .map(|edit| format!("{}:{}", edit.path, edit.anchor_key))
+            .collect();
+        let review = ModuleReview {
+            discovery_sources: vec![ModuleDiscoverySource::UserRequest],
+            discovery_reference: "WORK_STATE.md#v0.2.4-practical-patch03-candidates".into(),
+            target: title.into(),
+            purpose: purpose.into(),
+            reproduction_conditions: vec![reproduction_condition.into()],
+            changed_files,
+            applicability_conditions: vec![
+                "Unknown, missing, duplicate or already-connected host structures are rejected.".into(),
+                specific_applicability_condition.into(),
+            ],
+            performance_evidence: vec![performance_evidence.into()],
+            pre_verification: vec![
+                "The official v0.5.67 source archive SHA-256 and version are checked before source review.".into(),
+                "Every pre-change anchor must occur exactly once and every destination resource must be absent.".into(),
+            ],
+            post_verification: vec![
+                post_verification_condition.into(),
+                "This candidate remains test-only until generated ASAR and isolated transaction checks pass.".into(),
+            ],
+            official_resolution_criteria: vec![official_resolution_criteria.into()],
+            removal_restore_conditions: vec![
+                "Regenerate from the verified official source without this module and use the shared transaction to restore.".into(),
+            ],
+        };
+        Self {
+            manifest: ModuleManifest {
+                id: id.into(),
+                title: title.into(),
+                revision: 1,
+                order,
+                dependencies: Vec::new(),
+                conflicts: Vec::new(),
+                required_anchors,
+                review,
+            },
+            edits,
+            resources,
+        }
+    }
+
+    fn genre_labels() -> Self {
+        Self::new(
+            "dino.patch03.module.korean-genre-labels",
+            "장르 한글 표시",
+            10,
+            vec![
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "detail-genre-name",
+                    anchor: "escapeHtml(g.name)}</span>",
+                    replacement: "escapeHtml(window.__dinoPatch03GenreLabel(g.name))}</span>".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/weekly-schedule.js",
+                    anchor_key: "schedule-genre-list",
+                    anchor: "...item.genres.slice(0, 2)",
+                    replacement: "...item.genres.slice(0, 2).map(genre => window.__dinoPatch03GenreLabel(genre))".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "app-script-order",
+                    anchor: "<script src=\"app.js\"></script>",
+                    replacement: "<script src=\"dino-patch03-korean-genre.js\"></script>\n  <script src=\"app.js\"></script>".into(),
+                },
+            ],
+            BTreeMap::from([(
+                "src/dino-patch03-korean-genre.js".into(),
+                include_str!("../../../../patches/patch03/modules/korean-genre-labels.js")
+                    .as_bytes()
+                    .to_vec(),
+            )]),
+            "Translate known English genre labels in detail and weekly schedule UI, keeping unknown provider labels unchanged.",
+            "The fixed official v0.5.67 detail and weekly schedule display paths retain raw genre labels instead of localized labels.",
+            "Only explicitly known genre labels are translated; unknown provider labels remain unchanged.",
+            "No network request or persistent user state is added. Runtime timing and Electron resource use are not measured.",
+            "Detail and weekly-schedule labels use the helper exactly once, unknown labels remain unchanged, and the output resources are loaded before their consumers.",
+            "Exclude only after official detail and weekly-schedule outputs pass the same known-label, unknown-label, and ordering acceptance checks.",
+        )
+    }
+
+    fn catalog_tags() -> Self {
+        Self::new(
+            "dino.patch03.module.korean-catalog-tags",
+            "카탈로그 필터 태그 한글 표시",
+            20,
+            vec![
+                CandidateTextEdit {
+                    path: "electron/catalog-browser.cjs",
+                    anchor_key: "option-display-name-contract",
+                    anchor: "const option = (value, name = value) => ({ value: String(value), name: String(name) });",
+                    replacement: "const option = (value, name = value) => ({ value: String(value), name: String(name) });\nconst dinoPatch03TagLabel = require('./dino-patch03-korean-tags.cjs');".into(),
+                },
+                CandidateTextEdit {
+                    path: "electron/catalog-browser.cjs",
+                    anchor_key: "reanime-tag-facet-options",
+                    anchor: "Object.keys(data.tags || {}).sort().map(name => option(name))",
+                    replacement: "Object.keys(data.tags || {}).sort((a, b) => dinoPatch03TagLabel(a).localeCompare(dinoPatch03TagLabel(b), 'ko') || a.localeCompare(b)).map(name => option(name, dinoPatch03TagLabel(name)))".into(),
+                },
+            ],
+            BTreeMap::from([(
+                "electron/dino-patch03-korean-tags.cjs".into(),
+                include_str!("../../../../patches/patch03/modules/korean-catalog-tags.js")
+                    .as_bytes()
+                    .to_vec(),
+            )]),
+            "Translate known catalog tag display names and sort by Korean labels while preserving raw filter values.",
+            "The fixed official v0.5.67 RE:Anime tag facets display and sort raw English labels.",
+            "Only explicitly known tag labels are translated; unknown labels and the raw filter values remain unchanged.",
+            "No network request, persistent user state, or per-card listener is added. Runtime timing and Electron resource use are not measured.",
+            "Tag option display names are localized and sorted by Korean labels while option values keep their raw source identifiers.",
+            "Exclude only after official catalog tag display names and ordering pass the same known-label, unknown-label, and raw-value acceptance checks.",
+        )
+    }
+
+    fn home_rail_drag() -> Self {
+        let candidate_source =
+            include_str!("../../../../patches/patch03/modules/home-rail-drag.candidate.cjs");
+        Self::new(
+            "dino.patch03.module.home-rail-drag-hover-scope",
+            "홈 가로 목록 드래그 이동",
+            30,
+            vec![
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "home-card-hover-request-scope",
+                    anchor: candidate_template_constant(candidate_source, "ARTWORK_ANCHOR"),
+                    replacement: candidate_template_constant(candidate_source, "ARTWORK_REPLACEMENT").into(),
+                },
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "home-provider-detail-hover-request-scope",
+                    anchor: candidate_template_constant(candidate_source, "PROVIDER_HOVER_ANCHOR"),
+                    replacement: candidate_template_constant(candidate_source, "PROVIDER_HOVER_REPLACEMENT").into(),
+                },
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "home-drag-helper-script-order",
+                    anchor: "<script src=\"app.js\"></script>",
+                    replacement: "<script src=\"dino-patch03-home-rail-drag.js\"></script>\n  <script src=\"app.js\"></script>".into(),
+                },
+            ],
+            BTreeMap::from([(
+                "src/dino-patch03-home-rail-drag.js".into(),
+                include_str!("../../../../patches/patch03/modules/home-rail-drag.js")
+                    .as_bytes()
+                    .to_vec(),
+            )]),
+            "Allow mouse dragging of overflowing home poster rails and avoid hover-only artwork/detail requests while the pointer sweeps across cards.",
+            "The official card pointerenter path schedules artwork and provider-detail work while a mouse moves across a horizontally overflowing home poster rail.",
+            "Only a primary left mouse gesture on an overflowing poster rail can drag; focus, controls, vertical page scrolling, and ordinary card clicks retain their existing paths.",
+            "No extra request is added by dragging; the active card's pending hover work is cancelled in O(1), and each subsequently entered card is cancelled through a WeakMap lookup. Drag start does not enumerate the rail; Electron measurements are not available.",
+            "A drag cancels pending artwork and provider-detail callbacks, moves only the selected rail, and a deliberate hover after release still runs the existing callbacks.",
+            "Exclude only if the official home rail supports equivalent pointer dragging and its card hover path avoids sweep-triggered requests under the same interaction checks.",
+        )
+    }
+
+    fn history_grouping() -> Self {
+        Self::new(
+            "dino.patch03.module.history-group-by-work",
+            "시청 기록 작품별 묶기",
+            40,
+            vec![
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "history-list-render-hook",
+                    anchor: "}));updateHistorySelectionBar();$('#historyCount').textContent=",
+                    replacement: "}));window.__dinoPatch03HistoryGroups?.render(list,state.history,historySelection.active);window.__dinoPatch03HistoryGroups?.setRerender(renderHistory);updateHistorySelectionBar();$('#historyCount').textContent=".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "history-group-control",
+                    anchor: "<button id=\"selectHistory\" class=\"text-btn\">선택</button>",
+                    replacement: "<button id=\"selectHistory\" class=\"text-btn\">선택</button><button id=\"dinoHistoryGroupToggle\" type=\"button\" class=\"text-btn\" aria-pressed=\"false\">작품별 묶기</button>".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "history-group-resource-order",
+                    anchor: "<script src=\"app.js\"></script>",
+                    replacement: "<link rel=\"stylesheet\" href=\"dino-patch03-history-groups.css\">\n  <script src=\"dino-patch03-history-groups.js\"></script>\n  <script src=\"app.js\"></script>".into(),
+                },
+            ],
+            BTreeMap::from([
+                (
+                    "src/dino-patch03-history-groups.js".into(),
+                    include_str!("../../../../patches/patch03/modules/history-grouping.js")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+                (
+                    "src/dino-patch03-history-groups.css".into(),
+                    include_str!("../../../../patches/patch03/modules/history-grouping.css")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+            ]),
+            "Add opt-in grouped watch-history cards by a validated AniList/MAL work key across providers, or by exact provider-local work ID, plus available season, year, and format identity; keep the latest episode visible and older records individually playable.",
+            "The original history renderer creates one card for every episode record and has no opt-in per-work collapsed view.",
+            "Only records with the same validated anilist:<positive-id> or mal:<positive-id> key, or the same non-empty provider-local work ID, plus matching normalized season/year/format fields are grouped; title-only and conflicting external identities stay separate and bulk selection returns to individual cards.",
+            "No history item is rewritten, deleted, or rekeyed; the view groups existing card nodes and a separate preference flag only. DOM render cost and Electron memory use are not measured.",
+            "The latest existing episode card remains visible, older existing cards expand in source order, same provider IDs with different season/year/format remain separate, and the original history array is untouched by rendering.",
+            "Exclude only after official history grouping preserves each synced record, distinguishes provider IDs and same-ID season/year/format variants, and retains an equally direct per-episode view under the same checks.",
+        )
+    }
+
+    fn weekly_schedule_sort() -> Self {
+        Self::new(
+            "dino.patch03.module.weekly-schedule-sort",
+            "요일별 방영표 정렬",
+            50,
+            vec![
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "weekly-schedule-sort-control",
+                    anchor: "<button id=\"scheduleToday\" type=\"button\">오늘</button>",
+                    replacement: "<label class=\"schedule-sort\"><span>정렬</span><select id=\"dinoPatch03ScheduleSort\" aria-label=\"방영표 정렬\" aria-describedby=\"dinoPatch03ScheduleSortStatus\"><option value=\"default\">기본 순서</option><option value=\"time\">방영 시간순</option><option value=\"episode\">회차 번호순</option><option value=\"popularity\">인기 정보순</option><option value=\"score\">평점순</option><option value=\"uploaded\">최신 업로드순</option></select><small id=\"dinoPatch03ScheduleSortStatus\" role=\"status\" aria-live=\"polite\"></small></label><button id=\"scheduleToday\" type=\"button\">오늘</button>".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "weekly-schedule-sort-resource-order",
+                    anchor: "<script src=\"weekly-schedule.js\"></script>",
+                    replacement: "<link rel=\"stylesheet\" href=\"dino-patch03-weekly-sort.css\">\n  <script src=\"dino-patch03-weekly-sort.js\"></script>\n  <script src=\"weekly-schedule.js\"></script>".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/weekly-schedule.js",
+                    anchor_key: "weekly-schedule-sort-clear",
+                    anchor: "selected = index; expanded = false; items = []; const token = ++request;",
+                    replacement: "selected = index; expanded = false; items = []; window.__dinoPatch03WeeklySort?.update(items, false); const token = ++request;".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/weekly-schedule.js",
+                    anchor_key: "weekly-schedule-sort-render",
+                    anchor: "function render() {\n    rail.replaceChildren(...(expanded ? items : items.slice(0, 6)).map(item => {",
+                    replacement: "function render() {\n    const sortedItems = window.__dinoPatch03WeeklySort?.sort(items) || items;\n    rail.replaceChildren(...(expanded ? sortedItems : sortedItems.slice(0, 6)).map(item => {".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/weekly-schedule.js",
+                    anchor_key: "weekly-schedule-sort-availability",
+                    anchor: "items = result.items; timed = result.timed;",
+                    replacement: "items = result.items; timed = result.timed; window.__dinoPatch03WeeklySort?.update(items, timed);".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/weekly-schedule.js",
+                    anchor_key: "weekly-schedule-sort-controller",
+                    anchor: "more.onclick = () => { expanded = !expanded; render(); };",
+                    replacement: "more.onclick = () => { expanded = !expanded; render(); };\n  window.LilacWeeklySchedule = { refresh: () => select(selected), select: index => select(index), setSort: mode => { const accepted = window.__dinoPatch03WeeklySort?.setMode(mode); if (accepted) render(); return Boolean(accepted); }, today: () => select((today.getUTCDay() + 6) % 7) };".into(),
+                },
+            ],
+            BTreeMap::from([
+                (
+                    "src/dino-patch03-weekly-sort.js".into(),
+                    include_str!("../../../../patches/patch03/modules/weekly-schedule-sort.js")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+                (
+                    "src/dino-patch03-weekly-sort.css".into(),
+                    include_str!("../../../../patches/patch03/modules/weekly-schedule-sort.css")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+            ]),
+            "Add opt-in weekly schedule sort modes for time, episode number, available popularity or score values, and explicit upload timestamps without adding requests or changing provider payloads.",
+            "The weekly schedule keeps provider order and exposes no sort choice, even when normalized schedule items already carry comparable time or score information.",
+            "Each non-default mode is enabled only when the currently loaded provider response supplies the required field; unknown data stays in original order and is not inferred from title or airing date.",
+            "Sorting uses only the already loaded in-memory schedule array and a namespaced preference value; no IPC, network request, media state, or existing schedule cache is changed.",
+            "Supported fields sort in the requested direction with stable ties and unknown entries last; switching to a provider response without that field disables the mode and shows the default order without overwriting the saved preference.",
+            "Exclude only when the official schedule provides equivalent field-aware sorting with stable ties, unavailable data disabled, unchanged request count, and preserved provider order for unknown fields.",
+        )
+    }
+
+    fn related_works() -> Self {
+        Self::new(
+            "dino.patch03.module.related-works-navigation",
+            "후속·관련 작품 탐색",
+            60,
+            vec![
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "related-work-labels",
+                    anchor: "function relationLabel(value=''){return String(value).replace(/_/g,' ').toLowerCase().replace(/^./,c=>c.toUpperCase())}",
+                    replacement: "function relationLabel(value=''){return window.__dinoPatch03RelatedWorks?.label(value)||String(value).replace(/_/g,' ').toLowerCase().replace(/^./,c=>c.toUpperCase())}".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "related-work-group-order",
+                    anchor: "function renderRelated(groups){\n  const block=$('#relatedBlock'),tabs=$('#detailContent .detail-tabs');if(!block||!groups.length)return;",
+                    replacement: "function renderRelated(groups){\n  groups=window.__dinoPatch03RelatedWorks?.prepare(groups)||groups;\n  const block=$('#relatedBlock'),tabs=$('#detailContent .detail-tabs');if(!block||!groups.length)return;block.classList.add('dino-patch03-related-works');".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "related-work-card-type",
+                    anchor: "block.replaceChildren(...groups.map(group=>{const el=document.createElement('div');el.className='related-group';el.innerHTML=",
+                    replacement: "block.replaceChildren(...groups.map(group=>{const el=document.createElement('div');el.className='related-group';if(group.relationType)el.dataset.relationType=group.relationType;el.innerHTML=".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "related-work-resource-order",
+                    anchor: "<script src=\"app.js\"></script>",
+                    replacement: "<link rel=\"stylesheet\" href=\"dino-patch03-related-works.css\">\n  <script src=\"dino-patch03-related-works.js\"></script>\n  <script src=\"app.js\"></script>".into(),
+                },
+            ],
+            BTreeMap::from([
+                (
+                    "src/dino-patch03-related-works.js".into(),
+                    include_str!("../../../../patches/patch03/modules/related-works.js")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+                (
+                    "src/dino-patch03-related-works.css".into(),
+                    include_str!("../../../../patches/patch03/modules/related-works.css")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+            ]),
+            "Improve the existing verified related-work view with Korean relation labels, sequel-first grouping, stable-ID duplicate removal, and a compact responsive rail without new lookups or playback changes.",
+            "The fixed official detail view groups provider related-work items in provider order and renders raw relation names such as SEQUEL and PREQUEL in English.",
+            "Only explicit relation types and stable AniList, MAL, or provider-local IDs are used; unknown relation names and title-only items are preserved.",
+            "The module adds no IPC, network request, persistent user data, or background work; DOM layout and Electron resource use are not measured.",
+            "Verified relation types appear in stable priority order, duplicate stable IDs are removed only within their group, ambiguous title-only items remain, and the original source arrays are unchanged.",
+            "Exclude only after the official detail screen provides equivalent Korean labels, stable sequel-first relation grouping, duplicate handling, and narrow-window layout without extra requests.",
+        )
+    }
+
+    fn replace_unique(text: &str, edit: &CandidateTextEdit) -> Result<String, String> {
+        let host_anchor = if text.contains("\r\n") {
+            edit.anchor.replace('\n', "\r\n")
+        } else {
+            edit.anchor.to_owned()
+        };
+        if text.matches(host_anchor.as_str()).count() != 1 {
+            return Err(format!(
+                "{}: reviewed host anchor is missing or duplicated",
+                edit.path
+            ));
+        }
+        let replacement = Self::host_replacement(text, edit);
+        Ok(text.replacen(host_anchor.as_str(), &replacement, 1))
+    }
+
+    fn host_replacement(text: &str, edit: &CandidateTextEdit) -> String {
+        if text.contains("\r\n") {
+            edit.replacement.replace('\n', "\r\n")
+        } else {
+            edit.replacement.to_owned()
+        }
+    }
+}
+
+#[cfg(any(test, feature = "isolated-validation-candidates"))]
+impl PatchModule for StaticCandidateModule {
+    fn manifest(&self) -> &ModuleManifest {
+        &self.manifest
+    }
+
+    fn file_scope(&self) -> Vec<String> {
+        self.manifest.review.changed_files.clone()
+    }
+
+    fn inspect_source(&self, source: &ModuleArtifact) -> ModuleEvidence {
+        let mut evidence = ModuleEvidence {
+            source_structure_inspected: true,
+            ..ModuleEvidence::default()
+        };
+        let mut all_unique = true;
+        for (edit, anchor_id) in self.edits.iter().zip(&self.manifest.required_anchors) {
+            let count = source
+                .files
+                .get(edit.path)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .map_or(0, |text| {
+                    if text.contains("\r\n") {
+                        let host_anchor = edit.anchor.replace('\n', "\r\n");
+                        text.matches(host_anchor.as_str()).count()
+                    } else {
+                        text.matches(edit.anchor).count()
+                    }
+                });
+            evidence.anchor_occurrences.insert(anchor_id.clone(), count);
+            all_unique &= count == 1;
+        }
+        let resources_absent = self
+            .resources
+            .keys()
+            .all(|path| !source.files.contains_key(path));
+        evidence.issue_reproduced = all_unique && resources_absent;
+        evidence
+    }
+
+    fn preview(&self, source: &ModuleArtifact) -> Result<ModuleArtifact, String> {
+        if !self.inspect_source(source).issue_reproduced {
+            return Err(
+                "candidate requires exact, unique reviewed anchors and absent resources".into(),
+            );
+        }
+        let mut candidate = source.clone();
+        for edit in &self.edits {
+            let bytes = candidate
+                .files
+                .get(edit.path)
+                .ok_or_else(|| format!("candidate source is missing: {}", edit.path))?;
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| format!("candidate source is not UTF-8: {}", edit.path))?;
+            let replacement = Self::replace_unique(text, edit)?.into_bytes();
+            candidate.files.insert(edit.path.into(), replacement);
+        }
+        for (path, bytes) in &self.resources {
+            if candidate
+                .files
+                .insert(path.clone(), bytes.clone())
+                .is_some()
+            {
+                return Err(format!("candidate resource already exists: {path}"));
+            }
+        }
+        Ok(candidate)
+    }
+
+    fn verify(&self, candidate: &ModuleArtifact) -> Result<(), String> {
+        for edit in &self.edits {
+            let text = candidate
+                .files
+                .get(edit.path)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .ok_or_else(|| format!("candidate output is missing or invalid: {}", edit.path))?;
+            let expected = Self::host_replacement(text, edit);
+            if text.matches(expected.as_str()).count() != 1 {
+                return Err(format!(
+                    "candidate replacement is missing or duplicated: {}",
+                    edit.path
+                ));
+            }
+        }
+        for (path, expected) in &self.resources {
+            if candidate.files.get(path) != Some(expected) {
+                return Err(format!("candidate runtime resource is not exact: {path}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidate_constants_accept_plain_quoted_and_multiline_template_literals() {
+        const SOURCE: &str = r#"const QUOTED = "quoted anchor";
+const TEMPLATE = `first
+second`;"#;
+        assert_eq!(
+            candidate_template_constant(SOURCE, "QUOTED"),
+            "quoted anchor"
+        );
+        assert_eq!(
+            candidate_template_constant(SOURCE, "TEMPLATE"),
+            "first\nsecond"
+        );
+    }
+
+    fn requested_label_source() -> ModuleArtifact {
+        ModuleArtifact {
+            files: BTreeMap::from([
+                (
+                    "src/app.js".into(),
+                    b"const detail = `<span>${escapeHtml(g.name)}</span>`;\nfor(const type of ['pointerenter','focus'])el.addEventListener(type,()=>readyArtwork(a),{once:true});\nif(/^(animenosub|reanime|miruro|ohli24|linkani):/.test(String(a.mal_id))){\n    let rest=0;const ask=()=>{clearTimeout(rest);rest=setTimeout(()=>{rest=-1;window.lilac.providerDetail(a).catch(()=>{})},120)};\n    el.addEventListener('pointerenter',()=>{if(rest!==-1)ask()});el.addEventListener('focus',()=>{if(rest!==-1)ask()});el.addEventListener('pointerleave',()=>{if(rest!==-1)clearTimeout(rest)});\n  }\n}));updateHistorySelectionBar();$('#historyCount').textContent=".to_vec(),
+                ),
+                (
+                    "src/weekly-schedule.js".into(),
+                    b"const meta = [...item.genres.slice(0, 2)];\nfunction render() {\n    rail.replaceChildren(...(expanded ? items : items.slice(0, 6)).map(item => {\n      return item;\n    }));\n  }\nasync function select(index) {\n    selected = index; expanded = false; items = []; const token = ++request;\n    items = result.items; timed = result.timed;\n  }\nmore.onclick = () => { expanded = !expanded; render(); };".to_vec(),
+                ),
+                (
+                    "src/index.html".into(),
+                    "<button id=\"selectHistory\" class=\"text-btn\">선택</button><button id=\"scheduleToday\" type=\"button\">오늘</button>\n<script src=\"app.js\"></script>\n<script src=\"weekly-schedule.js\"></script>"
+                        .as_bytes()
+                        .to_vec(),
+                ),
+                (
+                    "electron/catalog-browser.cjs".into(),
+                    b"const option = (value, name = value) => ({ value: String(value), name: String(name) });\nObject.keys(data.tags || {}).sort().map(name => option(name))".to_vec(),
+                ),
+            ]),
+        }
+    }
+
+    #[test]
+    fn requested_candidates_use_the_validation_registry_and_prepare_independently() {
+        const GENRE_ID: &str = "dino.patch03.module.korean-genre-labels";
+        const TAGS_ID: &str = "dino.patch03.module.korean-catalog-tags";
+        const HOME_DRAG_ID: &str = "dino.patch03.module.home-rail-drag-hover-scope";
+        const HISTORY_ID: &str = "dino.patch03.module.history-group-by-work";
+        const WEEKLY_SORT_ID: &str = "dino.patch03.module.weekly-schedule-sort";
+        const RELATED_WORKS_ID: &str = "dino.patch03.module.related-works-navigation";
+        assert_eq!(production_registry().module_count(), 0);
+
+        let registry = test_requested_label_registry();
+        assert_eq!(registry.module_count(), 6);
+        assert_eq!(
+            registry.status_json()["status"],
+            "VALIDATION_CANDIDATES_ONLY"
+        );
+        assert_eq!(registry.status_json()["newInstallEnabled"], false);
+        assert_eq!(
+            registry.status_json()["managerModuleSelectionAvailable"],
+            false
+        );
+        assert_eq!(
+            registry.status_json()["isolatedValidationApplyAvailable"],
+            true
+        );
+        let mut source = requested_label_source();
+        source.files.get_mut("src/app.js").unwrap().extend_from_slice(
+            b"\nfunction relationLabel(value=''){return String(value).replace(/_/g,' ').toLowerCase().replace(/^./,c=>c.toUpperCase())}\nfunction renderRelated(groups){\n  const block=$('#relatedBlock'),tabs=$('#detailContent .detail-tabs');if(!block||!groups.length)return;\n  block.replaceChildren(...groups.map(group=>{const el=document.createElement('div');el.className='related-group';el.innerHTML=\n  tabs.classList.remove('hidden');\n}",
+        );
+        let evidence = registry.evidence_for_source(&source, None);
+        let inspections = registry.inspect(&evidence);
+        assert_eq!(inspections.len(), 6);
+        assert!(inspections
+            .iter()
+            .all(|item| item.status == ModuleStatus::Needed));
+
+        for id in [
+            GENRE_ID,
+            TAGS_ID,
+            HOME_DRAG_ID,
+            HISTORY_ID,
+            WEEKLY_SORT_ID,
+            RELATED_WORKS_ID,
+        ] {
+            let selected = BTreeSet::from([id.to_owned()]);
+            let prepared = registry
+                .prepare(&source, &selected, &BTreeMap::new(), None)
+                .expect("an exact candidate anchor set should prepare");
+            assert_eq!(prepared.ordered_ids, vec![id.to_owned()]);
+            assert_eq!(prepared.ledger.records.len(), 1);
+            if id == GENRE_ID {
+                assert_ne!(
+                    prepared.artifact.files["src/app.js"],
+                    source.files["src/app.js"]
+                );
+                assert!(prepared
+                    .artifact
+                    .files
+                    .contains_key("src/dino-patch03-korean-genre.js"));
+                assert!(
+                    String::from_utf8(prepared.artifact.files["src/app.js"].clone())
+                        .unwrap()
+                        .contains("window.__dinoPatch03GenreLabel(g.name)")
+                );
+                assert!(!prepared
+                    .artifact
+                    .files
+                    .contains_key("electron/dino-patch03-korean-tags.cjs"));
+            } else if id == TAGS_ID {
+                assert_eq!(
+                    prepared.artifact.files["src/app.js"],
+                    source.files["src/app.js"]
+                );
+                assert!(prepared
+                    .artifact
+                    .files
+                    .contains_key("electron/dino-patch03-korean-tags.cjs"));
+                let browser = String::from_utf8(
+                    prepared.artifact.files["electron/catalog-browser.cjs"].clone(),
+                )
+                .unwrap();
+                assert!(browser.contains("option(name, dinoPatch03TagLabel(name))"));
+                assert!(browser.contains("localeCompare(dinoPatch03TagLabel(b), 'ko')"));
+                assert!(!prepared
+                    .artifact
+                    .files
+                    .contains_key("src/dino-patch03-korean-genre.js"));
+            } else if id == HOME_DRAG_ID {
+                let app = String::from_utf8(prepared.artifact.files["src/app.js"].clone()).unwrap();
+                let html =
+                    String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
+                assert!(app.contains(
+                    "el.closest('.poster-rail') ? window.__dinoPatch03HomeRailDrag : null"
+                ));
+                assert!(app.contains("if (!dinoHomeRailDrag) {"));
+                assert!(app.contains("registerCard(el, cancelHomeHover)"));
+                assert!(app.contains("if(!dinoHomeRailDrag.shouldSuppressHoverRequests())window.lilac.providerDetail(a).catch(()=>{})"));
+                assert!(app.contains("providerRest=0"));
+                assert!(html.contains("dino-patch03-home-rail-drag.js"));
+                assert!(prepared
+                    .artifact
+                    .files
+                    .contains_key("src/dino-patch03-home-rail-drag.js"));
+                assert!(!prepared
+                    .artifact
+                    .files
+                    .contains_key("src/dino-patch03-korean-genre.js"));
+            } else if id == HISTORY_ID {
+                let app = String::from_utf8(prepared.artifact.files["src/app.js"].clone()).unwrap();
+                let html =
+                    String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
+                assert!(app.contains("window.__dinoPatch03HistoryGroups?.render(list,state.history,historySelection.active)"));
+                assert!(html.contains("id=\"dinoHistoryGroupToggle\""));
+                assert!(html.contains("dino-patch03-history-groups.css"));
+                assert!(prepared
+                    .artifact
+                    .files
+                    .contains_key("src/dino-patch03-history-groups.js"));
+                assert!(prepared
+                    .artifact
+                    .files
+                    .contains_key("src/dino-patch03-history-groups.css"));
+            } else if id == WEEKLY_SORT_ID {
+                let schedule =
+                    String::from_utf8(prepared.artifact.files["src/weekly-schedule.js"].clone())
+                        .unwrap();
+                let html =
+                    String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
+                assert!(schedule.contains("window.__dinoPatch03WeeklySort?.sort(items)"));
+                assert!(schedule.contains("window.__dinoPatch03WeeklySort?.update(items, timed)"));
+                assert!(html.contains("id=\"dinoPatch03ScheduleSort\""));
+                assert!(prepared
+                    .artifact
+                    .files
+                    .contains_key("src/dino-patch03-weekly-sort.js"));
+                assert!(prepared
+                    .artifact
+                    .files
+                    .contains_key("src/dino-patch03-weekly-sort.css"));
+            } else {
+                let app = String::from_utf8(prepared.artifact.files["src/app.js"].clone()).unwrap();
+                let html =
+                    String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
+                assert!(app.contains("window.__dinoPatch03RelatedWorks?.prepare(groups)"));
+                assert!(app.contains("dataset.relationType=group.relationType"));
+                assert!(html.contains("dino-patch03-related-works.css"));
+                assert!(prepared
+                    .artifact
+                    .files
+                    .contains_key("src/dino-patch03-related-works.js"));
+                assert!(prepared
+                    .artifact
+                    .files
+                    .contains_key("src/dino-patch03-related-works.css"));
+            }
+        }
+
+        let selected = BTreeSet::from([
+            GENRE_ID.to_owned(),
+            TAGS_ID.to_owned(),
+            HOME_DRAG_ID.to_owned(),
+            HISTORY_ID.to_owned(),
+            WEEKLY_SORT_ID.to_owned(),
+            RELATED_WORKS_ID.to_owned(),
+        ]);
+        let prepared = registry
+            .prepare(&source, &selected, &BTreeMap::new(), None)
+            .expect("independent Patch 03 candidates should compose");
+        assert_eq!(prepared.ledger.records.len(), 6);
+        let html = String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
+        assert_eq!(html.matches("dino-patch03-korean-genre.js").count(), 1);
+        assert!(prepared
+            .artifact
+            .files
+            .contains_key("electron/dino-patch03-korean-tags.cjs"));
+        assert!(prepared
+            .artifact
+            .files
+            .contains_key("src/dino-patch03-home-rail-drag.js"));
+        assert!(prepared
+            .artifact
+            .files
+            .contains_key("src/dino-patch03-history-groups.js"));
+        assert!(prepared
+            .artifact
+            .files
+            .contains_key("src/dino-patch03-weekly-sort.js"));
+        assert!(prepared
+            .artifact
+            .files
+            .contains_key("src/dino-patch03-related-works.js"));
+        assert!(prepared
+            .artifact
+            .files
+            .contains_key("src/dino-patch03-related-works.css"));
+    }
+
+    #[test]
+    fn requested_korean_label_candidates_reject_unknown_or_duplicate_host_anchors() {
+        const GENRE_ID: &str = "dino.patch03.module.korean-genre-labels";
+        const TAGS_ID: &str = "dino.patch03.module.korean-catalog-tags";
+        let registry = test_requested_label_registry();
+        let selected = BTreeSet::from([GENRE_ID.to_owned()]);
+        let mut unknown = requested_label_source();
+        unknown.files.insert(
+            "src/app.js".into(),
+            b"const detail = `<span>${g.name}</span>`;".to_vec(),
+        );
+        let evidence = registry.evidence_for_source(&unknown, None);
+        assert_eq!(
+            registry
+                .inspect(&evidence)
+                .iter()
+                .find(|item| item.module_id == GENRE_ID)
+                .unwrap()
+                .status,
+            ModuleStatus::Incompatible
+        );
+        assert!(registry
+            .prepare(&unknown, &selected, &BTreeMap::new(), None)
+            .is_err());
+
+        let selected_tags = BTreeSet::from([TAGS_ID.to_owned()]);
+        let mut duplicate = requested_label_source();
+        let tags =
+            String::from_utf8(duplicate.files["electron/catalog-browser.cjs"].clone()).unwrap();
+        duplicate.files.insert(
+            "electron/catalog-browser.cjs".into(),
+            format!("{tags}\nObject.keys(data.tags || {{}}).sort().map(name => option(name))")
+                .into_bytes(),
+        );
+        let evidence = registry.evidence_for_source(&duplicate, None);
+        assert_eq!(
+            registry
+                .inspect(&evidence)
+                .iter()
+                .find(|item| item.module_id == TAGS_ID)
+                .unwrap()
+                .status,
+            ModuleStatus::Incompatible
+        );
+        assert!(registry
+            .prepare(&duplicate, &selected_tags, &BTreeMap::new(), None)
+            .is_err());
+    }
+
+    #[test]
+    fn requested_korean_label_candidates_preserve_crlf_host_line_endings() {
+        let registry = test_requested_label_registry();
+        let source = requested_label_source();
+        let source = ModuleArtifact {
+            files: source
+                .files
+                .into_iter()
+                .map(|(path, bytes)| {
+                    let text = String::from_utf8(bytes).unwrap();
+                    (path, text.replace('\n', "\r\n").into_bytes())
+                })
+                .collect(),
+        };
+        let selected = BTreeSet::from([
+            "dino.patch03.module.korean-genre-labels".to_owned(),
+            "dino.patch03.module.korean-catalog-tags".to_owned(),
+        ]);
+        let prepared = registry
+            .prepare(&source, &selected, &BTreeMap::new(), None)
+            .expect("a CRLF host should keep CRLF replacements and verify");
+        for path in [
+            "src/index.html",
+            "src/app.js",
+            "electron/catalog-browser.cjs",
+        ] {
+            let text = String::from_utf8(prepared.artifact.files[path].clone()).unwrap();
+            assert!(text.contains("\r\n"));
+            assert!(!text.replace("\r\n", "").contains('\n'));
+        }
+    }
+}

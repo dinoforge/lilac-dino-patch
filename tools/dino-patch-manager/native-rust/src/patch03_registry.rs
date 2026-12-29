@@ -289,14 +289,22 @@ pub trait ModulePersistence {
     ) -> Result<(), String>;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModuleRegistryScope {
+    Operational,
+    IsolatedValidationOnly,
+}
+
 pub struct ModuleRegistry<'a> {
     modules: BTreeMap<String, &'a dyn PatchModule>,
+    scope: ModuleRegistryScope,
 }
 
 impl<'a> ModuleRegistry<'a> {
     pub fn empty() -> Self {
         Self {
             modules: BTreeMap::new(),
+            scope: ModuleRegistryScope::Operational,
         }
     }
 
@@ -347,6 +355,15 @@ impl<'a> ModuleRegistry<'a> {
                 )));
             }
         }
+        Ok(registry)
+    }
+
+    #[cfg(any(test, feature = "isolated-validation-candidates"))]
+    pub(crate) fn new_isolated_validation_candidates(
+        modules: Vec<&'a dyn PatchModule>,
+    ) -> Result<Self, ModuleError> {
+        let mut registry = Self::new(modules)?;
+        registry.scope = ModuleRegistryScope::IsolatedValidationOnly;
         Ok(registry)
     }
 
@@ -410,14 +427,18 @@ impl<'a> ModuleRegistry<'a> {
     }
 
     pub fn status_label(&self) -> &'static str {
+        if self.scope == ModuleRegistryScope::IsolatedValidationOnly {
+            return "03 개발 검증 후보 · 설치 승인 전";
+        }
         if self.modules.is_empty() {
-            "03 검증 모듈 없음 · 기존 Flix 기록 보존"
+            "03 · 수정 모듈 없음 · NOT_REQUIRED"
         } else {
             "03 검증 모듈 등록됨 · 설치 상태 검사 필요"
         }
     }
 
     pub fn status_json(&self) -> Value {
+        let isolated_validation_only = self.scope == ModuleRegistryScope::IsolatedValidationOnly;
         let registered_modules = self
             .modules
             .iter()
@@ -449,15 +470,22 @@ impl<'a> ModuleRegistry<'a> {
             })
             .collect::<Vec<_>>();
         json!({
-            "status": if self.modules.is_empty() { "NOT_REQUIRED" } else { "VERIFIED_FIX_MODULES_REGISTERED" },
-            "registrationScope": "USER_REQUESTS_AND_REPRODUCED_OFFICIAL_DEFECTS",
+            "status": if isolated_validation_only { "VALIDATION_CANDIDATES_ONLY" } else if self.modules.is_empty() { "NOT_REQUIRED" } else { "VERIFIED_FIX_MODULES_REGISTERED" },
+            "registrationScope": if isolated_validation_only { "ISOLATED_VALIDATION_ONLY" } else { "USER_REQUESTED_FIXES_ONLY" },
             "registeredModuleCount": self.modules.len(),
             "registeredModules": registered_modules,
-            "newInstallEnabled": true,
-            "newInstallPolicy": "STRUCTURE_AND_MODULE_LEDGER_CHECKED",
+            "newInstallEnabled": !isolated_validation_only && !self.modules.is_empty(),
+            "newInstallPolicy": if isolated_validation_only {
+                "ISOLATED_CANDIDATE_CHECKS_ONLY"
+            } else if self.modules.is_empty() {
+                "NO_REGISTERED_USER_REQUESTED_MODULES"
+            } else {
+                "STRUCTURE_AND_MODULE_LEDGER_CHECKED"
+            },
             "sharedTransactionPathImplemented": true,
-            "managerModuleSelectionAvailable": true,
-            "commandLineModuleSelectionAvailable": true,
+            "managerModuleSelectionAvailable": !isolated_validation_only && !self.modules.is_empty(),
+            "commandLineModuleSelectionAvailable": !isolated_validation_only && !self.modules.is_empty(),
+            "isolatedValidationApplyAvailable": isolated_validation_only,
             "storageNamespace": STORAGE_NAMESPACE,
             "legacyFlixRecords": "PRESERVED_SEPARATELY"
         })
@@ -882,29 +910,63 @@ impl Default for ModuleRegistry<'_> {
     }
 }
 
-/// Verified official-app fixes use their own ledger namespace and never
-/// create or alter historical Flix PatchId records.
+/// Production Patch 03 is intentionally empty until a directly requested
+/// module has passed its review and validation gates. Legacy Flix records
+/// remain handled by the separate compatibility path.
 pub fn production_registry() -> ModuleRegistry<'static> {
+    ModuleRegistry::empty()
+}
+
+#[cfg(any(test, feature = "isolated-validation-candidates"))]
+#[path = "patch03_registry_candidates.rs"]
+mod requested_label_candidates;
+
+#[cfg(test)]
+pub(crate) fn test_requested_label_registry() -> ModuleRegistry<'static> {
+    requested_label_candidates::test_requested_label_registry()
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+pub(crate) fn isolated_validation_candidate_registry() -> ModuleRegistry<'static> {
+    requested_label_candidates::isolated_validation_candidate_registry()
+}
+
+/// The remote-focus candidate was discovered during code review rather than
+/// requested by the user. Keep its verified implementation available to
+/// regression/E2E tests without exposing it as an operating Patch 03 module.
+#[cfg(test)]
+pub(crate) fn test_remote_focus_registry() -> ModuleRegistry<'static> {
     static REMOTE_FOCUS_MODULE: std::sync::LazyLock<RemoteFocusBatchModule> =
         std::sync::LazyLock::new(RemoteFocusBatchModule::new);
     ModuleRegistry::new(vec![&*REMOTE_FOCUS_MODULE])
         .expect("built-in Patch 03 module manifest must be valid")
 }
 
+#[cfg(test)]
 const REMOTE_FOCUS_MODULE_ID: &str = "dino.patch03.module.remote-focus-mutation-scope";
+#[cfg(test)]
 const REMOTE_FOCUS_FILE: &str = "src/player.js";
+#[cfg(test)]
 const REMOTE_FOCUS_SETTINGS_FILE: &str = "src/dino-settings.js";
+#[cfg(test)]
 const REMOTE_FOCUS_HELPER_START: &str = "function makeRemoteFocusable(root = document) {";
+#[cfg(test)]
 const REMOTE_FOCUS_OLD_SELECTOR_LINE: &str = "  root.querySelectorAll('.anime-card, .continue-card, .history-card, .download-card, .episode-row, .schedule-card, article[data-id]').forEach(el => {";
+#[cfg(test)]
 const REMOTE_FOCUS_OLD_OBSERVER_LINE: &str = "new MutationObserver(records => { for (const record of records) for (const node of record.addedNodes) if (node.nodeType === 1) makeRemoteFocusable(node.parentElement || node); }).observe(document.body, { childList: true, subtree: true });";
+#[cfg(test)]
 const REMOTE_FOCUS_FIXED_HELPER_ANCHOR: &str = "if (root.nodeType === 1 && root.matches(selector)) mark(root);";
+#[cfg(test)]
 const REMOTE_FOCUS_FIXED_OBSERVER_ANCHOR: &str = "makeRemoteFocusable(node);";
+#[cfg(test)]
 const REMOTE_FOCUS_SETTINGS_ANCHOR: &str = "    const modules = new Map();";
 
+#[cfg(test)]
 struct RemoteFocusBatchModule {
     manifest: ModuleManifest,
 }
 
+#[cfg(test)]
 impl RemoteFocusBatchModule {
     fn new() -> Self {
         Self {
@@ -1032,6 +1094,7 @@ impl RemoteFocusBatchModule {
     }
 }
 
+#[cfg(test)]
 impl PatchModule for RemoteFocusBatchModule {
     fn manifest(&self) -> &ModuleManifest {
         &self.manifest
@@ -1505,35 +1568,37 @@ mod tests {
     }
 
     #[test]
-    fn production_registry_contains_only_reviewed_official_fix_modules_and_separates_legacy_storage() {
+    fn production_registry_is_not_required_without_a_direct_user_request() {
         let registry = production_registry();
-        assert_eq!(registry.module_count(), 1);
-        assert_eq!(
-            registry.status_label(),
-            "03 검증 모듈 등록됨 · 설치 상태 검사 필요"
-        );
-        assert_eq!(registry.status_json()["status"], "VERIFIED_FIX_MODULES_REGISTERED");
+        assert_eq!(registry.module_count(), 0);
+        assert_eq!(registry.status_label(), "03 · 수정 모듈 없음 · NOT_REQUIRED");
+        assert_eq!(registry.status_json()["status"], "NOT_REQUIRED");
         assert_eq!(
             registry.status_json()["registrationScope"],
-            "USER_REQUESTS_AND_REPRODUCED_OFFICIAL_DEFECTS"
+            "USER_REQUESTED_FIXES_ONLY"
         );
-        assert_eq!(registry.status_json()["registeredModules"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            registry.status_json()["registeredModules"][0]["id"],
-            REMOTE_FOCUS_MODULE_ID
-        );
-        assert_eq!(registry.status_json()["registeredModules"][0]["changedFiles"], json!([REMOTE_FOCUS_FILE, REMOTE_FOCUS_SETTINGS_FILE]));
-        assert!(registry.status_json()["registeredModules"][0]["performanceEvidence"][0]
-            .as_str().is_some_and(|value| value.contains("부모 전체 목록 재탐색은 0회")));
-        assert_eq!(registry.status_json()["newInstallEnabled"], true);
-        assert_eq!(registry.status_json()["newInstallPolicy"], "STRUCTURE_AND_MODULE_LEDGER_CHECKED");
+        assert!(registry.status_json()["registeredModules"].as_array().unwrap().is_empty());
+        assert_eq!(registry.status_json()["newInstallEnabled"], false);
+        assert_eq!(registry.status_json()["newInstallPolicy"], "NO_REGISTERED_USER_REQUESTED_MODULES");
         assert_eq!(registry.status_json()["sharedTransactionPathImplemented"], true);
-        assert_eq!(registry.status_json()["managerModuleSelectionAvailable"], true);
-        assert_eq!(registry.status_json()["commandLineModuleSelectionAvailable"], true);
+        assert_eq!(registry.status_json()["managerModuleSelectionAvailable"], false);
+        assert_eq!(registry.status_json()["commandLineModuleSelectionAvailable"], false);
         assert_eq!(ModuleLedger::default().to_json(), None);
         assert!(
             ModuleLedger::from_json(&json!({"compositionId":"03","status":"APPLIED"})).is_err()
         );
+    }
+
+    #[test]
+    fn unrequested_remote_focus_candidate_remains_available_only_to_regression_tests() {
+        let module = RemoteFocusBatchModule::new();
+        let registry = make_registry(&[&module]);
+        assert_eq!(registry.module_count(), 1);
+        assert_eq!(registry.status_json()["status"], "VERIFIED_FIX_MODULES_REGISTERED");
+        assert_eq!(registry.status_json()["registeredModules"][0]["id"], REMOTE_FOCUS_MODULE_ID);
+        assert_eq!(registry.status_json()["registeredModules"][0]["changedFiles"], json!([REMOTE_FOCUS_FILE, REMOTE_FOCUS_SETTINGS_FILE]));
+        assert!(registry.status_json()["registeredModules"][0]["performanceEvidence"][0]
+            .as_str().is_some_and(|value| value.contains("부모 전체 목록 재탐색은 0회")));
     }
 
     fn remote_focus_source(source: &str) -> ModuleArtifact {
@@ -1554,7 +1619,8 @@ mod tests {
 
     #[test]
     fn official_remote_focus_batch_defect_is_structurally_detected_and_module_reduces_scope() {
-        let registry = production_registry();
+        let module = RemoteFocusBatchModule::new();
+        let registry = make_registry(&[&module]);
         let source = remote_focus_source(official_remote_focus_fixture());
         let evidence = registry.evidence_for_source(&source, None);
         let inspection = registry.inspect(&evidence);
@@ -1580,7 +1646,8 @@ mod tests {
 
     #[test]
     fn official_remote_focus_module_blocks_unknown_structure_and_omits_verified_official_fix() {
-        let registry = production_registry();
+        let module = RemoteFocusBatchModule::new();
+        let registry = make_registry(&[&module]);
         let module_id = REMOTE_FOCUS_MODULE_ID.to_owned();
         let selection = BTreeSet::from([module_id.clone()]);
 

@@ -89,16 +89,19 @@ test('user subtitle picker copies ASS, hands it to JASSUB, and ignores stale dia
       ['#video', video], ['#openSubtitle', openButton], ['#subtitleEnabled', { checked: true }],
       ['#subtitleState', { textContent: '' }]
     ]);
-    const jassubCalls = [], remembered = [], toasts = [];
+    const jassubCalls = [], styleCalls = [], remembered = [], toasts = [], revokedUrls = [];
     const uiContext = vm.createContext({
       window: { lilac: {
         chooseSubtitleDetails: async () => selected,
-        defaultSubtitleFont: async () => ({ family: 'Malgun Gothic', data: Uint8Array.of(1, 2, 3) })
+        defaultSubtitleFont: async () => ({ family: 'Malgun Gothic', data: Uint8Array.of(1, 2, 3) }),
+        async styleAssSubtitle(request) { styleCalls.push(request); return { changed: 1, text: '[Events]\\nDialogue: styled' }; }
       }, LilacAss: {
         destroy() {},
         async attach(target, options) { jassubCalls.push({ target, options }); return true; }
       } },
-      localStorage: { getItem: key => key === 'assEffects' ? 'true' : key === 'subtitleSync' ? '125' : null },
+      Blob,
+      URL: { createObjectURL: () => 'blob:lilac-styled-ass', revokeObjectURL: url => revokedUrls.push(url) },
+      localStorage: { getItem: key => key === 'assEffects' || key === 'assPlainDialogueStyle' ? 'true' : key === 'subtitleSync' ? '125' : key === 'subtitleSize' ? '120' : key === 'vttOutline' ? '2.5' : null },
       document: { createElement: name => name === 'track' ? makeTrack(video) : { textContent: '', innerHTML: '' } },
       $: selector => elements.get(selector) || { textContent: '', checked: false },
       fetch: () => Promise.reject(new Error('offline fixture; no network fetch allowed')),
@@ -128,7 +131,8 @@ test('user subtitle picker copies ASS, hands it to JASSUB, and ignores stale dia
     assert.equal(video.textTracks[0].mode, 'hidden', 'the simple WebVTT fallback does not duplicate the ASS overlay');
     assert.equal(jassubCalls.length, 1);
     assert.equal(jassubCalls[0].target, video);
-    assert.equal(jassubCalls[0].options.subUrl, selected.assUrl);
+    assert.equal(jassubCalls[0].options.subUrl, 'blob:lilac-styled-ass');
+    assert.deepEqual(JSON.parse(JSON.stringify(styleCalls[0])), { path: selected.assPath, size: 120, bold: true, outline: 2.5, shadow: 1, fontName: 'Malgun Gothic', position: 12, preserveFileColor: true });
     assert.deepEqual(Array.from(jassubCalls[0].options.fonts), Array.from(selected.fonts));
     assert.equal(jassubCalls[0].options.offsetMs, 125);
     assert.equal(remembered.length, 1);

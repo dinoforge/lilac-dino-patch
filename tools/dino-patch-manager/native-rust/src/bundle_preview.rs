@@ -37,22 +37,26 @@ function createDinoSearchRequestId() {
   }
   return `${dinoSearchRequestPrefix}${Date.now().toString(36)}-${(++dinoSearchRequestSequence).toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
-function dinoSearchInvoke(channel, args, signal) {
+function dinoSearchInvoke(channel, args, options = {}) {
+  const requestId = options?.requestId;
+  if (typeof requestId === 'string' && requestId.startsWith(dinoSearchRequestPrefix))
+    return ipcRenderer.invoke(channel, ...args, requestId);
+  const signal = options?.signal;
   if (!signal) return ipcRenderer.invoke(channel, ...args);
   const cancelled = () => { const error = new Error('검색 요청이 취소되었습니다.'); error.name = 'AbortError'; return error; };
   if (signal.aborted) return Promise.reject(cancelled());
-  const requestId = createDinoSearchRequestId();
+  const generatedRequestId = createDinoSearchRequestId();
   return new Promise((resolve, reject) => {
     let settled = false;
     const cleanup = () => signal.removeEventListener?.('abort', onAbort);
     const finish = (callback, value) => { if (settled) return; settled = true; cleanup(); callback(value); };
     const onAbort = () => {
-      try { ipcRenderer.send('dino:search:cancel', channel, requestId); } catch {}
+      try { ipcRenderer.send('dino:search:cancel', channel, generatedRequestId); } catch {}
       finish(reject, cancelled());
     };
     signal.addEventListener?.('abort', onAbort, { once: true });
     if (signal.aborted) { onAbort(); return; }
-    ipcRenderer.invoke(channel, ...args, requestId).then(value => finish(resolve, value), error => finish(reject, error));
+    ipcRenderer.invoke(channel, ...args, generatedRequestId).then(value => finish(resolve, value), error => finish(reject, error));
   });
 }"#;
 const ADULT_METADATA_MAIN: &str = r#"const { lookupAdultCatalogMetadata } = require('./adult-catalog-metadata.cjs');
@@ -314,6 +318,18 @@ fn add_adult_catalog(html: &mut String, app: &mut String) -> Result<()> {
             "function normalizeAdultCatalogText(value) {{ return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\\s+/g, ' ').trim(); }}\n{catalog_title_helpers}\n{catalog}"
         ),
     )?;
+    replace_unique(
+        app,
+        "  if(!keys||(currentPlaybackContext?.anime&&keys.includes(animeTitleKey(currentPlaybackContext.anime))))updatePlayerTitle();",
+        "  $$('.adult-catalog-card').forEach(el=>{const key=el.querySelector('[data-title-for]')?.dataset.titleFor;if(!key||keys&&!keys.includes(key))return;const item=titleAnime.get(key);if(item)updateAdultCatalogCardTitleDetails(el,item)});\n  if(!keys||(currentPlaybackContext?.anime&&keys.includes(animeTitleKey(currentPlaybackContext.anime))))updatePlayerTitle();",
+    )?;
+    if app.contains("LilacSync.createSync(") {
+        replace_unique(
+            app,
+            "write:({library,history})=>{state.library=library;state.history=history;localStorage.setItem('library',JSON.stringify(library));localStorage.setItem('history',JSON.stringify(history));renderLibrary();renderContinue()},",
+            "write:({library,history})=>{const adultCatalogLibraryChanged=adultCatalogLibraryMembershipChanged(state.library,library);state.library=library;state.history=history;localStorage.setItem('library',JSON.stringify(library));localStorage.setItem('history',JSON.stringify(history));renderLibrary();renderContinue();if(adultCatalogLibraryChanged&&document.querySelector('#adultCatalogView')?.classList.contains('active'))renderAdultCatalog()},",
+        )?;
+    }
     connect_adult_detail_controls(app)?;
     insert(
         app,
@@ -321,7 +337,7 @@ fn add_adult_catalog(html: &mut String, app: &mut String) -> Result<()> {
         "  if(current==='adultCatalog' && name!==current) adultCatalog.scrollTop=main.scrollTop;\n",
     )?;
     insert(app, "  if (name === 'history') renderHistory();",
-        "  if(name==='adultCatalog'){main.scrollTop=adultCatalog.scrollTop;if(!adultCatalog.started)void loadAdultCatalogPage();return;}\n")?;
+        "  if(name==='adultCatalog'){main.scrollTop=adultCatalog.scrollTop;if(!adultCatalog.started)void loadAdultCatalogPage();else renderAdultCatalog();return;}\n")?;
 
     Ok(())
 }
@@ -369,6 +385,7 @@ fn add_selected_features(
     )?;
 
     if set.contains(PatchId::IntegratedSearchProviderSwitch) {
+        add_integrated_search_cancellation(&mut app)?;
         add_provider_resume_transfer(&mut app)?;
         install_detail_playback_info(&mut html, &app, &mut changes)?;
     }
@@ -403,6 +420,90 @@ fn add_selected_features(
     changes.insert("src/index.html".into(), html.into_bytes());
     changes.insert("src/app.js".into(), app.into_bytes());
     Ok(changes)
+}
+
+fn add_integrated_search_cancellation(app: &mut String) -> Result<()> {
+    if app.contains("function cancelDinoSearchRequest()")
+        || app.contains("function invokeDinoCancelableSearch(")
+        || app.contains("function loadDinoCancelableTitleVariants(")
+        || app.contains("async function loadDinoCancelableTitleVariants(")
+    {
+        return Err(fail("통합 검색 취소가 이미 연결되어 있습니다."));
+    }
+    let newline = if app.contains("\r\n") { "\r\n" } else { "\n" };
+    insert(
+        app,
+        "function switchView(name) {",
+        &format!(
+            "function cancelDinoSearchRequest(){{const controller=doSearch.controller;doSearch.controller=null;doSearch.token=(doSearch.token||0)+1;controller?.abort()}}{newline}function invokeDinoCancelableSearch(channel,signal,invoke){{const lilac=window.lilac;if(!signal||typeof lilac?.createSearchRequestId!=='function'||typeof lilac?.cancelSearchRequest!=='function')return invoke({{signal}});if(signal.aborted){{const error=new Error('검색 요청이 취소되었습니다.');error.name='AbortError';return Promise.reject(error)}}const requestId=lilac.createSearchRequestId();return new Promise((resolve,reject)=>{{let settled=false;const cleanup=()=>signal.removeEventListener?.('abort',onAbort),finish=(callback,value)=>{{if(settled)return;settled=true;cleanup();callback(value)}};const onAbort=()=>{{try{{lilac.cancelSearchRequest(channel,requestId)}}catch{{}}const error=new Error('검색 요청이 취소되었습니다.');error.name='AbortError';finish(reject,error)}};signal.addEventListener?.('abort',onAbort,{{once:true}});if(signal.aborted){{onAbort();return}}Promise.resolve().then(()=>settled?undefined:invoke({{requestId}})).then(value=>finish(resolve,value),error=>finish(reject,error))}})}}{newline}async function loadDinoCancelableTitleVariants(query,signal){{const lilac=window.lilac;if(typeof lilac?.titleVariants!=='function')return [];try{{const variants=await invokeDinoCancelableSearch('titles:variants',signal,options=>lilac.titleVariants(query,options));return Array.isArray(variants)?variants:[]}}catch(error){{if(signal?.aborted||error?.name==='AbortError')throw error;return []}}}}{newline}"
+        ),
+    )?;
+    replace_unique(
+        app,
+        "  const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');",
+        &format!(
+            "  const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');{newline}  if(current==='search'&&name!=='search')cancelDinoSearchRequest();"
+        ),
+    )?;
+    replace_unique(
+        app,
+        "function showHomeList(list,label){switchView('search');",
+        "function showHomeList(list,label){cancelDinoSearchRequest();switchView('search');",
+    )?;
+    replace_unique(
+        app,
+        "  query=query.trim(); if(!query)return; switchView('search'); $('#pageSearch').value=query;",
+        "  query=query.trim(); if(!query){cancelDinoSearchRequest();return;}cancelDinoSearchRequest();const requestController=typeof AbortController==='function'?new AbortController():null;doSearch.controller=requestController;switchView('search'); $('#pageSearch').value=query;",
+    )?;
+    replace_unique(
+        app,
+        "  const search=text=>PROVIDER_SOURCES.includes(state.source)?window.lilac.providerCatalog(state.source,text):state.source==='linkkf'?window.lilac.linkkfSearch(text):window.lilac.search(text);",
+        "  const searchSource=state.source,search=text=>PROVIDER_SOURCES.includes(searchSource)?invokeDinoCancelableSearch('provider:catalog',requestController?.signal,options=>window.lilac.providerCatalog(searchSource,text,0,'',options)):searchSource==='linkkf'?window.lilac.linkkfSearch(text):window.lilac.search(text);",
+    )?;
+    replace_unique(
+        app,
+        "const localPromise=['reanime','animenosub'].includes(state.source)&&/[가-힣]/.test(query)?window.lilac.catalogKoreanSearch(state.source,query).catch(()=>[]):Promise.resolve([]);",
+        "const localPromise=['reanime','animenosub'].includes(searchSource)&&/[가-힣]/.test(query)?window.lilac.catalogKoreanSearch(searchSource,query).catch(()=>[]):Promise.resolve([]);",
+    )?;
+    replace_unique(
+        app,
+        "const serverSearch=text=>['animenosub','miruro'].includes(state.source)&&/[가-힣]/.test(text)?Promise.resolve({data:[]}):search(text);",
+        "const serverSearch=text=>['animenosub','miruro'].includes(searchSource)&&/[가-힣]/.test(text)?Promise.resolve({data:[]}):search(text);",
+    )?;
+    replace_unique(
+        app,
+        "const token=doSearch.token=searchToken,variantsPromise=window.lilac.titleVariants(query).catch(()=>[]),[result,local]=await Promise.all([serverSearch(query),localPromise]);",
+        "const token=doSearch.token=searchToken,variantsPromise=loadDinoCancelableTitleVariants(query,requestController?.signal),[result,local]=await Promise.all([serverSearch(query),localPromise]);",
+    )?;
+    let mut catch_block = "  catch(e){if(doSearch.token===searchToken)$('#searchStatus').textContent=`검색 실패: ${String(e.message||e).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}`;}".to_owned();
+    let mut replacement = catch_block.clone();
+    catch_block.push_str(newline);
+    catch_block.push('}');
+    replacement.push_str(newline);
+    replacement.push_str("  finally{if(doSearch.controller===requestController)doSearch.controller=null;}");
+    replacement.push_str(newline);
+    replacement.push('}');
+    replace_unique(app, &catch_block, &replacement)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod integrated_search_injection_tests {
+    use super::add_integrated_search_cancellation;
+
+    #[test]
+    fn integrated_search_injection_rejects_existing_helper_names_without_mutation() {
+        for marker in [
+            "function cancelDinoSearchRequest(){}",
+            "function invokeDinoCancelableSearch(){}",
+            "async function loadDinoCancelableTitleVariants(){}",
+        ] {
+            let mut app = format!("{marker}\nfunction switchView(name){{}}\n");
+            let original = app.clone();
+            assert!(add_integrated_search_cancellation(&mut app).is_err());
+            assert_eq!(app, original, "collision must fail before changing host code");
+        }
+    }
 }
 
 fn add_dino_settings(
@@ -1004,17 +1105,17 @@ fn add_provider_catalog_cancellation(
     replace_unique(
         preload,
         "  providerCatalog: (provider, query = '', offset = 0, sort = '') => ipcRenderer.invoke('provider:catalog', provider, query, offset, sort),",
-        "  providerCatalog: (provider, query = '', offset = 0, sort = '', options = {}) => dinoSearchInvoke('provider:catalog', [provider, query, offset, sort], options?.signal),",
+        "  createSearchRequestId: () => createDinoSearchRequestId(),\n  cancelSearchRequest: (channel, requestId) => { if (!['provider:catalog', 'titles:variants', 'titles:variant-evidence'].includes(channel) || typeof requestId !== 'string' || !requestId.startsWith(dinoSearchRequestPrefix)) return false; ipcRenderer.send('dino:search:cancel', channel, requestId); return true; },\n  providerCatalog: (provider, query = '', offset = 0, sort = '', options = {}) => dinoSearchInvoke('provider:catalog', [provider, query, offset, sort], options),",
     )?;
     replace_unique(
         preload,
         "  titleVariants: query => ipcRenderer.invoke('titles:variants', query),",
-        "  titleVariants: (query, options = {}) => dinoSearchInvoke('titles:variants', [query], options?.signal),",
+        "  titleVariants: (query, options = {}) => dinoSearchInvoke('titles:variants', [query], options),",
     )?;
     replace_unique(
         preload,
         "  titleVariantEvidence: query => ipcRenderer.invoke('titles:variant-evidence', query),",
-        "  titleVariantEvidence: (query, options = {}) => dinoSearchInvoke('titles:variant-evidence', [query], options?.signal),",
+        "  titleVariantEvidence: (query, options = {}) => dinoSearchInvoke('titles:variant-evidence', [query], options),",
     )?;
     Ok(())
 }
@@ -1825,13 +1926,32 @@ mod tests {
     #[test]
     fn selected_adult_transform_composes_without_changing_unselected_features() {
         let mut html = "  <script src=\"anime-metadata.js\"></script>\n</head>\n        <button class=\"nav\" data-view=\"search\"\n      <section id=\"historyView\"".to_owned();
-        let mut app = "function toggleLibrary(\n  if(name==='player'&&current&&current!=='player')\n  if (name === 'history') renderHistory();\n    $('#detailContent').innerHTML=`<div class=\"detail-hero\"<p class=\"detail-synopsis\"\n    if(art?.banner)applyDetailArtwork(\nfunction play(src,\n      enableWorker:true,\n    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,\n$('#speed').onchange=".to_owned();
+        let mut app = "function refreshTitleElements(keys=null){\n  if(!keys||(currentPlaybackContext?.anime&&keys.includes(animeTitleKey(currentPlaybackContext.anime))))updatePlayerTitle();\n}\nfunction toggleLibrary(\n  if(name==='player'&&current&&current!=='player')\n  if (name === 'history') renderHistory();\n    $('#detailContent').innerHTML=`<div class=\"detail-hero\"<p class=\"detail-synopsis\"\n    if(art?.banner)applyDetailArtwork(\nfunction play(src,\n      enableWorker:true,\n    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,\n$('#speed').onchange=\nconst engine=LilacSync.createSync({\nwrite:({library,history})=>{state.library=library;state.history=history;localStorage.setItem('library',JSON.stringify(library));localStorage.setItem('history',JSON.stringify(history));renderLibrary();renderContinue()},".to_owned();
         let mut main = "const { app, BrowserWindow, ipcMain } = require('electron');\nconst path = require('path');\nconst { createAnilistClient } = require('./anilist-client.cjs');\nconst anilist = createAnilistClient({});\nlet mainWindow = null;\nconst { createFlixProxyUrl, createFlixAvProxyUrl, closeFlixProxy, primeFlix, flixReadable } = require('./flix-proxy.cjs');\napp.whenReady().then(async () => {\n  if (!singleInstanceLock) return;\n});\nipcMain.handle('provider:catalog',\n  ipcMain.handle('stream:alive',".to_owned();
         let mut preload =
             "contextBridge.exposeInMainWorld('lilac', {\n  providerCatalog:\n  streamWarm:"
                 .to_owned();
         let mut anilist_client = "async function send(body, limit) {\nif (root.data && typeof root.data === 'object') return root.data;\nif (errors.some(error => Number(error?.status) === 404)) return {};\nif (status === 404) { try { await response.body?.cancel?.(); } catch {} return {}; }\nif (!transient || attempt >= 2) throw failure;\nfunction request(query, variables = {}, { cache: keep = true, maxWait: limit = maxWait } = {}) {\nconst promise = send(body, limit).then(value => {".to_owned();
         let mut changes = BTreeMap::new();
+
+        let mut unsupported_html = html.clone();
+        let mut unsupported_app = app.replace(
+            "write:({library,history})=>{state.library=library;state.history=history;localStorage.setItem('library',JSON.stringify(library));localStorage.setItem('history',JSON.stringify(history));renderLibrary();renderContinue()},",
+            "write:()=>{},",
+        );
+        assert!(add_adult_catalog(&mut unsupported_html, &mut unsupported_app).is_err(),
+            "an unknown host sync writer is refused instead of silently missing the active catalog refresh");
+
+        let title_refresh_anchor = "  if(!keys||(currentPlaybackContext?.anime&&keys.includes(animeTitleKey(currentPlaybackContext.anime))))updatePlayerTitle();";
+        for unsupported_title_refresh_app in [
+            app.replace(title_refresh_anchor, "  if(!keys)updatePlayerTitle();"),
+            app.replace(title_refresh_anchor, &format!("{title_refresh_anchor}\n{title_refresh_anchor}")),
+        ] {
+            let mut unsupported_html = html.clone();
+            let mut unsupported_app = unsupported_title_refresh_app;
+            assert!(add_adult_catalog(&mut unsupported_html, &mut unsupported_app).is_err(),
+                "missing or ambiguous host title refresh anchors are refused");
+        }
 
         add_adult_catalog(&mut html, &mut app).unwrap();
         add_adult_catalog_stylesheet(&mut html, &mut changes).unwrap();
@@ -1842,8 +1962,22 @@ mod tests {
         assert!(app.contains("adultCatalog"));
         assert!(app.contains("function adultCatalogTitleDetails("));
         assert!(app.contains("function updateAdultCatalogCardTitleDetails("));
+        assert!(app.contains("function updateAdultCatalogManualBadge(element,item)"));
         assert!(app.contains("function renderAdultCatalogCards("));
+        assert!(app.contains("updateAdultCatalogManualBadge(element,item)"));
+        assert!(app.contains("$$('.adult-catalog-card').forEach(el=>{const key=el.querySelector('[data-title-for]')"),
+            "the generated host title refresh updates Adult Catalog accessibility details");
         assert!(app.contains("function adultCatalogRetryTitleDetails("));
+        assert!(app.contains(
+            "if(!adultCatalog.started)void loadAdultCatalogPage();else renderAdultCatalog();return;"
+        ));
+        assert!(app.contains("function adultCatalogLibraryMembershipChanged(previous,next)"));
+        assert!(app.contains(
+            "adultCatalogLibraryMembershipChanged(state.library,library);state.library=library"
+        ));
+        assert!(app.contains(
+            "if(adultCatalogLibraryChanged&&document.querySelector('#adultCatalogView')?.classList.contains('active'))renderAdultCatalog()"
+        ));
         assert!(app.contains("bindAdultClassificationControls"));
         assert!(app.contains("function normalizeAdultCatalogText(value)"));
         assert!(app.contains("replace(/\\s+/g, ' ').trim()"));
@@ -1883,16 +2017,31 @@ mod tests {
         use crate::patch_set::{PatchId, PatchSet};
 
         let base_changes = || {
-            BTreeMap::from([
+            let mut base = BTreeMap::from([
                 (
                     "src/index.html".to_owned(),
                     b"<head></head>\n        <button class=\"nav\" data-view=\"search\"\n      <section id=\"historyView\"\n        <button type=\"button\" role=\"tab\" data-settings-tab=\"about\" aria-selected=\"false\">about</button>\n          <section class=\"settings-group update-group\" data-settings-pane=\"about\" role=\"tabpanel\">about pane</section>\n  <script src=\"app.js\"></script>".to_vec(),
                 ),
                 (
                     "src/app.js".to_owned(),
-                    "let pendingResumeSeconds = null;\nfunction play(src,name='직접 재생',context={}) {\n  pendingResumeSeconds=Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null;\n}\nfunction applyPendingResume(){if(pendingResumeSeconds===null&&!pendingResumeProgress)return false;}\nfunction toggleLibrary(\n  const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');\n  if(name==='player'&&current&&current!=='player')\n  if (name === 'history') renderHistory();\nelse main.scrollTo({top:0,behavior:'smooth'});\n    $('#detailContent').innerHTML=`<div class=\"detail-hero\"<p class=\"detail-synopsis\"\n    if(art?.banner)applyDetailArtwork(\nfunction play(src,\n    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,\n$('#speed').onchange".as_bytes().to_vec(),
+                    "let pendingResumeSeconds = null;\nfunction play(src,name='직접 재생',context={}) {\n  pendingResumeSeconds=Number.isFinite(context.resumeSeconds)?Math.max(0,context.resumeSeconds):null;\n}\nfunction applyPendingResume(){if(pendingResumeSeconds===null&&!pendingResumeProgress)return false;}\nfunction toggleLibrary(\n  const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');\n  if(name==='player'&&current&&current!=='player')\n  if (name === 'history') renderHistory();\nelse main.scrollTo({top:0,behavior:'smooth'});\n    $('#detailContent').innerHTML=`<div class=\"detail-hero\"<p class=\"detail-synopsis\"\n    if(art?.banner)applyDetailArtwork(\nfunction play(src,\n    hlsPlayer.on(Hls.Events.MANIFEST_PARSED,\n$('#speed').onchange=\nconst engine=LilacSync.createSync({\nwrite:({library,history})=>{state.library=library;state.history=history;localStorage.setItem('library',JSON.stringify(library));localStorage.setItem('history',JSON.stringify(history));renderLibrary();renderContinue()},".as_bytes().to_vec(),
                 ),
-            ])
+            ]);
+            let mut app = String::from_utf8(base.remove("src/app.js").unwrap()).unwrap();
+            app.insert_str(
+                0,
+                "function refreshTitleElements(keys=null){\n  if(!keys||(currentPlaybackContext?.anime&&keys.includes(animeTitleKey(currentPlaybackContext.anime))))updatePlayerTitle();\n}\n",
+            );
+            app = app.replace(
+                    "function toggleLibrary(\n  const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');",
+                    "function toggleLibrary(){}\nfunction switchView(name) {\n  const current=$('.view.active')?.id?.replace(/View$/,''),main=document.querySelector('main');",
+                )
+                .replace(
+                    "else main.scrollTo({top:0,behavior:'smooth'});",
+                    "else main.scrollTo({top:0,behavior:'smooth'});\n}\nfunction showHomeList(list,label){switchView('search');}\nasync function doSearch(query) {\n  query=query.trim(); if(!query)return; switchView('search'); $('#pageSearch').value=query;\n  const searchToken=(doSearch.token||0)+1;\n  const search=text=>PROVIDER_SOURCES.includes(state.source)?window.lilac.providerCatalog(state.source,text):state.source==='linkkf'?window.lilac.linkkfSearch(text):window.lilac.search(text);\n  try{\n    const localPromise=['reanime','animenosub'].includes(state.source)&&/[가-힣]/.test(query)?window.lilac.catalogKoreanSearch(state.source,query).catch(()=>[]):Promise.resolve([]);\n    const serverSearch=text=>['animenosub','miruro'].includes(state.source)&&/[가-힣]/.test(text)?Promise.resolve({data:[]}):search(text);\n    const token=doSearch.token=searchToken,variantsPromise=window.lilac.titleVariants(query).catch(()=>[]),[result,local]=await Promise.all([serverSearch(query),localPromise]);\n  }\n  catch(e){if(doSearch.token===searchToken)$('#searchStatus').textContent=`검색 실패: ${String(e.message||e).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}`;}\n}",
+                );
+            base.insert("src/app.js".to_owned(), app.into_bytes());
+            base
         };
 
         for set in PatchSet::logical_combinations() {
@@ -1923,8 +2072,58 @@ mod tests {
             let patch03 = set.contains(PatchId::DoubleSpeedBuffering);
             let has_dino_settings = adult || patch01 || patch03;
             let has_ui_patch = adult || patch01;
+            assert_eq!(app.contains("function cancelDinoSearchRequest()"), patch01, "{}", set.id());
+            assert_eq!(
+                app.contains("async function loadDinoCancelableTitleVariants(query,signal)"),
+                patch01,
+                "the generated host guards optional title-variant APIs: {}",
+                set.id()
+            );
+            assert_eq!(
+                app.contains("if(typeof lilac?.titleVariants!=='function')return []"),
+                patch01,
+                "a missing preload method must leave base provider results usable: {}",
+                set.id()
+            );
+            assert_eq!(
+                app.contains("if(signal?.aborted||error?.name==='AbortError')throw error"),
+                patch01,
+                "real request cancellation remains distinct from optional enrichment failure: {}",
+                set.id()
+            );
+            assert_eq!(
+                app.contains("variantsPromise=loadDinoCancelableTitleVariants(query,requestController?.signal)"),
+                patch01,
+                "generated Patch 01 keeps guarded title-variant cancellation in the renderer: {}",
+                set.id()
+            );
+            assert_eq!(
+                app.contains("invokeDinoCancelableSearch('provider:catalog',requestController?.signal"),
+                patch01,
+                "generated Patch 01 forwards cancellation to packaged provider searches: {}",
+                set.id()
+            );
+            if patch01 && changes.contains_key("src/patch03-bridge.js") {
+                let bridge = String::from_utf8(changes["src/patch03-bridge.js"].clone()).unwrap();
+                assert!(bridge.contains("function invokeCancelableSearch(channel, signal, invoke)"));
+                assert!(bridge.contains("invokeCancelableSearch('titles:variant-evidence'"));
+                assert!(bridge.contains("invokeCancelableSearch('titles:variants'"));
+                assert!(bridge.contains("request => window.lilac.providerCatalog(provider, query, offset, '', request)"));
+            }
             assert_eq!(html.contains("adult-catalog.css"), adult, "{}", set.id());
             assert_eq!(app.contains("adultCatalog"), adult, "{}", set.id());
+            assert_eq!(
+                app.contains("else renderAdultCatalog();return;}"),
+                adult,
+                "re-entering an initialized Adult Catalog refreshes library-backed card state: {}",
+                set.id()
+            );
+            assert_eq!(
+                app.contains("adultCatalogLibraryMembershipChanged(state.library,library)"),
+                adult,
+                "device sync refreshes Adult Catalog only in compositions that include it: {}",
+                set.id()
+            );
             assert_eq!(changes.contains_key("src/dino-settings.js"), has_dino_settings, "{}", set.id());
             assert_eq!(html.contains("data-settings-tab=\"dino\""), has_dino_settings, "{}", set.id());
             assert_eq!(html.contains("id=\"dinoPatchSettings\""), has_dino_settings, "{}", set.id());
@@ -2178,7 +2377,11 @@ mod tests {
         assert!(main.contains("require('./provider-catalog-jobs.cjs').installCancelableIpc"));
         assert!(main.contains("fetchTargets:[globalThis,require('electron').net]"));
         assert!(preload.contains("dinoSearchRequestPrefix"));
+        assert!(preload.contains("createSearchRequestId: () => createDinoSearchRequestId()"));
+        assert!(preload.contains("cancelSearchRequest: (channel, requestId) =>"));
         assert!(preload.contains("options?.signal"));
+        assert!(preload.contains("providerCatalog: (provider, query = '', offset = 0, sort = '', options = {}) => dinoSearchInvoke('provider:catalog', [provider, query, offset, sort], options)"));
+        assert!(preload.contains("titleVariants: (query, options = {}) => dinoSearchInvoke('titles:variants', [query], options)"));
         assert!(preload.contains("dino:search:cancel', channel, requestId"));
         assert!(preload.contains("dinoSearchInvoke('titles:variant-evidence'"));
         assert!(!preload.contains("require('node:crypto')"));

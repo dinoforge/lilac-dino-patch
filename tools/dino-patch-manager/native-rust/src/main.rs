@@ -66,6 +66,17 @@ fn has_unexpected_gui_arguments(args: &[String]) -> bool {
 }
 
 fn status_json(value: transaction::Status) -> Value {
+    status_json_with_registry(value, &patch03_registry::production_registry())
+}
+
+fn status_json_with_registry(
+    value: transaction::Status,
+    registry: &patch03_registry::ModuleRegistry<'_>,
+) -> Value {
+    let request_modules = registry.status_json();
+    let module_selection_available = request_modules["managerModuleSelectionAvailable"]
+        .as_bool()
+        .unwrap_or(false);
     json!({
         "status":value.status,
         "version":value.version,
@@ -93,16 +104,24 @@ fn status_json(value: transaction::Status) -> Value {
             "officialResolutionCriteria":item.official_resolution_criteria,
             "appliedInLedger":item.applied_in_ledger
         })).collect::<Vec<_>>(),
-        "requestModules":patch03_registry::production_registry().status_json(),
+        "requestModules":request_modules,
         "patchCompatibility":value.compatibility.iter().map(|item| json!({
             "compositionId":item.composition_id,
             "state":item.state,
             "reason":item.reason,
             "changedFiles":item.changed_files
         })).collect::<Vec<_>>(),
-        "requestModuleCliSelectionAvailable": true,
-        "managerModuleSelectionAvailable": true
+        "requestModuleCliSelectionAvailable": module_selection_available,
+        "managerModuleSelectionAvailable": module_selection_available
     })
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+fn isolated_candidate_status_json(value: transaction::Status) -> Value {
+    status_json_with_registry(
+        value,
+        &patch03_registry::isolated_validation_candidate_registry(),
+    )
 }
 
 fn parse_request_module_ids(value: &str) -> std::result::Result<BTreeSet<String>, &'static str> {
@@ -251,6 +270,57 @@ fn execute(args: &[String]) -> Result<Value> {
                 &path, selection, true, Some(&module_selection),
             )?))
         },
+        #[cfg(feature = "isolated-validation-candidates")]
+        "inspect-validation-candidates" => {
+            if args.len() != 2 {
+                return Err(fail("Usage: inspect-validation-candidates <evidence-install-root>"));
+            }
+            Ok(isolated_candidate_status_json(
+                transaction::inspect_isolated_validation_candidates(&path)?,
+            ))
+        },
+        #[cfg(feature = "isolated-validation-candidates")]
+        "apply-validation-selection-modules" => {
+            if args.len() != 4 {
+                return Err(fail("Usage: apply-validation-selection-modules <evidence-install-root> <03-capable-selection> <module-id[,module-id...]>"));
+            }
+            let selection = patch_set::PatchSelection::parse_id(&args[2]).map_err(fail)?;
+            let module_selection = parse_request_module_ids(&args[3]).map_err(fail)?;
+            Ok(isolated_candidate_status_json(
+                transaction::apply_isolated_validation_candidates(
+                    &path,
+                    selection,
+                    &module_selection,
+                )?,
+            ))
+        },
+        #[cfg(feature = "isolated-validation-candidates")]
+        "uninstall-validation-candidates" => {
+            if args.len() != 2 {
+                return Err(fail("Usage: uninstall-validation-candidates <evidence-install-root>"));
+            }
+            Ok(isolated_candidate_status_json(
+                transaction::uninstall_isolated_validation_candidates(&path)?,
+            ))
+        },
+        #[cfg(feature = "isolated-validation-candidates")]
+        "review-validation-candidate-recovery" => {
+            if args.len() != 2 {
+                return Err(fail("Usage: review-validation-candidate-recovery <evidence-install-root>"));
+            }
+            Ok(isolated_candidate_status_json(
+                transaction::review_isolated_validation_candidate_recovery(&path)?,
+            ))
+        },
+        #[cfg(feature = "isolated-validation-candidates")]
+        "recover-validation-candidates" => {
+            if args.len() != 2 {
+                return Err(fail("Usage: recover-validation-candidates <evidence-install-root>"));
+            }
+            Ok(isolated_candidate_status_json(
+                transaction::recover_isolated_validation_candidates(&path)?,
+            ))
+        },
         "uninstall" => Ok(status_json(transaction::uninstall(&path)?)),
         "review" => Ok(status_json(transaction::review_recovery(&path)?)),
         "recover" => Ok(status_json(transaction::recover(&path)?)),
@@ -359,7 +429,7 @@ mod tests {
         flatten_manager_probe_result, has_unexpected_gui_arguments, is_gui_invocation,
         parse_request_module_ids, run_bounded_worker, status_json,
     };
-    use crate::transaction;
+    use crate::{patch03_registry, transaction};
     use std::collections::BTreeSet;
 
     #[test]
@@ -400,12 +470,28 @@ mod tests {
     #[test]
     fn manager_status_reports_verified_patch03_modules_separately_from_legacy_flix() {
         let status = status_json(transaction::Status::new("UNPATCHED", "0.5.67", "read-only"));
-        assert_eq!(status["requestModules"]["status"], "VERIFIED_FIX_MODULES_REGISTERED");
-        assert_eq!(status["requestModules"]["registeredModuleCount"], 1);
-        assert_eq!(status["requestModules"]["newInstallEnabled"], true);
-        assert_eq!(status["requestModuleCliSelectionAvailable"], true);
-        assert_eq!(status["requestModules"]["managerModuleSelectionAvailable"], true);
+        assert_eq!(status["requestModules"]["status"], "NOT_REQUIRED");
+        assert_eq!(status["requestModules"]["registeredModuleCount"], 0);
+        assert_eq!(status["requestModules"]["newInstallEnabled"], false);
+        assert_eq!(status["requestModuleCliSelectionAvailable"], false);
+        assert_eq!(status["requestModules"]["managerModuleSelectionAvailable"], false);
         assert_eq!(status["requestModules"]["legacyFlixRecords"], "PRESERVED_SEPARATELY");
+    }
+
+    #[cfg(feature = "isolated-validation-candidates")]
+    #[test]
+    fn isolated_candidates_are_visible_but_not_regularly_installable() {
+        let registry = patch03_registry::isolated_validation_candidate_registry();
+        let status = super::status_json_with_registry(
+            transaction::Status::new("UNPATCHED", "0.5.67", "isolated validation only"),
+            &registry,
+        );
+        assert_eq!(status["requestModules"]["status"], "VALIDATION_CANDIDATES_ONLY");
+        assert_eq!(status["requestModules"]["registeredModuleCount"], 4);
+        assert_eq!(status["requestModules"]["newInstallEnabled"], false);
+        assert_eq!(status["requestModules"]["managerModuleSelectionAvailable"], false);
+        assert_eq!(status["requestModuleCliSelectionAvailable"], false);
+        assert_eq!(status["requestModules"]["isolatedValidationApplyAvailable"], true);
     }
 
     #[test]

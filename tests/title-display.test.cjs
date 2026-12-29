@@ -90,6 +90,57 @@ test('bounds visible title enrichment and coalesces duplicate work requests', as
   assert.equal(context.pendingTitleMap.size, 0);
 });
 
+test('standalone works require an exact TMDB movie title and never fall through to a TV-series match', async () => {
+  const start = main.indexOf('// What TMDB is searched for'), end = main.indexOf('// A work\'s story in Korean from TMDB', start);
+  assert.ok(start >= 0 && end > start);
+  const calls = [];
+  const results = {
+    movie: {
+      en: [{ id: 41, title: 'Example OVA: Other Edition', genre_ids: [16] }, { id: 42, title: 'Example OVA', genre_ids: [16] }],
+      ko: [{ id: 41, title: '다른 작품 번역' }, { id: 42, title: '정확한 OVA 번역' }]
+    },
+    tv: { en: [{ id: 7, name: 'Another Franchise', genre_ids: [16] }], ko: [{ id: 7, name: '잘못된 시리즈 번역' }] }
+  };
+  const context = vm.createContext({
+    tmdbFetch: async (route, params) => { calls.push({ route, params }); const kind = route.split('/')[2]; return { results: results[kind]?.[params.language === 'ko-KR' ? 'ko' : 'en'] || [] }; },
+    titleCompareKey: value => String(value || '').normalize('NFKC').toLowerCase().replace(/[^a-z0-9가-힣]/g, ''),
+    siblingTitle: () => false, tmdbSeasonTitle: async () => '', hasHangul: value => /[가-힣]{2}/.test(value)
+  });
+  vm.runInContext(`${main.slice(start, end)}\nthis.lookupTitles=tmdbKoreanTitles;`, context);
+  const found = await context.lookupTitles(['Example OVA'], { light: true, type: 'OVA' });
+  assert.deepEqual([...found], ['정확한 OVA 번역']);
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(call => call.route === '/search/movie'));
+
+  calls.length = 0;
+  results.movie.en = [{ id: 41, title: 'Example OVA: Other Edition', genre_ids: [16] }];
+  results.movie.ko = [{ id: 41, title: '가까운 제목의 번역' }];
+  const missing = await context.lookupTitles(['Example OVA'], { light: true, type: 'Special' });
+  assert.deepEqual([...missing], []);
+  assert.ok(calls.every(call => call.route === '/search/movie'));
+});
+
+test('standalone display-title cache refresh does not preserve a stale series translation', async () => {
+  const start = main.indexOf('async function resolveDisplayTitleUnshared'), end = main.indexOf('\n// --- Catalog title indexes', start);
+  assert.ok(start >= 0 && end > start);
+  const key = 'reanime:ova-1', store = { [key]: { ko: '잘못 연결된 시리즈 제목', en: 'Example OVA', src: 'lookup', time: Date.now() } };
+  const lookups = [];
+  const context = vm.createContext({
+    displayTitleStore: () => store, displayTitleCacheTtl: () => 10 * 86400000,
+    isFreshTimestamp: (time, ttl) => Date.now() - time < ttl,
+    standaloneTitleWork: type => /^(?:movie|film|ova|oad|special|music)$/i.test(String(type || '').trim()),
+    withSeason: value => value, hasHangul: value => /[가-힣]{2}/.test(value),
+    displayKoreanTitle: async (title, anime) => { lookups.push({ title, type: anime.type }); return ''; },
+    englishTitleFor: async () => 'Example OVA', invalidateTitleVariantCache() {}, saveDisplayTitles() {}
+  });
+  vm.runInContext(`${main.slice(start, end)}\nthis.resolve=resolveDisplayTitleUnshared;`, context);
+  const value = await context.resolve({ provider: 'reanime', id: 'ova-1', title: 'Example OVA', type: 'OVA' });
+  assert.deepEqual(lookups, [{ title: 'Example OVA', type: 'OVA' }]);
+  assert.equal(value.ko, '');
+  assert.equal(store[key].ko, '');
+  assert.equal(store[key].exact, 2);
+});
+
 test('clears a previous player original title when switching to direct playback', () => {
   const start = app.indexOf('function updatePlayerTitle(){');
   const end = app.indexOf('\nfunction titleAttr', start);

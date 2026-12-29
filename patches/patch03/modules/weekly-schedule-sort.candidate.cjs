@@ -4,10 +4,10 @@ const SCRIPT_DESTINATION = 'src/dino-patch03-weekly-sort.js';
 const STYLE_DESTINATION = 'src/dino-patch03-weekly-sort.css';
 const HTML_CONTROL_ANCHOR = '<button id="scheduleToday" type="button">오늘</button>';
 const HTML_RESOURCE_ANCHOR = '<script src="weekly-schedule.js"></script>';
-const RENDER_ANCHOR = 'function render() {\n    rail.replaceChildren(...(expanded ? items : items.slice(0, 6)).map(item => {';
-const RESULT_ANCHOR = 'items = result.items; timed = result.timed;';
-const SELECT_ANCHOR = 'selected = index; expanded = false; items = []; const token = ++request;';
-const CONTROLLER_ANCHOR = 'more.onclick = () => { expanded = !expanded; render(); };';
+const RENDER_ANCHOR = '    rail.replaceChildren(...(expanded ? items : items.slice(0, 6)).map(item => {';
+const RESULT_ANCHORS = ['items = result.items; timed = result.timed;', 'timed = result?.timed === true;'];
+const SELECT_ANCHOR = 'items = []; const token = ++request;';
+const START_ANCHORS = ['  void select(selected);', '  void select(selected, { follows: true });', '  select(selected);'];
 
 function replaceUnique(text, anchor, replacement, label) {
   const lineEnding = text.includes('\r\n') ? '\r\n' : '\n';
@@ -17,6 +17,20 @@ function replaceUnique(text, anchor, replacement, label) {
     throw new Error(`${label}: expected exactly one supported host anchor`);
   const hostReplacement = replacement.replace(/\r?\n/g, lineEnding);
   return `${text.slice(0, first)}${hostReplacement}${text.slice(first + hostAnchor.length)}`;
+}
+
+function replaceSupportedAnchor(text, anchors, replacementFor, label) {
+  const matches = anchors.map(anchor => {
+    const lineEnding = text.includes('\r\n') ? '\r\n' : '\n';
+    const hostAnchor = anchor.replace(/\r?\n/g, lineEnding);
+    const first = text.indexOf(hostAnchor);
+    return first >= 0 && text.indexOf(hostAnchor, first + hostAnchor.length) < 0
+      ? { anchor, hostAnchor, first, lineEnding } : null;
+  }).filter(Boolean);
+  if (matches.length !== 1) throw new Error(`${label}: expected exactly one supported host anchor`);
+  const { anchor, hostAnchor, first, lineEnding } = matches[0];
+  const replacement = replacementFor(anchor).replace(/\r?\n/g, lineEnding);
+  return `${text.slice(0, first)}${replacement}${text.slice(first + hostAnchor.length)}`;
 }
 
 function applyCandidate(sourceFiles, scriptSource, styleSource) {
@@ -37,16 +51,16 @@ function applyCandidate(sourceFiles, scriptSource, styleSource) {
     'src/index.html schedule resources');
 
   let nextSchedule = replaceUnique(schedule, SELECT_ANCHOR,
-    'selected = index; expanded = false; items = []; window.__dinoPatch03WeeklySort?.update(items, false); const token = ++request;',
+    'items = []; window.__dinoPatch03WeeklySort?.update(items, false); const token = ++request;',
     'src/weekly-schedule.js clear schedule data');
   nextSchedule = replaceUnique(nextSchedule, RENDER_ANCHOR,
-    'function render() {\n    const sortedItems = window.__dinoPatch03WeeklySort?.sort(items) || items;\n    rail.replaceChildren(...(expanded ? sortedItems : sortedItems.slice(0, 6)).map(item => {',
+    '    const sortedItems = window.__dinoPatch03WeeklySort?.sort(items) || items;\n    rail.replaceChildren(...(expanded ? sortedItems : sortedItems.slice(0, 6)).map(item => {',
     'src/weekly-schedule.js sorted render');
-  nextSchedule = replaceUnique(nextSchedule, RESULT_ANCHOR,
-    `${RESULT_ANCHOR} window.__dinoPatch03WeeklySort?.update(items, timed);`,
+  nextSchedule = replaceSupportedAnchor(nextSchedule, RESULT_ANCHORS,
+    anchor => `${anchor} window.__dinoPatch03WeeklySort?.update(items, timed);`,
     'src/weekly-schedule.js sort availability');
-  nextSchedule = replaceUnique(nextSchedule, CONTROLLER_ANCHOR,
-    `${CONTROLLER_ANCHOR}\n  window.LilacWeeklySchedule = { refresh: () => select(selected), select: index => select(index), setSort: mode => { const accepted = window.__dinoPatch03WeeklySort?.setMode(mode); if (accepted) render(); return Boolean(accepted); }, today: () => select((today.getUTCDay() + 6) % 7) };`,
+  nextSchedule = replaceSupportedAnchor(nextSchedule, START_ANCHORS,
+    anchor => `${anchor}\n  window.LilacWeeklySchedule.setSort = mode => { const accepted = window.__dinoPatch03WeeklySort?.setMode(mode); if (accepted) render(); return Boolean(accepted); };`,
     'src/weekly-schedule.js sort control');
 
   candidate.set('src/index.html', nextHtml);
