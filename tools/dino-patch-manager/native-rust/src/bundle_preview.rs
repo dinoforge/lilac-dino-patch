@@ -74,6 +74,9 @@ ipcMain.handle('adult-catalog:metadata', async (event, items) => {
 const ADULT_METADATA_PRELOAD: &str =
     "  adultCatalogMetadata: items => ipcRenderer.invoke('adult-catalog:metadata', items),\n";
 const RECEIPT_SCHEMA_VERSION: u64 = 2;
+#[cfg(feature = "isolated-validation-candidates")]
+const OFFICIAL_V068_CANDIDATE_SOURCE_SHA256: &str =
+    "863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2";
 
 fn unique(text: &str, anchor: &str) -> Result<usize> {
     let mut matches = text.match_indices(anchor);
@@ -1238,6 +1241,188 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
         serde_json::to_vec_pretty(&receipt)?,
     )?;
     Ok(receipt)
+}
+
+/// Builds an offline, noninstallable preview from the pinned official v0.5.68
+/// ASAR using only the isolated Patch 03 candidate registry. It never opens an
+/// installation root and never writes a backup, ledger, or user profile.
+#[cfg(feature = "isolated-validation-candidates")]
+pub fn export_validation_candidate_preview(
+    input: &Path,
+    selected_modules: &BTreeSet<String>,
+    output: &Path,
+) -> Result<Value> {
+    use crate::patch03_registry::ModuleArtifact;
+
+    if selected_modules.is_empty() {
+        return Err(fail("선택할 Patch 03 검증 모듈을 지정하세요."));
+    }
+    if !output.is_absolute() {
+        return Err(fail("새 검증 폴더의 절대 경로를 지정하세요."));
+    }
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| fail("새 검증 폴더의 부모 경로를 지정하세요."))?;
+    asar::dir_only(parent)?;
+    asar::file_only(input)?;
+
+    let source_sha256 = transaction::sha(input)?;
+    let source = Archive::open(input)?;
+    let version = source.version()?;
+    transaction::verify_identity(&source, &version)?;
+    validate_v068_candidate_source_identity(&version, &source_sha256)?;
+
+    let registry = crate::patch03_registry::isolated_validation_candidate_registry();
+    let source_scope = registry.validation_candidate_file_scope();
+    let source_artifact = ModuleArtifact {
+        files: source_scope
+            .iter()
+            .filter(|path| source.contains(path))
+            .map(|path| Ok((path.clone(), source.read(path)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?,
+    };
+    let prepared = registry
+        .prepare(
+            &source_artifact,
+            selected_modules,
+            &BTreeMap::new(),
+            None,
+        )
+        .map_err(|error| fail(error.to_string()))?;
+    let (replacements, removals) =
+        validation_candidate_changes(&source_artifact, &prepared.artifact);
+    if replacements.is_empty() && removals.is_empty() {
+        return Err(fail("Patch 03 후보가 생성할 변경 파일이 없습니다."));
+    }
+
+    fs::create_dir(output)?;
+    let candidate_path = output.join("candidate.asar");
+    source.write_modified_with_removals(&candidate_path, &replacements, &removals)?;
+    let candidate = Archive::open(&candidate_path)?;
+    let changed_paths = replacements
+        .keys()
+        .cloned()
+        .chain(removals.iter().cloned())
+        .collect::<BTreeSet<_>>();
+    source.verify_unchanged_entries(&candidate, &changed_paths)?;
+    for (path, expected) in &replacements {
+        if candidate.read(path)? != *expected {
+            return Err(fail(format!("Patch 03 후보 ASAR 파일 검증 실패: {path}")));
+        }
+    }
+    if removals.iter().any(|path| candidate.contains(path)) {
+        return Err(fail("제거 대상으로 계산한 파일이 후보 ASAR에 남아 있습니다."));
+    }
+    let candidate_sha256 = transaction::sha(&candidate_path)?;
+    if transaction::sha(input)? != source_sha256 {
+        return Err(fail("프리뷰 생성 중 공식 v0.5.68 입력 ASAR가 변경됐습니다."));
+    }
+
+    let changed_file_hashes = replacements
+        .iter()
+        .map(|(path, bytes)| json!({ "path": path, "sha256": sha256_bytes(bytes) }))
+        .collect::<Vec<_>>();
+    let receipt = json!({
+        "receiptSchemaVersion": 1,
+        "kind": "PATCH03_ISOLATED_CANDIDATE_PREVIEW",
+        "status": "EXPORTED",
+        "officialVersion": version,
+        "sourceSha256": source_sha256,
+        "candidateSha256": candidate_sha256,
+        "installable": false,
+        "registered": false,
+        "selectedModuleIds": prepared.ordered_ids,
+        "officiallyExcludedModuleIds": prepared.excluded_ids,
+        "moduleLedger": prepared.ledger.to_json(),
+        "changedFiles": changed_paths,
+        "changedFileHashes": changed_file_hashes
+    });
+    fs::write(
+        output.join("receipt.json"),
+        serde_json::to_vec_pretty(&receipt)?,
+    )?;
+    Ok(receipt)
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+fn validate_v068_candidate_source_identity(version: &str, sha256: &str) -> Result<()> {
+    if version != "0.5.68"
+        || !sha256.eq_ignore_ascii_case(OFFICIAL_V068_CANDIDATE_SOURCE_SHA256)
+    {
+        return Err(fail(
+            "Patch 03 검증 프리뷰는 지문이 고정된 공식 v0.5.68 ASAR만 허용합니다.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "isolated-validation-candidates")]
+fn validation_candidate_changes(
+    source: &crate::patch03_registry::ModuleArtifact,
+    result: &crate::patch03_registry::ModuleArtifact,
+) -> (BTreeMap<String, Vec<u8>>, BTreeSet<String>) {
+    let mut replacements = BTreeMap::new();
+    let mut removals = BTreeSet::new();
+    for (path, bytes) in &result.files {
+        if source.files.get(path) != Some(bytes) {
+            replacements.insert(path.clone(), bytes.clone());
+        }
+    }
+    for path in source.files.keys() {
+        if !result.files.contains_key(path) {
+            removals.insert(path.clone());
+        }
+    }
+    (replacements, removals)
+}
+
+#[cfg(all(test, feature = "isolated-validation-candidates"))]
+mod validation_candidate_preview_tests {
+    use super::*;
+    use crate::patch03_registry::ModuleArtifact;
+
+    #[test]
+    fn candidate_preview_accepts_only_the_pinned_v068_source_identity() {
+        assert!(validate_v068_candidate_source_identity(
+            "0.5.68",
+            OFFICIAL_V068_CANDIDATE_SOURCE_SHA256
+        )
+        .is_ok());
+        assert!(validate_v068_candidate_source_identity(
+            "0.5.67",
+            OFFICIAL_V068_CANDIDATE_SOURCE_SHA256
+        )
+        .is_err());
+        assert!(validate_v068_candidate_source_identity("0.5.68", &"0".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn candidate_preview_diff_tracks_replacements_additions_and_removals() {
+        let source = ModuleArtifact {
+            files: BTreeMap::from([
+                ("src/app.js".into(), b"old".to_vec()),
+                ("src/remove.js".into(), b"remove".to_vec()),
+                ("src/stable.js".into(), b"stable".to_vec()),
+            ]),
+        };
+        let result = ModuleArtifact {
+            files: BTreeMap::from([
+                ("src/app.js".into(), b"new".to_vec()),
+                ("src/add.js".into(), b"added".to_vec()),
+                ("src/stable.js".into(), b"stable".to_vec()),
+            ]),
+        };
+        let (replacements, removals) = validation_candidate_changes(&source, &result);
+        assert_eq!(
+            replacements,
+            BTreeMap::from([
+                ("src/add.js".into(), b"added".to_vec()),
+                ("src/app.js".into(), b"new".to_vec()),
+            ])
+        );
+        assert_eq!(removals, BTreeSet::from(["src/remove.js".into()]));
+    }
 }
 
 fn link_or_copy_original(input: &Path, output: &Path) -> Result<bool> {

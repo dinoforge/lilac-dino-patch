@@ -1394,3 +1394,11 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **추가 환경 증거:** 같은 격리 백업 폴더에서 별도 임시 파일 두 개로 하드링크 기능만 검사했을 때 Windows `fs.linkSync`가 `EPERM`을 반환했다. probe 파일은 제거했고 ACL에는 현재 계정의 수정 권한이 있었다. 이 결과는 트랜잭션의 hard-link 게시 오류와 일치하지만, 정책 또는 파일시스템 중 어느 쪽이 거부했는지는 확정하지 않았다. 하드링크 보호를 우회하는 대체 게시 경로는 추가하지 않았다.
 - **실사용 — NOT_TESTED:** 공식 v0.5.68 앱·renderer GUI, 실제 공급원 및 AniList, 재생·이어보기, Patch 03 설치 후 동작은 확인하지 않았다. 일반 설치 경로는 기존 v0.5.68 등록/호환성 검증을 통과하지 않았으며 정식 설치 가능 상태로 승격하지 않았다. Patch 03 운영 registry는 비어 있고 `NOT_REQUIRED`다.
 - **범위:** 실제 설치본과 사용자 프로필은 사용하거나 변경하지 않았다. 이 증분에서 Patch 01·02 제품 로직은 바꾸지 않았다. 기존 미추적 workflow, companion 문서, 화면 자료, Cargo.lock 및 무관한 vendor build script 변경은 staging하지 않았다.
+
+## v0.2.4 Patch 03 v0.5.68 개발 프리뷰 생성 경로 — 2026-12-29
+
+- **제품 연결 — PARTIAL:** 격리 전용 `export-validation-candidate-preview` 명령을 native manager에 연결했다. 공식 v0.5.68 버전과 고정 ASAR SHA를 모두 확인한 뒤, 선택한 Patch 03 candidate registry 모듈을 registry의 적용 순서·anchor·의존성·충돌 검사를 통해 준비한다. ASAR는 새 출력 폴더에만 생성하며 설치본, 백업, ledger 저장소, 프로필은 수정하지 않는다. 생성 영수증은 `registered=false`, `installable=false`로 고정한다. 일반 운영 registry는 그대로 비어 있다.
+- **실제 프리뷰 — PASS:** 공식 v0.5.68 source `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2`에서 장르 한글화와 카탈로그 태그 한글화 후보를 함께 선택했다. 생성 ASAR SHA-256은 `8DC19A900F8D63D544C69DC47938358FF042CCE6B4083A4773AA55C549BE3402`다. 영수증 ledger에서 두 모듈을 확인했고 `electron/catalog-browser.cjs`, 두 helper, `src/app.js`, `src/index.html`, `src/weekly-schedule.js` 등 6개 변경 파일을 확인했다. 생성기가 변경 파일 내용과 ASAR의 나머지 전체 파일 바이트를 검증했다. 산출물은 설치하지 않았다.
+- **집중 검사 — PASS:** 신규 Rust identity/diff 단위 검사 2/2. 같은 validation 전용 기능으로 MSVC 개발 바이너리를 빌드하고 실제 프리뷰 생성도 완료했다. 첫 Cargo 호출은 샌드박스에서 공유 target lock 접근 거부를 받았고 승인된 기존 shared-target 경로로 재실행했다. `CARGO_INCREMENTAL=0`; target 삭제·이동은 하지 않았다.
+- **도구/미검증:** 현재 stable MSVC toolchain에 rustfmt component가 없어 `rustfmt --check`는 실행할 수 없었다. 실제 Electron 화면/기능, 공급원·AniList, 관리자 GUI 조작, 공통 설치·복원 트랜잭션은 검증하지 않았다. `candidate.asar`는 세션 task-temp에만 생성했다. Patch 01·02 제품 로직은 이 증분에서 변경하지 않았다.
+- **보호/Git:** v0.5.68 official source만 읽었다. 실제 LilacAnime, 사용자 프로필, v0.2.3 배포 산출물은 변경하지 않았다. 기존 무관한 미스테이징·미추적 파일은 그대로 두었다.

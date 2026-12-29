@@ -149,7 +149,7 @@ impl StaticCandidateModule {
             ],
             performance_evidence: vec![performance_evidence.into()],
             pre_verification: vec![
-                "The official v0.5.67 source archive SHA-256 and version are checked before source review.".into(),
+                "The official source version and pinned SHA-256 are checked before source review.".into(),
                 "Every pre-change anchor must occur exactly once and every destination resource must be absent.".into(),
             ],
             post_verification: vec![

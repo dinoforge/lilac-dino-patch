@@ -147,6 +147,9 @@ fn parse_request_module_ids(value: &str) -> std::result::Result<BTreeSet<String>
 
 fn execute(args: &[String]) -> Result<Value> {
     if args.is_empty() {
+        #[cfg(feature = "isolated-validation-candidates")]
+        return Err(fail("Usage: dino-native-manager <info|inspect|startup|apply|apply-selection|apply-selection-modules|uninstall|review|recover|backups|restore|discover|diagnostics|inspect-update-metadata|export-combined-preview|verify-combined-preview|export-selection-preview|export-validation-candidate-preview> ..."));
+        #[cfg(not(feature = "isolated-validation-candidates"))]
         return Err(fail("Usage: dino-native-manager <info|inspect|startup|apply|apply-selection|apply-selection-modules|uninstall|review|recover|backups|restore|discover|diagnostics|inspect-update-metadata|export-combined-preview|verify-combined-preview|export-selection-preview> ..."));
     }
     let command=args[0].as_str();
@@ -173,6 +176,18 @@ fn execute(args: &[String]) -> Result<Value> {
         return bundle_preview::export_selection(
             std::path::Path::new(&args[1]),
             set,
+            std::path::Path::new(&args[3]),
+        );
+    }
+    #[cfg(feature = "isolated-validation-candidates")]
+    if command == "export-validation-candidate-preview" {
+        if args.len() != 4 {
+            return Err(fail("Usage: export-validation-candidate-preview <official-v0.5.68-app.asar> <module-id[,module-id...]> <new-preview-dir>"));
+        }
+        let selected_modules = parse_request_module_ids(&args[2]).map_err(fail)?;
+        return bundle_preview::export_validation_candidate_preview(
+            std::path::Path::new(&args[1]),
+            &selected_modules,
             std::path::Path::new(&args[3]),
         );
     }

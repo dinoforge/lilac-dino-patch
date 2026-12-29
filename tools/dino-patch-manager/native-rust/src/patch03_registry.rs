@@ -606,6 +606,17 @@ impl<'a> ModuleRegistry<'a> {
         })
     }
 
+    /// Returns the bounded ASAR paths needed to inspect the isolated
+    /// validation registry. This does not expose the candidates to the
+    /// production registry or make them installable.
+    #[cfg(feature = "isolated-validation-candidates")]
+    pub(crate) fn validation_candidate_file_scope(&self) -> BTreeSet<String> {
+        self.modules
+            .values()
+            .flat_map(|module| module.file_scope())
+            .collect()
+    }
+
     fn visit(
         &self,
         id: &str,
