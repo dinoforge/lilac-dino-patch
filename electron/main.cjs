@@ -123,6 +123,19 @@ async function api(pathname) {
 }
 
 // Same as Android LinkkfApiClient: call timeout 30 s, 3 attempts, 350/700 ms apart.
+function linkkfDnsFailure(error) {
+  const pending = [error], seen = new Set();
+  while (pending.length && seen.size < 16) {
+    const current = pending.shift();
+    if (!current || (typeof current !== 'object' && typeof current !== 'function') || seen.has(current)) continue;
+    seen.add(current);
+    if (['ENOTFOUND', 'EAI_AGAIN'].includes(String(current.code || '').toUpperCase())) return true;
+    if (current.cause) pending.push(current.cause);
+    if (Array.isArray(current.errors)) pending.push(...current.errors.slice(0, 8));
+  }
+  return false;
+}
+
 async function linkkfFetch(url, timeout = 30000) {
   let lastError;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -133,14 +146,19 @@ async function linkkfFetch(url, timeout = 30000) {
         signal: controller.signal,
         headers: { 'User-Agent': LINKKF_UA, Accept: 'application/json,text/plain,*/*', Referer: `${LINKKF_WEB}/` }
       });
-      if (!response.ok) throw new Error(`Linkkf HTTP ${response.status}`);
+      if (!response.ok) throw Object.assign(new Error(`Linkkf HTTP ${response.status}`), { code: 'LINKKF_HTTP', status: response.status });
       return await response.json();
     } catch (error) {
       lastError = error;
+      if (linkkfDnsFailure(error)) {
+        throw Object.assign(new Error('Linkkf 서버 주소를 찾지 못했습니다. 콘텐츠 소스에서 링크애니 등 다른 서비스를 선택해 주세요.'), { code: 'LINKKF_DNS' });
+      }
       if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)));
     } finally { clearTimeout(timer); }
   }
-  throw new Error(lastError?.name === 'AbortError' ? 'Linkkf 서버 응답 시간이 초과되었습니다.' : `Linkkf 연결 실패: ${lastError?.message || '알 수 없는 오류'}`);
+  if (lastError?.name === 'AbortError') throw Object.assign(new Error('Linkkf 서버 응답 시간이 초과되었습니다.'), { code: 'LINKKF_TIMEOUT' });
+  if (lastError?.code === 'LINKKF_HTTP') throw Object.assign(new Error(`Linkkf HTTP ${lastError.status}`), { code: 'LINKKF_HTTP', status: lastError.status });
+  throw Object.assign(new Error(`Linkkf 연결 실패: ${lastError?.message || '알 수 없는 오류'}`), { code: 'LINKKF_NETWORK' });
 }
 
 function linkkfImage(url = '') {
@@ -1769,13 +1787,14 @@ function titleSearchVariantEvidence(query){
 }
 function titleSearchVariantData(query){
   const text=String(query||'').trim();if(!text)return Promise.resolve({terms:[],evidence:[]});
-  const revision=displayTitleRevision,cached=titleVariantCache.get(text);
+  const key=titleCompareKey(text);if(!key)return Promise.resolve({terms:[],evidence:[]});
+  const revision=displayTitleRevision,cached=titleVariantCache.get(key);
   if(cached&&cached.revision===revision&&Date.now()-cached.time<5*60*1000)return cached.promise;
   if(titleVariantCache.size>100)titleVariantCache.clear();
   const entry={time:Date.now(),revision,promise:null};
   entry.promise=lookupTitleVariantData(text).then(result=>revision===displayTitleRevision?result:titleSearchVariantData(text))
-    .catch(error=>{if(titleVariantCache.get(text)===entry)titleVariantCache.delete(text);throw error});
-  titleVariantCache.set(text,entry);
+    .catch(error=>{if(titleVariantCache.get(key)===entry)titleVariantCache.delete(key);throw error});
+  titleVariantCache.set(key,entry);
   return entry.promise;
 }
 async function lookupTitleVariantData(text){

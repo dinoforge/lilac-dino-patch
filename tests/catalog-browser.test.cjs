@@ -82,6 +82,46 @@ test('Linkkf filters with its taxonomy IDs and actual page boundary', async () =
   assert.equal(result.done, true); assert.equal(result.total, 100);
 });
 
+test('Linkkf DNS failure uses the existing LinkAni catalog and filters while other failures remain errors', async () => {
+  const dns = Object.assign(new Error('Linkkf DNS failure'), { code: 'LINKKF_DNS' });
+  const h = setup({ linkkfTags: async () => { throw dns; } });
+  const facets = await h.browser.facets('linkkf');
+  assert.equal(facets.fallback, 'linkani');
+  assert.match(facets.note, /링크애니의 분류와 작품/);
+  assert.deepEqual(facets.genres.map(item => item.value), ['action']);
+  const result = await h.browser.browse('linkkf', { genre: 'action', year: '2026', offset: 2 });
+  assert.equal(result.fallback, 'linkani');
+  assert.match(result.note, /Linkkf에 연결할 수 없어/);
+  assert.equal(h.requests.at(-1), 'https://linkani.test/list/2/class/action/year/2026/page/2/');
+
+  const unavailable = Object.assign(new Error('Linkkf HTTP 503'), { code: 'LINKKF_HTTP' });
+  const failure = setup({ linkkfTags: async () => { throw unavailable; } });
+  await assert.rejects(failure.browser.facets('linkkf'), /HTTP 503/);
+  assert.equal(failure.requests.length, 0, 'an HTTP failure must not switch providers');
+});
+
+test('concurrent Linkkf facets and browsing share one DNS fallback and one LinkAni taxonomy load', async () => {
+  let tagCalls = 0, taxonomyCalls = 0, listCalls = 0;
+  const h = setup({
+    linkkfTags: async () => { tagCalls++; throw Object.assign(new Error('DNS failure'), { code: 'LINKKF_DNS' }); },
+    linkaniFetch: async url => {
+      h.requests.push(url);
+      if (url === 'https://linkani.test/list/2/') taxonomyCalls++;
+      else listCalls++;
+      return '<a href="/list/2/class/action/">액션</a><a href="/list/2/year/2026/">2026년</a>';
+    }
+  });
+  const [facets, result] = await Promise.all([
+    h.browser.facets('linkkf'),
+    h.browser.browse('linkkf', { genre: 'action', year: '2026' })
+  ]);
+  assert.equal(facets.fallback, 'linkani');
+  assert.equal(result.fallback, 'linkani');
+  assert.equal(tagCalls, 1);
+  assert.equal(taxonomyCalls, 1);
+  assert.equal(listCalls, 1);
+});
+
 test('Miruro sends only its supported year and quarter filters and preserves cursor pagination', async () => {
   const h = setup(), first = await h.browser.browse('miruro', { year: '2026', season: 'SPRING', sort: 'popular' });
   assert.equal(first.nextOffset, 'next:cursor'); assert.equal(first.done, false);

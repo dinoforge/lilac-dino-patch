@@ -1359,3 +1359,19 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **생성 ASAR 통합 — BLOCKED:** `tests/integrated-search.electron.cjs`가 `dist/win-unpacked/resources/app.asar` 부재로 시작하지 못했다. v0.5.68 ASAR도 확보되지 않아 최신 원본 기반 UI/패키지 검증은 미완료다.
 - **Rust — NOT_TESTED:** 공용 `D:\Codex-Coding-Folder\tools\rust\target`, MSVC 1.100.1, `CARGO_INCREMENTAL=0`을 사용해 `cargo test --test selected_composition_matrix_e2e`를 시도했다. 출력 없이 1분 이상 대기해 중단했고 결과를 얻지 못했다. `rustfmt`는 현재 toolchain에 component가 없어 실행 불가였다. Rust 변경의 컴파일·통합 테스트 완료를 주장하지 않는다.
 - **게시 범위:** 사용자가 이번 게시 보류를 해제하고 진행하라고 확인했다. 제품/테스트 변경만 선택하고 workflow, companion prototype 설명 및 `docs/verification` 화면 자료는 제외한다. 패키징·태그·공개 릴리스는 포함하지 않는다.
+
+## v0.2.4 v0.5.68 Linkkf DNS fallback 호환 보완 — 2026-12-29
+
+- 공식 v0.5.68 소스 비교에서 Linkkf DNS 오류를 별도 `LINKKF_DNS`로 분류하고 Adult Catalog가 LinkAni 분류/목록을 이용하는 동작을 확인했다. v0.5.67 기반 로컬 코드에는 이 경로가 없었다.
+- `electron/main.cjs`는 중첩 `cause`/`AggregateError`까지 순환 방지와 깊이 제한을 두고 ENOTFOUND/EAI_AGAIN을 탐지해 한 번만 요청한 뒤 `LINKKF_DNS`로 반환한다. HTTP 503은 기존 3회 제한 요청 정책을 유지하면서 `LINKKF_HTTP`와 상태 코드를 전달하며, 시간 초과는 `LINKKF_TIMEOUT`으로 구분한다. `electron/catalog-browser.cjs`는 DNS 오류에만 기존 LinkAni 분류와 목록 fallback을 사용한다.
+- 동시 분류 초기화와 목록 조회가 하나의 Linkkf 분류 확인 및 하나의 LinkAni 분류 요청을 공유하는 회귀 검사를 추가했다. UI는 기존 `taxonomy.note` 및 결과 상태 영역으로 fallback 출처를 표시한다.
+- 집중 검사 19/19 통과, 변경 파일 `node --check` 및 `git diff --check` 통과. 실제 DNS 장애·공급원/GUI, 최신 v0.5.68 ASAR 검증은 NOT_TESTED다.
+- 기존 36개 파일 게시 승인은 이 후속 변경의 게시 승인이 아니었다. 이후 사용자가 새 개발 변경에 대한 일반 main 커밋·푸시 정책을 명시했다.
+
+## v0.2.4 Patch 01/02 검색 캐시 및 설정 경합 보완 — 2026-12-29
+
+- **Patch 01 — PARTIAL:** AniList/TMDB 제목 변형 요청을 정규화 제목 키로 공유해 대소문자·공백만 다른 동시 조회의 중복 요청을 줄인다. 실제 조회 문자열은 그대로 전달하며 매핑 revision 변경 시 기존 무효화 동작을 유지한다.
+- **Patch 02 — PARTIAL:** Adult Catalog가 닫힌 동안 자동 메타데이터 설정이 바뀌어도 기존 페이지를 무효화한다. 다음 화면 진입 전까지 새 요청은 시작하지 않는다. 설정을 끄는 동안 진행 중인 페이지 요청은 취소·무효화한다.
+- **집중 검사 — PASS:** `integrated-search.test.cjs`, `adult-catalog-metadata.test.cjs`, `catalog-browser.test.cjs`, `linkkf-dns-fallback.test.cjs` 합계 121 tests, 119 pass, 0 fail, 2 skip. Skip는 생성 ASAR 입력이 필요한 두 계약 검사다. 변경 JS 구문 검사와 `git diff --check` 통과.
+- **실제 UI/서비스/패키지 — NOT_TESTED:** 실제 LilacAnime 화면, 실시간 AniList/TMDB 및 공급원, v0.5.68 ASAR 생성·적용은 확인하지 않았다.
+- **Git — PUSH BLOCKED:** 이 기능 단위는 일반 커밋·푸시 정책에 따라 반영한다. 현재 `git ls-remote origin refs/heads/main`은 `Could not resolve host: github.com`으로 실패했다. 로컬 commit은 보존하고 원격 반영은 확인된 것으로 표시하지 않는다.

@@ -57,7 +57,13 @@ function createCatalogBrowser(deps) {
       };
     }
     if (provider === 'linkkf') {
-      const tags = await deps.linkkfTags();
+      let tags;
+      try { tags = await deps.linkkfTags(); }
+      catch (error) {
+        if (error?.code !== 'LINKKF_DNS') throw error;
+        const fallback = await facets('linkani');
+        return { ...fallback, fallback: 'linkani', note: 'Linkkf에 연결할 수 없어 링크애니의 분류와 작품을 표시합니다.' };
+      }
       if (!tags.genres?.length && !tags.formats?.length && !tags.years?.length) throw new Error('Linkkf 분류를 불러오지 못했습니다.');
       const convert = list => (list || []).map(tag => option(tag.id, tag.name));
       return { ...base,
@@ -95,6 +101,10 @@ function createCatalogBrowser(deps) {
 
   async function browse(provider, request = {}) {
     const taxonomy = await facets(provider);
+    if (taxonomy.fallback) {
+      const result = await browse(taxonomy.fallback, request);
+      return { ...result, note: taxonomy.note, fallback: taxonomy.fallback };
+    }
     const genre = String(request.genre || ''), format = String(request.format || ''), year = String(request.year || ''), season = String(request.season || '');
     if (genre && !taxonomy.genres.some(item => item.value === genre)) throw new Error('장르를 다시 선택해 주세요.');
     if (format && !taxonomy.formats.some(item => item.value === format)) throw new Error('작품 형태를 다시 선택해 주세요.');

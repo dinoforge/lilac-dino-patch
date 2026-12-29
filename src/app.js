@@ -1215,33 +1215,33 @@ $('#adultCatalogSort').onchange=renderAdultCatalog;
 
 const dinoSettingsRuntimeState={autoMetadataLookupEnabled:window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false,autoRefreshAfterManualRetry:false};
 function refreshAdultCatalogForDinoSettings(){
-  if(!$('#adultCatalogView')?.classList?.contains('active'))return false;
   if(adultCatalog.metadataRetrying){
     dinoSettingsRuntimeState.autoRefreshAfterManualRetry=dinoSettingsRuntimeState.autoMetadataLookupEnabled;
     renderAdultCatalog();
     return true;
   }
+  const active=$('#adultCatalogView')?.classList?.contains('active');
   cancelAdultCatalogPage();
   adultCatalog.offset=0;
   adultCatalog.done=false;
   adultCatalog.started=false;
   adultCatalog.seen.clear();
-  void loadAdultCatalogPage();
+  if(active)void loadAdultCatalogPage();
   return true;
 }
 function handleDinoSettingsChange(snapshot){
   const enabled=snapshot?.patch02?.autoMetadataLookup!==false;
   if(enabled===dinoSettingsRuntimeState.autoMetadataLookupEnabled)return false;
   dinoSettingsRuntimeState.autoMetadataLookupEnabled=enabled;
-  if(!$('#adultCatalogView')?.classList?.contains('active'))return true;
   if(adultCatalog.metadataRetrying){
     dinoSettingsRuntimeState.autoRefreshAfterManualRetry=enabled;
     renderAdultCatalog();
     return true;
   }
+  const active=$('#adultCatalogView')?.classList?.contains('active');
   if(!enabled&&!adultCatalog.loading){
     dinoSettingsRuntimeState.autoRefreshAfterManualRetry=false;
-    renderAdultCatalog();
+    if(active)renderAdultCatalog();
     return true;
   }
   dinoSettingsRuntimeState.autoRefreshAfterManualRetry=false;

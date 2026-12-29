@@ -1312,3 +1312,42 @@ test('catalog page metadata requests omit fresh verified cache entries and manua
   assert.equal(catalog.done,true);
   assert.equal(catalog.loading,false);
 });
+
+test('Patch 02 setting changes outside the catalog refresh or cancel the cached page for next entry', () => {
+  const settingsStart=app.indexOf('const dinoSettingsRuntimeState=');
+  const settingsEnd=app.indexOf('\nwindow.DinoPatchSettings?.subscribe?.(handleDinoSettingsChange);',settingsStart);
+  const cancelStart=app.indexOf('function cancelAdultCatalogPage() {');
+  const cancelEnd=app.indexOf('\n// verifiedMetadata must be supplied',cancelStart);
+  assert.ok(settingsStart>=0&&settingsEnd>settingsStart&&cancelStart>=0&&cancelEnd>cancelStart);
+  const source=`${app.slice(cancelStart,cancelEnd)}\n${app.slice(settingsStart,settingsEnd)}`;
+
+  function runtime({enabled,loading=false,active=false}={}) {
+    const catalog={loading,metadataRetrying:false,request:4,offset:36,done:true,started:true,seen:new Set(['old-page'])};
+    let loads=0;
+    const context=vm.createContext({
+      adultCatalog:catalog,
+      window:{DinoPatchSettings:{get:()=>enabled}},
+      $:()=>({classList:{contains:()=>active}}),
+      renderAdultCatalog(){},
+      loadAdultCatalogPage(){loads++}
+    });
+    const handlers=vm.runInContext(`(()=>{${source}\nreturn {handle:handleDinoSettingsChange,state:dinoSettingsRuntimeState}})()`,context);
+    return {catalog,handlers,get loads(){return loads}};
+  }
+
+  const enabledWhileHidden=runtime({enabled:false});
+  enabledWhileHidden.handlers.handle({patch02:{autoMetadataLookup:true}});
+  assert.equal(enabledWhileHidden.catalog.offset,0);
+  assert.equal(enabledWhileHidden.catalog.started,false);
+  assert.equal(enabledWhileHidden.catalog.done,false);
+  assert.equal(enabledWhileHidden.catalog.seen.size,0);
+  assert.equal(enabledWhileHidden.loads,0,'reloading waits until the Adult Catalog view is opened');
+
+  const disabledWhileLoading=runtime({enabled:true,loading:true});
+  disabledWhileLoading.handlers.handle({patch02:{autoMetadataLookup:false}});
+  assert.equal(disabledWhileLoading.catalog.request,5,'the in-flight page becomes stale');
+  assert.equal(disabledWhileLoading.catalog.loading,false);
+  assert.equal(disabledWhileLoading.catalog.started,false);
+  assert.equal(disabledWhileLoading.catalog.offset,0);
+  assert.equal(disabledWhileLoading.loads,0,'a disabled setting does not start another page request');
+});

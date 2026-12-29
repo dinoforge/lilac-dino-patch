@@ -570,6 +570,38 @@ test('main-process Korean title variants return trusted identity evidence throug
     && entry.identity.year === 2023 && entry.term === 'Sousou no Frieren'));
 });
 
+test('legacy and evidence title lookups share one cache entry for equivalent query spelling', async () => {
+  const mainProcessSource = fs.readFileSync(sourcePath('electron/main.cjs'), 'utf8');
+  const titleStart = mainProcessSource.indexOf("function titleCompareKey(value=''){");
+  const titleEnd = mainProcessSource.indexOf('\nasync function wikidataKoreanTitles', titleStart);
+  const variantStart = mainProcessSource.indexOf('const titleVariantCache=new Map();');
+  const variantEnd = mainProcessSource.indexOf('\nfunction subtitleNotFoundError', variantStart);
+  assert.ok(titleStart >= 0 && titleEnd > titleStart && variantStart >= 0 && variantEnd > variantStart);
+
+  const requested = [];
+  const context = vm.createContext({
+    hasHangul: value => /[가-힣]/u.test(String(value || '')),
+    displayTitleStore: () => ({}),
+    withSeason: value => value,
+    tmdbKey: () => true,
+    tmdbFetch: async (pathname, params) => {
+      requested.push({ pathname, query: params.query });
+      return { results: [] };
+    }
+  });
+  vm.runInContext(`${mainProcessSource.slice(titleStart, titleEnd)}\n${mainProcessSource.slice(variantStart, variantEnd)}\nthis.legacy=titleSearchVariants;this.evidence=titleSearchVariantEvidence;`, context);
+
+  const [legacy, evidence] = await Promise.all([
+    context.legacy('Frieren: Beyond Journey’s End'),
+    context.evidence(' frieren beyond journey’s end ')
+  ]);
+  assert.equal(Array.isArray(legacy), true);
+  assert.equal(Array.isArray(evidence.terms), true);
+  assert.deepEqual(requested.map(entry => entry.pathname).sort(), ['/search/movie', '/search/tv'],
+    'the legacy fallback and identity-aware API must share the same TMDB work for normalized title variants');
+  assert.ok(requested.every(entry => entry.query === 'Frieren: Beyond Journey’s End'));
+});
+
 test('title variant cache refreshes after a saved Korean-to-foreign title mapping changes', async () => {
   const mainProcessSource = fs.readFileSync(sourcePath('electron/main.cjs'), 'utf8');
   const variantStart = mainProcessSource.indexOf('const titleVariantCache=new Map();');
