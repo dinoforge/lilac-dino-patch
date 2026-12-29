@@ -102,6 +102,20 @@ test('six Patch 03 validation candidates compose against a pinned official host 
     ['src/index.html', asar.extractFile(archivePath, 'src/index.html').toString('utf8')],
     ['electron/catalog-browser.cjs', asar.extractFile(archivePath, 'electron/catalog-browser.cjs').toString('utf8')],
   ]);
+  if (expectedVersion === '0.5.68') {
+    const html = source.get('src/index.html');
+    const app = source.get('src/app.js');
+    const schedule = source.get('src/weekly-schedule.js');
+    const player = asar.extractFile(archivePath, 'src/player.js').toString('utf8');
+    assert.match(html, /id="historyList"/, 'the official history view remains the host for grouped records');
+    assert.doesNotMatch(html + app, /dinoHistoryGroupToggle|history-work-group/, 'history grouping is not already provided by the official host');
+    assert.match(html, /id="scheduleSection"/, 'the official weekly schedule remains available');
+    assert.doesNotMatch(html + schedule, /scheduleSort|schedule-sort/, 'the candidate can add schedule sorting without duplicating an official sort control');
+    assert.match(html, /id="psSeekSeconds"/, 'official configurable player seek controls stay intact');
+    assert.match(player, /seekPlayer/, 'official keyboard seek behavior stays intact');
+    assert.match(html, /id="subtitleTracks"/, 'official subtitle track controls stay intact');
+    assert.match(app, /function renderRelated\(/, 'the related-works candidate extends the existing official entry point');
+  }
   const originals = new Map(source);
   const genreHelper = fs.readFileSync(path.join(__dirname, '..', 'patches', 'patch03', 'modules', 'korean-genre-labels.js'), 'utf8');
   const tagHelper = fs.readFileSync(path.join(__dirname, '..', 'patches', 'patch03', 'modules', 'korean-catalog-tags.js'), 'utf8');
