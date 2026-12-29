@@ -20,6 +20,7 @@ const relatedWorksSource = fs.readFileSync(path.join(weeklySortDir, 'related-wor
 const relatedWorksStyle = fs.readFileSync(path.join(weeklySortDir, 'related-works.css'), 'utf8');
 const { applyCandidate: applyRelatedWorks, RUNTIME_DESTINATION: RELATED_WORKS_RUNTIME, STYLE_DESTINATION: RELATED_WORKS_STYLE } = require('../patches/patch03/modules/related-works.candidate.cjs');
 const OFFICIAL_ASAR_SHA256 = '5C48586F0DC7A2F00A099315D8915813590DA25533B0E6861B32A6E139A89786';
+const OFFICIAL_V0568_ASAR_SHA256 = '863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2';
 
 function hostFiles(lineEnding = '\r\n') {
   return new Map([
@@ -81,15 +82,20 @@ test('history grouping rejects missing, duplicate, or already-connected anchors 
   assert.throws(() => applyCandidate(collision, runtimeSource, styleSource), /resource destination already exists/);
 });
 
-test('six Patch 03 validation candidates compose against the pinned host without mutating source files', t => {
-  const archivePath = path.join(__dirname, '..', 'validation-evidence', 'lilacanime-v0.5.67-official-source', 'app.asar');
+test('six Patch 03 validation candidates compose against a pinned official host without mutating source files', t => {
+  const configuredArchivePath = process.env.DINO_PATCH03_OFFICIAL_ASAR;
+  const archivePath = configuredArchivePath || path.join(__dirname, '..', 'validation-evidence', 'lilacanime-v0.5.67-official-source', 'app.asar');
   if (!fs.existsSync(archivePath)) {
-    t.skip('The fixed-hash official source archive is not present in this checkout.');
+    t.skip('Set DINO_PATCH03_OFFICIAL_ASAR to a fixed-hash official app.asar or provide the pinned v0.5.67 validation archive.');
     return;
   }
   const bytes = fs.readFileSync(archivePath);
-  assert.equal(crypto.createHash('sha256').update(bytes).digest('hex').toUpperCase(), OFFICIAL_ASAR_SHA256);
+  const expectedSha256 = configuredArchivePath ? OFFICIAL_V0568_ASAR_SHA256 : OFFICIAL_ASAR_SHA256;
+  const expectedVersion = configuredArchivePath ? '0.5.68' : '0.5.67';
+  assert.equal(crypto.createHash('sha256').update(bytes).digest('hex').toUpperCase(), expectedSha256);
   const asar = require('@electron/asar');
+  const packageJson = JSON.parse(asar.extractFile(archivePath, 'package.json').toString('utf8'));
+  assert.equal(packageJson.version, expectedVersion);
   const source = new Map([
     ['src/app.js', asar.extractFile(archivePath, 'src/app.js').toString('utf8')],
     ['src/weekly-schedule.js', asar.extractFile(archivePath, 'src/weekly-schedule.js').toString('utf8')],
@@ -123,6 +129,11 @@ test('six Patch 03 validation candidates compose against the pinned host without
     RELATED_WORKS_RUNTIME,
     RELATED_WORKS_STYLE,
   ]) assert.ok(output.has(file), `composed archive includes ${file}`);
+  for (const file of output.keys()) {
+    if (/\.(?:c?js)$/.test(file) && !originals.has(file)) {
+      assert.doesNotThrow(() => new vm.Script(output.get(file), { filename: file }), `${file} must parse`);
+    }
+  }
   const app = output.get('src/app.js');
   const html = output.get('src/index.html');
   assert.doesNotThrow(() => new vm.Script(app));
@@ -132,6 +143,8 @@ test('six Patch 03 validation candidates compose against the pinned host without
   assert.ok(html.indexOf(SCRIPT_DESTINATION.slice(4)) < html.indexOf('weekly-schedule.js'));
   assert.ok(html.indexOf(RELATED_WORKS_RUNTIME.slice(4)) < html.indexOf('<script src="app.js"></script>'));
   assert.ok(html.indexOf(RELATED_WORKS_STYLE.slice(4)) < html.indexOf('<script src="app.js"></script>'));
+  assert.doesNotThrow(() => new vm.Script(output.get('src/weekly-schedule.js'), { filename: 'src/weekly-schedule.js' }));
+  assert.doesNotThrow(() => new vm.Script(output.get('electron/catalog-browser.cjs'), { filename: 'electron/catalog-browser.cjs' }));
   for (const name of ['src/app.js', 'src/index.html', 'src/weekly-schedule.js', 'electron/catalog-browser.cjs']) {
     const text = output.get(name);
     assert.equal(text.replace(/\r\n/g, '').includes('\n'), false, `${name} keeps its original line endings`);
