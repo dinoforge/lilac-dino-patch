@@ -88,21 +88,26 @@ function catalogQueries(items) {
     else count('IDENTITY_UNRESOLVED');
   }
 
-  // If the provider has duplicate entries with the same title/year/format/season,
-  // a title lookup cannot safely bind AniList metadata to either source ID.
-  const identityCounts = new Map();
+  // A shared exact title or alias can bind one AniList result to multiple source
+  // identities. Suppress every affected source item instead of choosing one by
+  // request order, even when their primary display titles differ.
+  const titleOwners = new Map();
   for (const identity of titleCandidates) {
-    const key = [normalized(identity.titles[0]), identity.year, identity.format, identity.season].join('|');
-    identityCounts.set(key, (identityCounts.get(key) || 0) + 1);
+    for (const title of new Set(identity.titles.map(normalized).filter(Boolean))) {
+      const key = [title, identity.year, identity.format, identity.season].join('|');
+      if (!titleOwners.has(key)) titleOwners.set(key, new Set());
+      titleOwners.get(key).add(identity.workKey);
+    }
   }
-  const selected = titleCandidates.filter(identity => {
-    const key = [normalized(identity.titles[0]), identity.year, identity.format, identity.season].join('|');
-    return identityCounts.get(key) === 1;
-  }).slice(0, MAX_TITLE_LOOKUP_ITEMS);
+  const ambiguousWorkKeys = new Set();
+  for (const workKeys of titleOwners.values()) {
+    if (workKeys.size > 1) for (const workKey of workKeys) ambiguousWorkKeys.add(workKey);
+  }
+  const selected = titleCandidates.filter(identity => !ambiguousWorkKeys.has(identity.workKey))
+    .slice(0, MAX_TITLE_LOOKUP_ITEMS);
   const selectedKeys = new Set(selected.map(identity => identity.workKey));
   for (const identity of titleCandidates) {
-    const key = [normalized(identity.titles[0]), identity.year, identity.format, identity.season].join('|');
-    if (identityCounts.get(key) > 1) count('IDENTITY_AMBIGUOUS');
+    if (ambiguousWorkKeys.has(identity.workKey)) count('IDENTITY_AMBIGUOUS');
     else if (!selectedKeys.has(identity.workKey)) count('IDENTITY_LOOKUP_DEFERRED');
   }
   const searchRequests = new Map();

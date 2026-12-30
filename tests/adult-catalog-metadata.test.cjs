@@ -547,9 +547,12 @@ test('Adult Catalog combines provider, year, format, and manual classification f
   const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g,' ').trim();
   const providers={reanime:'RE:Anime',miruro:'Miruro',animenosub:'Animenosub',ohli24:'Ohli24',linkkf:'Linkkf'};
   const adultCatalogItemYear=extractFunction('adultCatalogItemYear','adultCatalogItemFormat');
-  const adultCatalogItemFormat=extractFunction('adultCatalogItemFormat','adultCatalogFacetOptions',{normalizeSearchText:normalize});
+  const adultCatalogItemFormat=extractFunction('adultCatalogItemFormat','adultCatalogFacetOptions',{
+    normalizeAdultCatalogText:normalize,normalizeSearchText:normalize
+  });
   const adultCatalogFacetOptions=extractFunction('adultCatalogFacetOptions','filterAdultCatalogItems',{
-    adultCatalogProviderLabels:providers,adultCatalogItemYear,adultCatalogItemFormat,normalizeSearchText:normalize
+    adultCatalogProviderLabels:providers,adultCatalogItemYear,adultCatalogItemFormat,
+    normalizeAdultCatalogText:normalize,normalizeSearchText:normalize
   });
   const filterItems=extractAdultCatalogFilter('filterAdultCatalogItems','renderAdultCatalog',{
     titleOf:item=>item.title_korean||item.title,normalizeSearchText:normalize
@@ -1119,6 +1122,22 @@ test('title lookup rejects wrong year, format, season, near titles, and ambiguou
     source, { ...source, id: 'same-work-other-slug', mal_id: 'reanime:same-work-other-slug' }
   ], async () => { throw new Error('duplicate identity must be skipped without querying'); });
   assert.deepEqual(duplicateSources, {
+    available: true, requested: 0, records: [], diagnostics: [{ code: 'IDENTITY_AMBIGUOUS', count: 2 }],
+    revalidated: { anilistIds: [], malIds: [], sourceWorkKeys: [] }
+  });
+});
+
+test('shared exact aliases across distinct source identities stay unresolved before AniList lookup', async () => {
+  const source = (id, title) => item({
+    id, mal_id: `reanime:${id}`, title, title_english: title,
+    title_japanese: '共有された原題', romaji: '', title_native: '', title_original: '', synonyms: [],
+    anilistId: null, malId: null
+  });
+  const result = await lookupAdultCatalogMetadata([
+    source('alias-one', 'First Display Title'),
+    source('alias-two', 'Second Display Title')
+  ], async () => { throw new Error('ambiguous shared aliases must not issue AniList requests'); });
+  assert.deepEqual(result, {
     available: true, requested: 0, records: [], diagnostics: [{ code: 'IDENTITY_AMBIGUOUS', count: 2 }],
     revalidated: { anilistIds: [], malIds: [], sourceWorkKeys: [] }
   });

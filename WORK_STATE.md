@@ -1463,6 +1463,18 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **집중 검사 — PASS:** `tests/integrated-search.test.cjs` 70건 중 69 pass, 0 fail, 1 skip. 영문·일본어 오타가 무관한 결과 위로 정렬되고 정확 결과보다 아래에 놓이는지, 작품 그룹이 유지되는지 확인했다. 변경 JS 두 파일 `node --check` 통과.
 - **패키지/실사용 — NOT_TESTED:** 생성 Patch 01 ASAR 및 실제 공급원 결과는 확인하지 않았다. ASAR 지정이 필요한 통합 검사는 환경 입력 부재로 1건 skip됐다.
 
+## 2026-12-30 Patch 01 가나 검색·Patch 02 모호한 별칭 및 개발 ASAR 통합
+
+- **Patch 01 — COMPLETE (소스):** NFKC 이후 가타카나를 히라가나 검색 키로 접어 일본어 표기 차이를 exact/contains 검색에 반영했다. 이 보조 키는 ranking에만 쓰고 provider ID 및 work grouping 기준은 바꾸지 않는다.
+- **Patch 02 — COMPLETE (소스):** 메타데이터 제목 조회 전 각 작품의 원제와 별칭을 함께 인덱싱한다. 서로 다른 source work가 연도·형식·시즌이 같은 exact title/alias를 공유하면 해당 ID 없는 작품을 모두 `IDENTITY_AMBIGUOUS`로 남기고 AniList 요청을 보내지 않는다.
+- **생성 경계 — COMPLETE (개발 프리뷰):** `patches/patch03/manifest.json`의 통합 검색 runtime SHA를 현재 소스 SHA `5862ECB467078B90752F7C02B38ECC866CBC146CE24C9F6A230EA4F20AC6EF8E`로 갱신했다. 첫 검사에서 이전 MSVC 산출물이 오래된 embedded 파일을 담은 사실을 확인해 최신 shared-target MSVC dev manager를 사용했다. P01/02/01+02 receipt의 대상 파일 해시가 ASAR 내부 바이트와 일치한다.
+- **최신 v0.5.67 개발 프리뷰 — PASS:** 고정 공식 원본 SHA `5C48586F0DC7A2F00A099315D8915813590DA25533B0E6861B32A6E139A89786`에서 P01 `B36156238A5E4490C901A44FC54B70A65401F8AE26468E58D5855BFF1A177A05` (13 파일), P02 `32F2152BCDFB5DBEC0540997FA82799764989FB22EBD25287D59ADE61E230D29` (8 파일), P01+02 `61904EB430826523B2B540A4DDE4351BCB1AA56F36D89A60460B6E7349844FB3` (16 파일)을 생성했다. 세 receipt 모두 `installable=false`, `registered=false`; 설치하지 않았다.
+- **ASAR 집중 검사 — PASS:** P01 통합 검색 72건: 71 pass, 0 fail, 1 skip(Patch 02 전용 Adult Catalog 검사). P02 메타데이터 43/43. P01+02 combined ASAR 115/115. 테스트 harness는 패치 조합에 없는 Adult Catalog 검사만 P01에서 skip하고 생성된 Patch 02 helper 이름도 인식하도록 조정했다.
+- **소스 집중 검사 — PASS:** 동일 두 Node suite 115건: 113 pass, 0 fail, 2 skip. 네 변경 JS/test 파일 `node --check` 및 요청 변경 경로 `git diff --check` 통과. 일반 MSVC manager build는 `CARGO_INCREMENTAL=0` 및 공용 target 사용; 기존 dead-code 경고 220개가 출력됐고 변경과 무관해 일괄 억제하지 않았다.
+- **Patch 03/범용 외부 파일 — PARTIAL:** 운영 registry는 기존대로 비어 있다. 이번에 변경한 검색·메타데이터 runtime은 ASAR 내부 파일이며 Patch 03 module/host anchor 파일을 수정하지 않았다. Patch 03 module 조합 E2E는 실행하지 않았다. 기존 common transaction은 ASAR 내부 변경만 지원하며 app.asar.unpacked 등 외부 파일의 백업·부분 실패 복구는 아직 미구현이므로 안전한 외부 리소스 모듈을 적용할 수 없다.
+- **UI·실서비스·성능 — NOT_TESTED:** 화면 캡처/실제 LilacAnime, 라이브 공급원 및 AniList, 재생, Electron 성능을 검사하지 않았다. 이번 수정에는 UI layout 변경이 없다.
+- **보호/Git:** 실제 설치본·프로필·v0.2.3 배포물·공식 ASAR는 변경하지 않았다. 이전 7개 unrelated 변경은 계속 unstaged/untouched 상태로 보존한다. 이 작업 변경은 집중 검사 후 별도 기능 단위로 게시한다.
+
 ## 2026-12-30 혼합 제목 검색 및 Adult Catalog 복합 필터
 
 - **Patch 01 — COMPLETE (소스):** NFKC 정규화 뒤 로마자·한글·가나/한자 토큰을 제목 필드별로 조합 검색한다. 짧은 영문 토큰은 확장하지 않으며 기존 exact/alias 순위, 원문 공급원 요청 및 작품 병합 기준은 바꾸지 않았다.

@@ -471,6 +471,21 @@ test('mixed-language title terms and width variants match one work without admit
     'short Latin terms are not expanded into a broad cross-language match');
 });
 
+test('hiragana and katakana spellings share a search key without changing work identity', () => {
+  const katakana = item('reanime', 'kana-katakana', {
+    title: 'Frieren', title_japanese: '葬送のフリーレン', title_romaji: 'Sousou no Frieren', year: 2023, type: 'TV'
+  });
+  const hiragana = item('reanime', 'kana-hiragana', {
+    title: 'Frieren: Beyond Journey’s End', title_japanese: '葬送のふりーれん', title_romaji: 'Sousou no Frieren', year: 2023, type: 'TV'
+  });
+  const groups = groupResults([katakana, hiragana]);
+  assert.equal(groups.length, 2, 'same-provider source identities are not merged by kana search equivalence');
+  const ranked = rankGroups(groups, '葬送のフリーレン');
+  assert.deepEqual(ranked.map(group => group.searchMatchKind), ['exact', 'contains']);
+  const mixed = rankGroups([groups[1]], '葬送のフリーレン Frieren');
+  assert.equal(mixed[0].searchMatchKind, 'contains', 'mixed kana and roman title terms are checked across the same item');
+});
+
 test('verified title variants outrank a fuzzy direct title but do not displace exact results', () => {
   const variant = groupResults([item('reanime', 'variant', {
     title: 'Sousou no Frieren', title_korean: '장송의 프리랜', anilistId: 501
@@ -1640,7 +1655,11 @@ test('search identity and dispatch normalization stay stable under Turkish casin
   assert.equal(result.statuses[0].attempts,1);
 });
 
-test('Adult Catalog title de-duplication and local suggestions use stable casing for English titles',()=>{
+test('Adult Catalog title de-duplication and local suggestions use stable casing for English titles', {
+  skip: Boolean(previewPath && !appSource.includes('function adultCatalogTitleDetails('))
+    ? 'Patch 02 is not selected in this package composition'
+    : false
+}, () => {
   const detailsStart=appSource.indexOf('function adultCatalogTitleDetails(');
   const detailsEnd=appSource.indexOf('\nfunction updateAdultCatalogCardTitleDetails(',detailsStart);
   const packagedCatalogHelper=Boolean(previewPath&&appSource.includes('function normalizeAdultCatalogText('));

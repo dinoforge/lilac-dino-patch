@@ -190,6 +190,14 @@
   }
 
   const titleKey = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+  function kanaScriptSearchKey(value) {
+    const normalized = String(value || '').normalize('NFKC');
+    const hiragana = Array.from(normalized, char => {
+      const code = char.codePointAt(0);
+      return code >= 0x30A1 && code <= 0x30F6 ? String.fromCodePoint(code - 0x60) : char;
+    }).join('');
+    return titleKey(hiragana);
+  }
   const KOREAN_TITLE_FIELDS = ['title_korean', 'title_ko', 'korean_title', 'titleKo'];
   function koreanDisplayTitle(item = {}) {
     return [...KOREAN_TITLE_FIELDS.map(field => item?.[field]), item.displayTitle, item.title]
@@ -554,9 +562,9 @@
   }
   function mixedTitleTermsMatch(query, titleValues) {
     const rawTokens=String(query||'').normalize('NFKC').match(/[\p{Script=Latin}\p{N}]+|[\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]+/gu)||[];
-    const tokens=[...new Set(rawTokens.map(titleKey).filter(Boolean))];
+    const tokens=[...new Set(rawTokens.map(kanaScriptSearchKey).filter(Boolean))];
     if(tokens.length<2)return false;
-    const candidates=titleValues.map(titleKey).filter(Boolean);
+    const candidates=titleValues.map(kanaScriptSearchKey).filter(Boolean);
     return tokens.every(token=>{
       const numeric=/^\p{N}+$/u.test(token);
       const letters=Array.from(token).filter(char=>/\p{L}/u.test(char)).length;
@@ -578,6 +586,9 @@
     if (aliasKeys.includes(key)) return 'alias';
     if (Array.from(key).length >= 3
       && (titleKeys.some(value => value.includes(key)) || aliasKeys.some(value => value.includes(key)))) return 'contains';
+    const kanaKey = kanaScriptSearchKey(query);
+    if (kanaKey && kanaKey !== key
+      && [...explicit, ...aliasesForSearch].some(value => kanaScriptSearchKey(value) === kanaKey)) return 'contains';
     if(mixedTitleTermsMatch(query,[...explicit,...aliasesForSearch]))return 'contains';
 
     const initialKey = initialQueryKey(query);
