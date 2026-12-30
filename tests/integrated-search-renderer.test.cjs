@@ -104,3 +104,80 @@ test('leaving a busy search cancels it and clears the live region busy state', (
   assert.equal(status.dataset.state, 'idle');
   assert.equal(status.attributes['aria-busy'], 'false');
 });
+
+test('integrated search cards show only distinct supported source labels and expose them accessibly', () => {
+  const providers = ['reanime', 'miruro', 'animenosub'];
+  const labels = { reanime: 'RE:Anime', miruro: 'Miruro', animenosub: 'Animenosub', linkkf: 'Linkkf' };
+  const sourceView = vm.runInNewContext(`(${app.slice(
+    app.indexOf('function integratedCardSources('),
+    app.indexOf('\nfunction card(', app.indexOf('function integratedCardSources('))
+  ).trim()})`, {
+    LilacIntegratedSearch: { PROVIDERS: providers },
+    SOURCE_LABELS: labels
+  });
+  const rendered = sourceView({ groupKey: 'anilist:11', sourceItems: [
+    { provider: 'reanime', mal_id: 'reanime:11' },
+    { provider: 'reanime', mal_id: 'reanime:duplicate' },
+    { provider: 'linkkf', mal_id: 'linkkf:11' },
+    { provider: 'miruro', id: 'miruro:11' },
+    { provider: 'animenosub', mal_id: 'animenosub:11' }
+  ] });
+  assert.deepEqual(JSON.parse(JSON.stringify(rendered)), [
+    { provider: 'reanime', label: 'RE:Anime' },
+    { provider: 'miruro', label: 'Miruro' },
+    { provider: 'animenosub', label: 'Animenosub' }
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(sourceView({ sourceItems: [
+    { provider: 'reanime', mal_id: 'reanime:11' }
+  ] }))), [], 'non-integrated cards do not inherit integrated source labels');
+
+  const cardStart = app.indexOf('function card(a)');
+  const cardEnd = app.indexOf('\nfunction renderCards(', cardStart);
+  const cardSource = app.slice(cardStart, cardEnd);
+  assert.match(cardSource, /chip\.textContent=source\.label/);
+  assert.match(cardSource, /검색 공급원 \$\{integratedSourceNames\.join\(', '\)\}/);
+  assert.match(cardSource, /row\.setAttribute\('aria-hidden','true'\)/,
+    'visible source chips are decorative because the card role exposes the same labels as its accessible name');
+});
+
+test('integrated search empty panel separates total provider failure, provider filter emptiness, and no matches', () => {
+  const panel = { hidden: true, classList: { toggle(_name, hidden) { panel.hidden = hidden; } } };
+  const title = { textContent: '' }, description = { textContent: '' };
+  const env = {
+    currentSearchQuery: '원제', currentSearchFilter: 'all', currentSearchStatuses: [
+      { provider: 'reanime', state: 'failed' }, { provider: 'miruro', state: 'failed' }
+    ],
+    labels: { reanime: 'RE:Anime', miruro: 'Miruro' }
+  };
+  const render = vm.runInNewContext(`(${app.slice(
+    app.indexOf('function renderIntegratedSearchEmpty('),
+    app.indexOf('\nfunction hideIntegratedSearchFilters(', app.indexOf('function renderIntegratedSearchEmpty('))
+  ).trim()})`, {
+    $: selector => ({ '#searchEmpty': panel, '#searchEmptyTitle': title, '#searchEmptyDescription': description })[selector] || null,
+    currentSearchQuery: env.currentSearchQuery,
+    currentSearchFilter: env.currentSearchFilter,
+    currentSearchStatuses: env.currentSearchStatuses,
+    SOURCE_LABELS: env.labels
+  });
+  render([]);
+  assert.equal(panel.hidden, false);
+  assert.equal(title.textContent, '검색 결과를 불러오지 못했어요');
+
+  env.currentSearchStatuses = [{ provider: 'reanime', state: 'ready' }, { provider: 'miruro', state: 'partial' }];
+  env.currentSearchFilter = 'reanime';
+  const filteredRender = vm.runInNewContext(`(${app.slice(
+    app.indexOf('function renderIntegratedSearchEmpty('),
+    app.indexOf('\nfunction hideIntegratedSearchFilters(', app.indexOf('function renderIntegratedSearchEmpty('))
+  ).trim()})`, {
+    $: selector => ({ '#searchEmpty': panel, '#searchEmptyTitle': title, '#searchEmptyDescription': description })[selector] || null,
+    currentSearchQuery: env.currentSearchQuery,
+    currentSearchFilter: env.currentSearchFilter,
+    currentSearchStatuses: env.currentSearchStatuses,
+    SOURCE_LABELS: env.labels
+  });
+  filteredRender([]);
+  assert.equal(title.textContent, 'RE:Anime 결과가 없어요');
+  assert.match(description.textContent, /전체를 선택/);
+  filteredRender([{ mal_id: 'one' }]);
+  assert.equal(panel.hidden, true);
+});

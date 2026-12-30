@@ -165,18 +165,36 @@ function switchView(name) {
   if(name!=='player')document.querySelector('main').scrollTo({top:0,behavior:'smooth'});
 }
 
+function integratedCardSources(item) {
+  if(!item?.groupKey||!Array.isArray(item.sourceItems))return [];
+  const seen=new Set(),providers=Array.isArray(LilacIntegratedSearch?.PROVIDERS)?LilacIntegratedSearch.PROVIDERS:[];
+  return item.sourceItems.flatMap(source=>{
+    const provider=String(source?.provider||''),id=source?.mal_id??source?.id;
+    if(!providers.includes(provider)||id==null||String(id).trim()===''||seen.has(provider))return [];
+    seen.add(provider);
+    return [{provider,label:SOURCE_LABELS[provider]||provider}];
+  });
+}
+
 function card(a) {
   rememberAnime(a);const el=document.createElement('article'); el.className='anime-card'; el.dataset.id=a.mal_id;
+  const integratedSources=integratedCardSources(a),integratedSourceNames=integratedSources.map(source=>source.label);
   const latestEpisode=Number(a.latestEpisodeNumber)||0,latestDate=Number(a.latestAiringAt)?new Intl.DateTimeFormat('ko-KR',{month:'numeric',day:'numeric'}).format(new Date(Number(a.latestAiringAt)*1000)):'';
   const savedSource=a.sourceItems?.find(item=>state.library.some(savedItem=>String(savedItem.mal_id)===String(item.mal_id))),libraryNew=Boolean(a.libraryUpdateNew),libraryItem=savedSource||a.sourceItems?.find(item=>String(item.mal_id)===String(a.mal_id))||a,isCardSaved=Boolean(savedSource)||saved(a.mal_id);
   if(latestEpisode)el.classList.add('latest-episode-card');
   const episodeMeta=LilacAnimeMeta.episodeLabel(a),regularMeta=[a.year,a.type,episodeMeta].filter(Boolean).map(value=>escapeHtml(String(value))).join(' · '),latestMeta=[latestDate?`방영 ${latestDate}`:'',episodeMeta].filter(Boolean).map(value=>escapeHtml(String(value))).join(' · '),weekdayDate=Number(a.weekdayAiringAt)?new Intl.DateTimeFormat('ko-KR',{month:'numeric',day:'numeric'}).format(new Date(Number(a.weekdayAiringAt)*1000)):'',weekdayMeta=a.weekdayEpisodeNumber?[`EP.${Number(a.weekdayEpisodeNumber)}`,weekdayDate?`방영 ${weekdayDate}`:''].filter(Boolean).join(' · '):regularMeta;
-  el.innerHTML=`<div class="poster"><button class="heart ${isCardSaved?'saved':''}" title="내 목록">${heartIcon()}</button>${a.score?`<span class="score">★ ${escapeHtml(String(a.score))}</span>`:''}${libraryNew?'<span class="library-new-badge">NEW</span>':''}${latestEpisode?`<span class="latest-episode-badge">EP.${escapeHtml(String(latestEpisode))}</span>`:''}${a.sourceCount>1?`<span class="source-count-badge">${a.sourceCount}개 소스</span>`:''}</div><h3 ${titleAttr(a)}>${escapeHtml(titleOf(a))}</h3>${originalTitleMarkup(a,'anime-card-native')}<p>${a.weekdaySchedule?weekdayMeta:latestEpisode?latestMeta:regularMeta}</p>`;
+  el.innerHTML=`<div class="poster"><button class="heart ${isCardSaved?'saved':''}" title="내 목록">${heartIcon()}</button>${a.score?`<span class="score">★ ${escapeHtml(String(a.score))}</span>`:''}${libraryNew?'<span class="library-new-badge">NEW</span>':''}${latestEpisode?`<span class="latest-episode-badge">EP.${escapeHtml(String(latestEpisode))}</span>`:''}${a.sourceCount>1&&!integratedSources.length?`<span class="source-count-badge">${a.sourceCount}개 소스</span>`:''}</div><h3 ${titleAttr(a)}>${escapeHtml(titleOf(a))}</h3>${originalTitleMarkup(a,'anime-card-native')}<p>${a.weekdaySchedule?weekdayMeta:latestEpisode?latestMeta:regularMeta}</p>`;
+  if(integratedSources.length){
+    const row=document.createElement('div');row.className='integrated-card-sources';row.setAttribute('aria-hidden','true');
+    const label=document.createElement('span');label.className='integrated-card-sources-label';label.textContent='공급원';row.append(label);
+    for(const source of integratedSources){const chip=document.createElement('span');chip.className='integrated-card-source';chip.textContent=source.label;row.append(chip)}
+    el.append(row);
+  }
   const searchMatchLabel={alias:'별칭 일치',chosung:'초성 일치',typo:'오타 유사'}[a.searchMatchKind];
   if(searchMatchLabel){const badge=document.createElement('span');badge.className='search-match-badge';badge.textContent=searchMatchLabel;el.querySelector('.poster')?.append(badge)}
   setBackgroundImage(el.querySelector('.poster'),imageOf(a));
   // The whole card opens the anime (its title and facts too, the row in 인기 순위), with Enter or Space as well.
-  el.tabIndex=0;el.setAttribute('role','button');el.setAttribute('aria-label',[titleOf(a),originalTitleOf(a),latestEpisode?`${latestEpisode}화 ${a.latestEpisodeKind==='updated'?'최신 업데이트':'최신 방영'} 회차 재생`:'',libraryNew?'새 회차 있음':''].filter(Boolean).join(' '));
+  el.tabIndex=0;el.setAttribute('role','button');el.setAttribute('aria-label',[titleOf(a),originalTitleOf(a),integratedSourceNames.length?`검색 공급원 ${integratedSourceNames.join(', ')}`:'',latestEpisode?`${latestEpisode}화 ${a.latestEpisodeKind==='updated'?'최신 업데이트':'최신 방영'} 회차 재생`:'',libraryNew?'새 회차 있음':''].filter(Boolean).join(' '));
   const open=()=>a.groupKey?openDetail(a.mal_id,{groupKey:a.groupKey}):openDetail(a.mal_id);
   el.addEventListener('click', e => { if(e.target.closest('.heart'))return;if(latestEpisode)playLatestEpisode(a);else open(); });
   el.addEventListener('keydown', e => { if((e.key==='Enter'||e.key===' ')&&e.target===el){e.preventDefault();if(latestEpisode)playLatestEpisode(a);else open()} });
@@ -2174,8 +2192,26 @@ async function playLatestEpisode(anime){
 function renderIntegratedSearchCards(){
   const groups=LilacIntegratedSearch.filterGroups(currentSearchGroups,currentSearchFilter);
   renderCards('#searchGrid',groups);
+  renderIntegratedSearchEmpty(groups);
 }
-function hideIntegratedSearchFilters(){const container=$('#searchProviderFilters');container?.classList.add('hidden');container?.replaceChildren()}
+function renderIntegratedSearchEmpty(groups){
+  const panel=$('#searchEmpty');if(!panel)return;
+  const title=$('#searchEmptyTitle'),description=$('#searchEmptyDescription');if(!title||!description)return;
+  const visible=Boolean(currentSearchQuery)&&!groups.length;
+  panel.classList.toggle('hidden',!visible);if(!visible)return;
+  const failed=currentSearchStatuses.filter(status=>status.state==='failed'),partial=currentSearchStatuses.filter(status=>status.state==='partial');
+  if(failed.length===currentSearchStatuses.length&&currentSearchStatuses.length){
+    title.textContent='검색 결과를 불러오지 못했어요';
+    description.textContent='모든 통합 공급원이 응답하지 않았습니다. 연결 상태를 확인한 뒤 검색을 다시 시작해 주세요.';
+  }else if(currentSearchFilter!=='all'){
+    title.textContent=`${SOURCE_LABELS[currentSearchFilter]||'선택한 공급원'} 결과가 없어요`;
+    description.textContent='다른 공급원 결과도 보려면 공급원 필터에서 전체를 선택해 주세요.';
+  }else{
+    title.textContent='검색 결과가 없어요';
+    description.textContent=partial.length?'일부 공급원이 응답하지 않아 결과가 적을 수 있습니다. 원제나 다른 제목 표기도 시도해 보세요.':'원제, 번역 제목 또는 다른 표기로 다시 찾아보세요.';
+  }
+}
+function hideIntegratedSearchFilters(){const container=$('#searchProviderFilters');container?.classList.add('hidden');container?.replaceChildren();$('#searchEmpty')?.classList.add('hidden')}
 function applyIntegratedSearchResult(result){
   const items=Array.isArray(result?.items)?result.items:[];
   for(const item of items)rememberAnime(item);
@@ -2277,7 +2313,7 @@ function bindSearchAutocomplete(inputId,listId){const input=$(`#${inputId}`),pop
 }
 document.addEventListener('pointerdown',event=>{for(const control of searchAutocompleteControls)if(!control.popup.parentElement.contains(event.target)){control.popup.classList.add('hidden');control.input.setAttribute('aria-expanded','false');control.input.removeAttribute('aria-activedescendant')}});
 async function doSearch(query) {
-  query=query.trim();if(!query)return;cancelPendingPlaybackLookups();activeIntegratedSearchController?.abort();activeIntegratedSearchController=null;saveRecentSearch(query);switchView('search');$('#pageSearch').value=query;$('#globalSearch').value=query;setIntegratedSearchStatus(state.contentSourceMode==='integrated'?'모든 통합 공급원에서 검색 중...':`${SOURCE_LABELS[state.source]||state.source}에서 검색 중...`,'loading',true);$('#searchGrid').replaceChildren();$('#filterMore').classList.add('hidden');$('#filterBar').classList.add('hidden');$('#filterPanel').classList.add('hidden');
+  query=query.trim();if(!query)return;cancelPendingPlaybackLookups();activeIntegratedSearchController?.abort();activeIntegratedSearchController=null;saveRecentSearch(query);switchView('search');$('#pageSearch').value=query;$('#globalSearch').value=query;setIntegratedSearchStatus(state.contentSourceMode==='integrated'?'모든 통합 공급원에서 검색 중...':`${SOURCE_LABELS[state.source]||state.source}에서 검색 중...`,'loading',true);$('#searchGrid').replaceChildren();hideIntegratedSearchFilters();$('#filterMore').classList.add('hidden');$('#filterBar').classList.add('hidden');$('#filterPanel').classList.add('hidden');
   const token=doSearch.token=(doSearch.token||0)+1;let requestController=null;currentSearchQuery=query;currentSearchFilter='all';currentSearchGroups=[];currentSearchStatuses=[];searchGroupsByKey.clear();$('#searchProviderFilters').replaceChildren();$('#searchProviderFilters').classList.add('hidden');
   try{
     if(state.contentSourceMode!=='integrated'&&state.source==='linkkf'){

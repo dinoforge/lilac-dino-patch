@@ -1549,6 +1549,13 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **집중 검사 — PASS:** 이어보기 후보 Node 검사 6/6. v0.5.67/v0.5.68 고정 SHA 원본 변환에서 `currentPlaybackContext.resumeProgress` 소비, 95% 경계 및 stale percent 사례를 확인했다. JS 구문 검사와 `git diff --check` 통과.
 - **실행/패키지 — NOT_TESTED:** 생성 ASAR, Rust registry 실행, 실제 Electron 이어보기 동작은 확인하지 않았다. 후보는 계속 test-only이며 운영 registry는 비어 있다.
 
+## 2026-12-30 통합 검색 공급원·빈 상태 UI
+
+- **Patch 01 UI — COMPLETE (source):** 통합 검색 카드 아래에 실제 연결된 RE:Anime·Miruro·Animenosub 이름을 표시한다. 검색 결과의 카드 accessible name에도 공급원명이 들어가고, 기존 카드 클릭·키보드 열기 흐름은 유지한다. 전체 검색 실패, 선택 공급원 결과 없음, 일반 검색 결과 없음은 좁은 창에서도 읽을 수 있는 별도 상태 패널로 구분한다.
+- **집중 검사 — PASS:** `tests/integrated-search-renderer.test.cjs` 9/9, `node --check src/app.js`, 검사 파일 `node --check`, scoped `git diff --check` 통과. 공유 Cargo target의 MSVC developer environment로 `cargo test --bin dino-native-manager external_resource_plan -- --nocapture`도 3/3 통과했다. 디렉터리 링크 fixture는 Windows 토큰의 ERROR_PRIVILEGE_NOT_HELD 때문에 명시적으로 skip 로그를 냈으며 reparse 경계 실행은 미검증이다.
+- **화면/패키지 — NOT_TESTED:** Electron 실제 화면 캡처와 생성 ASAR는 확인하지 않았다. 기존 외부 리소스 코드는 계획 계층에 머물며 파일 백업·쓰기·공통 journal·복구는 아직 연결되지 않았다.
+- **Git/보호:** 기존 unrelated 수정 2개와 미추적 항목 5개를 보존한다. 실제 LilacAnime·사용자 프로필·정식 산출물은 변경하지 않았다.
+
 ## 2026-12-30 외부 리소스 계획 시작 및 Adult Catalog 검색 구조 정리
 
 - **Patch 03 후보 연결 — PARTIAL:** 기록 그룹화와 이어보기 상세 후보를 고정 SHA의 v0.5.67 및 v0.5.68 호스트 각각에 연속 적용하는 회귀를 추가했다. 양쪽 런타임이 기존 `state.history`/`saveHistorySoon()` 경로를 공유하고 별도 기록 writer를 추가하지 않는지, 스크립트 로드가 `app.js`보다 앞서는지 확인한다. 두 후보는 계속 격리 후보이며 production registry는 0개다.

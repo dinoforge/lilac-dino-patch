@@ -280,6 +280,70 @@
   .search-provider-chip{transition:none}
 }
 
+/* Search cards identify their real integrated sources without making the
+   poster overlay carry duplicate counts; the empty panel keeps failures and
+   genuinely empty searches visible in the same visual hierarchy. */
+#searchGrid .integrated-card-sources{
+  min-height:22px;
+  margin:8px 2px 0;
+  gap:5px;
+  line-height:1.35
+}
+#searchGrid .integrated-card-sources-label{
+  color:var(--muted);
+  font-size:9px;
+  line-height:1.5
+}
+#searchGrid .integrated-card-source{
+  min-height:21px;
+  padding:2px 6px;
+  border-radius:6px;
+  font-size:9px;
+  line-height:1.35
+}
+.search-empty-state{
+  display:grid;
+  grid-template-columns:44px minmax(0,1fr);
+  align-items:center;
+  gap:13px;
+  max-width:760px;
+  margin:18px 0 28px;
+  padding:17px 19px;
+  border:1px solid var(--line);
+  border-radius:13px;
+  background:color-mix(in srgb,var(--panel) 92%,var(--lilac) 8%)
+}
+.search-empty-mark{
+  display:grid;
+  place-items:center;
+  width:42px;
+  height:42px;
+  border:1px solid color-mix(in srgb,var(--lilac) 35%,var(--line));
+  border-radius:12px;
+  background:color-mix(in srgb,var(--panel) 76%,var(--lilac) 24%);
+  color:var(--lilac);
+  font-size:27px;
+  line-height:1
+}
+.search-empty-state h2{
+  margin:0 0 4px;
+  color:var(--text);
+  font-size:14px;
+  line-height:1.45
+}
+.search-empty-state p{
+  margin:0;
+  color:var(--muted);
+  font-size:11px;
+  line-height:1.6;
+  overflow-wrap:anywhere
+}
+@media(max-width:460px){
+  .search-empty-state{grid-template-columns:36px minmax(0,1fr);gap:10px;padding:13px}
+  .search-empty-mark{width:36px;height:36px;border-radius:10px;font-size:23px}
+  #searchGrid .integrated-card-source{font-size:8.5px}
+}
+
 
 /* Only actual provider-detail episode increases receive the subtle new-episode
    accent; no catalog-only guess is presented as a confirmed new episode. */
