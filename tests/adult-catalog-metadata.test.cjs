@@ -1167,6 +1167,25 @@ test('items without external IDs use bounded exact title, year, and format looku
   assert.equal(classify({ ...source, id: 'other-source', mal_id: 'reanime:other-source' }, { verifiedMetadata: result.records }).status, 'UNKNOWN');
 });
 
+test('normalized duplicate title variants do not consume the bounded lookup slot needed by the original title', async () => {
+  const source = item({
+    id: 'normalized-title-duplicate', mal_id: 'reanime:normalized-title-duplicate',
+    title: 'Example Exact Title', title_english: ' example   exact title ',
+    title_japanese: '原作の日本語題名', title_native: '原作の日本語題名',
+    title_original: '', romaji: '', anilistId: null, malId: null, year: 2021, type: 'TV', season: 'FALL 2021'
+  });
+  const queries = catalogQueries([source]).requests;
+  assert.deepEqual(queries.map(request => request.title), ['Example Exact Title', '原作の日本語題名'],
+    'normalization removes duplicate variants before applying the existing two-title request bound');
+  const media = { id: 710, idMal: 810, seasonYear: 2021, format: 'TV', season: 'FALL',
+    title: { native: '原作の日本語題名' }, synonyms: [], genres: ['Drama'] };
+  const result = await lookupAdultCatalogMetadata([source], async () => ({
+    search0: searchPage([]), search1: searchPage([media])
+  }));
+  assert.equal(result.records.length, 1, 'the original-title hit remains eligible for exact identity matching');
+  assert.equal(result.records[0].sourceMatch.title, '原作の日本語題名');
+});
+
 test('title lookup rejects wrong year, format, season, near titles, and ambiguous AniList matches', async () => {
   const source = item({ id: 'unmapped-title', mal_id: 'reanime:unmapped-title', title: 'Exact Catalog Title',
     title_english: '', title_japanese: '', romaji: '', anilistId: null, malId: null, year: 2021, type: 'TV', season: 'FALL 2021' });

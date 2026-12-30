@@ -24,7 +24,8 @@ function hasExplicitHentaiGenre(genres) {
 }
 
 function sourceTitleValues(item) {
-  return [...new Set([
+  const seen = new Set();
+  return [
     item?.title,
     item?.title_english,
     item?.title_japanese,
@@ -32,7 +33,14 @@ function sourceTitleValues(item) {
     item?.title_native,
     item?.title_original
   ].filter(value => typeof value === 'string').map(value => value.trim())
-    .filter(value => value.length >= 3 && value.length <= 300))].slice(0, MAX_TITLES_PER_LOOKUP);
+    .filter(value => value.length >= 3 && value.length <= 300)
+    .filter(value => {
+      const key = normalized(value);
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, MAX_TITLES_PER_LOOKUP);
 }
 
 function seasonName(value) {

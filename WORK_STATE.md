@@ -1518,3 +1518,10 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Patch 03 — COMPLETE (선택 후보 소스):** 저장된 `workIdentityKey`가 같은 레코드의 AniList/MAL ID와 충돌하면 공급원 범위 ID로 격리한다. 여러 레코드에서 한 AniList ID가 여러 MAL ID에 연결되거나 역방향 충돌이 있으면 해당 외부 ID를 교차 공급원 묶기에 쓰지 않는다. 일관된 ID 쌍과 시즌/연도/형식이 같은 기록은 계속 묶고, 제목만으로는 묶지 않는다.
 - **집중 검사 — PASS:** `node --check patches/patch03/modules/history-grouping.js`; `node --test tests/patch03-history-grouping-candidate.test.cjs` 11/11. 단일 키 충돌, 양방향 ID 관계 충돌, 일관된 ID 쌍 유지, 기록 비변경, 최근 회차 우선 및 pinned v0.5.67/v0.5.68 host 변환 계약을 확인했다. v0.5.68은 고정 원본 SHA 검사를 포함한 메모리 내 합성 검사이며 ASAR 파일 생성·설치 검사는 아니다.
 - **제품/운영 경계:** 이 코드는 Patch 03 선택 후보 runtime이며 production registry에는 등록되지 않았다. Rust ASAR 생성은 shared Cargo target의 `.cargo-build-lock` 접근 거부로 미검증이다. 외부 파일 공통 트랜잭션도 아직 미구현이다.
+
+## 2026-12-30 Patch 02 AniList 원제 조회 슬롯 보호
+
+- **Patch 02 — COMPLETE (source):** AniList 제목 조회의 기존 2개 요청 한도를 유지하면서, 제목 필드가 대소문자·공백만 다르게 중복될 경우 먼저 NFKC 정규화해 한 슬롯으로 처리한다. 이후 일본어/원제 변형이 조회 대상에서 밀려나 정확 제목 매칭을 놓치던 경로를 수정했다. 공급원 API에는 선택된 첫 원문 표기를 그대로 전달한다.
+- **집중 검사 — PASS:** `tests/adult-catalog-metadata.test.cjs` 47건 중 46 통과, 0 실패, 기존 ASAR 입력 의존 skip 1. 새 회귀는 제목·영어 변형이 정규화 중복이어도 일본어 원제 AniList 응답을 정확한 연도·형식·시즌 기준으로 연결하는지 확인한다. 변경 JS 두 파일의 `node --check`와 `git diff --check` 통과.
+- **실서비스/패키지 — NOT_TESTED:** AniList 실서비스와 라이브러리 UI는 호출·조작하지 않았다. 최신 Rust ASAR 합성은 기존 shared Cargo target 잠금 접근 차단 상태라 재시도하지 않았으며 이 소스 변경을 생성 패키지로 검증하지 않았다.
+- **보호/Git:** 이번 기능 단위에서는 adapter, 회귀 테스트 및 이 기록만 게시한다. 기존 무관한 변경은 계속 보존한다. 실제 설치본·프로필·정식 산출물은 변경하지 않았다.
