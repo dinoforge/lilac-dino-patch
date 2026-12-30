@@ -1462,3 +1462,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Patch 01 — COMPLETE (소스):** 한글에만 적용되던 1글자 오타 순위 신호를 보수적인 길이 기준으로 영문 6자 이상, 일본어 5자 이상 검색에도 확장했다. 정확 일치가 계속 먼저 오며 결과를 합치거나 제거하지 않는다.
 - **집중 검사 — PASS:** `tests/integrated-search.test.cjs` 70건 중 69 pass, 0 fail, 1 skip. 영문·일본어 오타가 무관한 결과 위로 정렬되고 정확 결과보다 아래에 놓이는지, 작품 그룹이 유지되는지 확인했다. 변경 JS 두 파일 `node --check` 통과.
 - **패키지/실사용 — NOT_TESTED:** 생성 Patch 01 ASAR 및 실제 공급원 결과는 확인하지 않았다. ASAR 지정이 필요한 통합 검사는 환경 입력 부재로 1건 skip됐다.
+
+## 2026-12-30 혼합 제목 검색 및 Adult Catalog 복합 필터
+
+- **Patch 01 — COMPLETE (소스):** NFKC 정규화 뒤 로마자·한글·가나/한자 토큰을 제목 필드별로 조합 검색한다. 짧은 영문 토큰은 확장하지 않으며 기존 exact/alias 순위, 원문 공급원 요청 및 작품 병합 기준은 바꾸지 않았다.
+- **Patch 02 — COMPLETE (소스/UI):** Adult Catalog에 공급원·연도·형식·자동/직접 분류 필터를 추가해 제목 검색과 함께 적용한다. 선택 조건과 결과 수를 안내하고 초기화할 수 있다. 새 facet 목록은 catalog render revision에서만 다시 만들며 수동 제외는 기존 관리 패널에 남긴다.
+- **집중 검사 — PASS:** 통합 집중 테스트 113건 중 111 pass, 실패 0, skip 2. 생략은 등록 생성 ASAR가 필요한 통합 검색 검사와 공식 패치 ASAR가 필요한 AniList client 검사다. `src/app.js`, `src/integrated-search.js` 구문 검사와 요청 파일 범위의 `git diff --check`를 실행했다.
+- **Patch 03/외부 파일 — PARTIAL:** 기존 8개 모듈은 격리 검증 registry에 유지되고 운영 registry는 비어 있다. 현재 후보 preview/transaction은 ASAR 내부 파일을 합성한다. 이번 검색·분류 UI 변경은 ASAR 안의 JS/HTML/CSS만 필요해 외부 파일 구조를 넓히지 않았다.
+- **패키지/실사용 — NOT_TESTED:** 변경 소스를 담은 최신 ASAR를 생성하지 않았고, 실제 LilacAnime UI·공급원·AniList 동작은 확인하지 않았다. 실제 설치본과 프로필은 건드리지 않았다.
+- **보호/Git:** 기존 무관한 변경 7개를 유지한다. 이번 작업 변경은 아직 커밋되지 않았다.

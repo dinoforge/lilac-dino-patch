@@ -44,7 +44,11 @@ function extractAdultCatalogFilter(name, next, context = {}) {
   const adultCatalogSearchMetadataValues = extractFunction('adultCatalogSearchMetadataValues', 'adultCatalogIdentity', {
     adultCatalogProviderLabels
   });
-  return extractFunction(name, next, { adultCatalogSearchMetadataValues, ...context });
+  const adultCatalogItemYear = extractFunction('adultCatalogItemYear', 'adultCatalogItemFormat');
+  const adultCatalogItemFormat = extractFunction('adultCatalogItemFormat', 'adultCatalogFacetOptions', {
+    normalizeSearchText: context.normalizeSearchText || (value => String(value || '').normalize('NFKC').toLocaleLowerCase().trim())
+  });
+  return extractFunction(name, next, { adultCatalogSearchMetadataValues, adultCatalogItemYear, adultCatalogItemFormat, ...context });
 }
 
 test('manual exclusions keep an identity-safe title snapshot for the Adult Catalog manager', () => {
@@ -537,6 +541,65 @@ test('Adult Catalog year sorting puts dated work newest first and unknown dates 
   assert.deepEqual(sortItems(scored, 'score').map(item => item.title), ['High Score', 'Low Score'], 'existing score order remains intact');
   assert.match(html, /<option value="year">연도순 · 최신작 먼저<\/option>/, 'the year sort is exposed in the Adult Catalog control');
   assert.match(html, /제목, 별칭, 공급원, 연도 또는 작품 ID/, 'the search control explains its expanded scope');
+});
+
+test('Adult Catalog combines provider, year, format, and manual classification filters with search', () => {
+  const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g,' ').trim();
+  const providers={reanime:'RE:Anime',miruro:'Miruro',animenosub:'Animenosub',ohli24:'Ohli24',linkkf:'Linkkf'};
+  const adultCatalogItemYear=extractFunction('adultCatalogItemYear','adultCatalogItemFormat');
+  const adultCatalogItemFormat=extractFunction('adultCatalogItemFormat','adultCatalogFacetOptions',{normalizeSearchText:normalize});
+  const adultCatalogFacetOptions=extractFunction('adultCatalogFacetOptions','filterAdultCatalogItems',{
+    adultCatalogProviderLabels:providers,adultCatalogItemYear,adultCatalogItemFormat,normalizeSearchText:normalize
+  });
+  const filterItems=extractAdultCatalogFilter('filterAdultCatalogItems','renderAdultCatalog',{
+    titleOf:item=>item.title_korean||item.title,normalizeSearchText:normalize
+  });
+  const items=[
+    {provider:'reanime',id:'show-manual',title:'Frieren season two',title_korean:'프리렌',year:2023,type:'TV',adultCatalogManual:true},
+    {provider:'reanime',id:'show-auto',title:'Frieren season one',title_korean:'프리렌',year:2022,type:'TV'},
+    {provider:'miruro',id:'movie-auto',title:'Frieren movie',title_korean:'프리렌',year:2023,type:'Movie'}
+  ];
+  const facets=adultCatalogFacetOptions(items);
+  assert.deepEqual(JSON.parse(JSON.stringify(facets.providers)),[
+    {value:'miruro',label:'Miruro'},{value:'reanime',label:'RE:Anime'}
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(facets.years)),['2023','2022']);
+  assert.deepEqual(JSON.parse(JSON.stringify(facets.formats)),[
+    {value:'movie',label:'Movie'},{value:'tv',label:'TV'}
+  ]);
+  assert.deepEqual(filterItems(items,'프리렌',normalize,{
+    provider:'reanime',year:'2023',format:'tv',status:'manual'
+  }).map(work=>work.id),['show-manual'],'all selected filters are combined with the text query');
+  assert.deepEqual(filterItems(items,'',normalize,{provider:'reanime',status:'automatic'}).map(work=>work.id),['show-auto']);
+  assert.equal(filterItems(items,'',normalize,{}),items,'no active filter keeps the source collection and does no search normalization');
+  assert.match(html,/id="adultCatalogClearFilters"[^>]*disabled>필터 초기화/);
+  assert.match(html,/id="adultCatalogStatusFilter"/);
+  assert.match(html,/id="adultCatalogFilterSummary"[^>]*aria-live="polite"/);
+});
+
+test('Adult Catalog keeps a selected facet while its loaded options update and exposes mobile layout controls', () => {
+  const controls=new Map();
+  for(const id of ['adultCatalogProviderFilter','adultCatalogYearFilter','adultCatalogFormatFilter','adultCatalogStatusFilter']){
+    controls.set(id,{value:'',dataset:{},children:[],replaceChildren(...children){this.children=children;}});
+  }
+  const renderOptions=extractFunction('renderAdultCatalogFilterOptions','sortAdultCatalogItems',{
+    $:selector=>controls.get(selector.slice(1))||null,
+    document:{createElement:name=>({tagName:name,value:'',textContent:''})}
+  });
+  renderOptions({providers:[{value:'reanime',label:'RE:Anime'}],years:['2023'],formats:[{value:'tv',label:'TV'}]},
+    {provider:'reanime',year:'2023',format:'tv',status:'manual'});
+  assert.deepEqual([...controls.values()].map(control=>control.value),['reanime','2023','tv','manual']);
+  const previousProviderOptions=controls.get('adultCatalogProviderFilter').children;
+  renderOptions({providers:[{value:'reanime',label:'RE:Anime'},{value:'miruro',label:'Miruro'}],years:['2024','2023'],formats:[{value:'tv',label:'TV'}]},
+    {provider:'reanime',year:'2023',format:'tv',status:'manual'});
+  assert.equal(controls.get('adultCatalogProviderFilter').value,'reanime');
+  assert.notEqual(controls.get('adultCatalogProviderFilter').children,previousProviderOptions,
+    'new source metadata refreshes available choices without clearing the current facet');
+  assert.match(app,/adultCatalogClearFilters'\)\.onclick=\(\)=>/);
+  assert.ok(app.includes("for(const id of ['adultCatalogProviderFilter','adultCatalogYearFilter','adultCatalogFormatFilter','adultCatalogStatusFilter'])$('#'+id).onchange=renderAdultCatalog;"));
+  const css=readFileSync(path.join(__dirname,'..','src','adult-catalog.css'),'utf8');
+  assert.match(css,/@media\(max-width:700px\)/);
+  assert.match(css,/@media\(max-width:430px\)/);
 });
 
 test('retry queue visible-page selection toggles without clearing selections on other pages', () => {

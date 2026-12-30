@@ -297,7 +297,7 @@ function renderAdultCatalogCards(items) {
   renderAdultCatalogCards.currentRevision=currentRevision;
 }
 
-const adultCatalog={items:new Map(),renderRevision:0,classifications:new Map(),dynamicMetadata:new Map(),displayPage:0,displayPageCount:1,displayPageSize:80,displayFilter:'',metadataRetryItems:new Map(),metadataRetrySavedAt:new Map(),metadataRetrySelection:new Set(),metadataRetryVisibleKeys:new Set(),metadataRetryFilteredKeys:new Set(),metadataRetryPage:0,metadataRetryPageCount:1,metadataRetryMatchCount:0,metadataRetryFilter:'',metadataDiagnostics:[],metadataRetryDiagnostics:[],metadataRetryQueueLoaded:false,metadataRetryPersistenceFailed:false,metadataRetryOmittedCount:0,metadataRetryOmittedUnrestored:false,metadataRetryExpiredCount:0,metadataCacheLoaded:false,metadataRetryTotal:0,metadataRetryCompleted:0,seen:new Set(),offset:0,scrollTop:0,loading:false,metadataRetrying:false,done:false,started:false,error:false,metadataUnavailable:false,request:0};
+const adultCatalog={items:new Map(),renderRevision:0,classifications:new Map(),dynamicMetadata:new Map(),displayPage:0,displayPageCount:1,displayPageSize:80,displayFilter:'',displayFilterKey:'',filterFacetCache:null,metadataRetryItems:new Map(),metadataRetrySavedAt:new Map(),metadataRetrySelection:new Set(),metadataRetryVisibleKeys:new Set(),metadataRetryFilteredKeys:new Set(),metadataRetryPage:0,metadataRetryPageCount:1,metadataRetryMatchCount:0,metadataRetryFilter:'',metadataDiagnostics:[],metadataRetryDiagnostics:[],metadataRetryQueueLoaded:false,metadataRetryPersistenceFailed:false,metadataRetryOmittedCount:0,metadataRetryOmittedUnrestored:false,metadataRetryExpiredCount:0,metadataCacheLoaded:false,metadataRetryTotal:0,metadataRetryCompleted:0,seen:new Set(),offset:0,scrollTop:0,loading:false,metadataRetrying:false,done:false,started:false,error:false,metadataUnavailable:false,request:0};
 function setAdultCatalogCardItem(catalog,workKey,item){catalog.items.set(workKey,item);catalog.renderRevision=(catalog.renderRevision||0)+1}
 function deleteAdultCatalogCardItem(catalog,workKey){if(catalog.items.delete(workKey))catalog.renderRevision=(catalog.renderRevision||0)+1}
 const adultCatalogOverrideKey='dinoAdultCatalogOverrides';
@@ -936,11 +936,44 @@ function renderAdultCatalogManualDecisions() {
   }
 }
 
-function filterAdultCatalogItems(sourceItems,query,normalize=normalizeSearchText) {
-  if(!query)return sourceItems;
+function adultCatalogItemYear(item) {
+  const value=item?.year??item?.season_year??item?.seasonYear??item?.startDate?.year;
+  const match=String(value??'').match(/(?:19|20)\d{2}/);
+  return match?match[0]:'';
+}
+
+function adultCatalogItemFormat(item,normalize=normalizeSearchText) {
+  const value=[item?.format,item?.type,item?.category].find(entry=>typeof entry==='string'&&entry.trim())||'';
+  const label=String(value).normalize('NFKC').replace(/[_-]+/g,' ').replace(/\s+/g,' ').trim();
+  return {value:normalize(label),label};
+}
+
+function adultCatalogFacetOptions(sourceItems,labels=adultCatalogProviderLabels,normalize=normalizeSearchText) {
+  const providers=new Map(),years=new Set(),formats=new Map();
+  for(const item of sourceItems){
+    const provider=typeof item?.provider==='string'&&Object.hasOwn(labels,item.provider)?item.provider:'';
+    if(provider)providers.set(provider,labels[provider]);
+    const year=adultCatalogItemYear(item);if(year)years.add(year);
+    const format=adultCatalogItemFormat(item,normalize);if(format.value)formats.set(format.value,format.label);
+  }
+  return {
+    providers:[...providers].sort((a,b)=>a[1].localeCompare(b[1],'ko')).map(([value,label])=>({value,label})),
+    years:[...years].sort((a,b)=>Number(b)-Number(a)),
+    formats:[...formats].sort((a,b)=>a[1].localeCompare(b[1],'ko')).map(([value,label])=>({value,label}))
+  };
+}
+
+function filterAdultCatalogItems(sourceItems,query,normalize=normalizeSearchText,filters={}) {
+  const activeFilters=Boolean(filters.provider||filters.year||filters.format||filters.status);
+  if(!query&&!activeFilters)return sourceItems;
   const cache=filterAdultCatalogItems.searchTermCache||(filterAdultCatalogItems.searchTermCache=new WeakMap());
   return sourceItems.filter(item=>{
     if(!item||typeof item!=='object')return false;
+    if(filters.provider&&item.provider!==filters.provider)return false;
+    if(filters.year&&adultCatalogItemYear(item)!==String(filters.year))return false;
+    if(filters.format&&adultCatalogItemFormat(item,normalize).value!==filters.format)return false;
+    if(filters.status&&((item.adultCatalogManual===true?'manual':'automatic')!==filters.status))return false;
+    if(!query)return true;
     const displayTitle=titleOf(item),synonyms=Array.isArray(item.synonyms)?item.synonyms:[];
     let cached=cache.get(item);
     let unchanged=Boolean(cached&&cached.normalize===normalize&&cached.displayTitle===displayTitle&&cached.title===item.title&&cached.titleEnglish===item.title_english&&cached.titleJapanese===item.title_japanese&&cached.titleNative===item.title_native&&cached.titleOriginal===item.title_original&&cached.romaji===item.romaji&&cached.synonymCount===synonyms.length&&cached.metadataProvider===item.provider&&cached.metadataId===item.id&&cached.metadataYear===item.year&&cached.metadataSeasonYear===item.season_year&&cached.metadataSeasonYearCamel===item.seasonYear&&cached.metadataStartYear===item.startDate?.year&&cached.metadataType===item.type&&cached.metadataFormat===item.format&&cached.metadataCategory===item.category&&cached.metadataSeason===item.season&&cached.metadataPart===item.part&&cached.metadataSeasonNumber===item.seasonNumber);
@@ -957,10 +990,18 @@ function filterAdultCatalogItems(sourceItems,query,normalize=normalizeSearchText
 
 function renderAdultCatalog() {
   const query=normalizeSearchText($('#adultCatalogSearch').value);
-  if(query!==adultCatalog.displayFilter){adultCatalog.displayFilter=query;adultCatalog.displayPage=0;}
+  const filters={provider:$('#adultCatalogProviderFilter')?.value||'',year:$('#adultCatalogYearFilter')?.value||'',format:$('#adultCatalogFormatFilter')?.value||'',status:$('#adultCatalogStatusFilter')?.value||''};
+  const filterKey=JSON.stringify({query,...filters});
+  if(filterKey!==adultCatalog.displayFilterKey){adultCatalog.displayFilterKey=filterKey;adultCatalog.displayFilter=query;adultCatalog.displayPage=0;}
   const sort=$('#adultCatalogSort').value;
   const sourceItems=[...adultCatalog.items.values()];
-  const items=filterAdultCatalogItems(sourceItems,query);
+  const revision=Number(adultCatalog.renderRevision)||0;
+  if(!adultCatalog.filterFacetCache||adultCatalog.filterFacetCache.revision!==revision){
+    adultCatalog.filterFacetCache={revision,values:adultCatalogFacetOptions(sourceItems)};
+  }
+  const facets=adultCatalog.filterFacetCache.values;
+  renderAdultCatalogFilterOptions(facets,filters);
+  const items=filterAdultCatalogItems(sourceItems,query,normalizeSearchText,filters);
   sortAdultCatalogItems(items,sort);
   const pageSize=adultCatalog.displayPageSize;
   adultCatalog.displayPageCount=Math.max(1,Math.ceil(items.length/pageSize));
@@ -980,6 +1021,12 @@ function renderAdultCatalog() {
     catalogPageStatus.textContent=items.length?`${adultCatalog.displayPage+1} / ${adultCatalog.displayPageCount}페이지 · ${start}–${end} / ${items.length}개`:'0개 결과';
   }
   const manualCount=items.filter(item=>item.adultCatalogManual).length,automaticCount=items.length-manualCount;
+  const activeFilterCount=Object.values(filters).filter(Boolean).length;
+  const activeCriteriaCount=activeFilterCount+(query?1:0);
+  const filterSummary=$('#adultCatalogFilterSummary');
+  if(filterSummary)filterSummary.textContent=`${activeCriteriaCount?`${activeCriteriaCount}개 검색·필터 조건 · `:''}불러온 작품 ${sourceItems.length}개 · 검색 결과 ${items.length}개 · 자동 ${automaticCount} · 직접 지정 ${manualCount}`;
+  const clearFilters=$('#adultCatalogClearFilters');
+  if(clearFilters)clearFilters.disabled=!activeCriteriaCount;
   const allDiagnostics=sanitizeAdultCatalogMetadataDiagnostics([...adultCatalog.metadataDiagnostics,...adultCatalog.metadataRetryDiagnostics]);
   const diagnosticText=adultCatalogDiagnosticText(allDiagnostics);
   const autoMetadataLookup=window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false;
@@ -990,17 +1037,18 @@ function renderAdultCatalog() {
     autoMetadataLookup?'':'자동 조회 꺼짐 · 저장된 결과와 수동 재확인은 유지',diagnosticText].filter(Boolean).join(' · ');
   const status=$('#adultCatalogStatus');
   const busy=adultCatalog.loading||adultCatalog.metadataRetrying;
+  const hasDisplayFilter=Boolean(query||activeFilterCount);
   status.setAttribute?.('aria-busy',String(busy));
   status.textContent=adultCatalog.loading?'RE:Anime 목록을 확인하는 중…':
     adultCatalog.error?manualCount?`RE:Anime 목록을 불러오지 못했습니다. 직접 지정한 작품 ${manualCount}개만 표시 중입니다.`:'목록을 불러오지 못했습니다. 다시 시도해 주세요.':
     items.length?`작품 ${items.length}개 · 자동 ${automaticCount} · 직접 지정 ${manualCount}${metadataNotice?` · ${metadataNotice}`:''}`:
-    query?`불러온 작품 중 검색 결과가 없습니다.${metadataNotice?` · ${metadataNotice}`:''}`:adultCatalog.metadataUnavailable||diagnosticText?`분류 메타데이터를 확인하지 못했습니다. 자동 분류는 보류됩니다.${metadataNotice?` · ${metadataNotice}`:''}`:'확인된 작품이 없습니다. 다른 공급원 작품은 상세 화면에서 직접 지정할 수 있습니다.';
+    hasDisplayFilter?`현재 검색 및 필터와 일치하는 작품이 없습니다. 필터를 바꾸거나 초기화해 보세요.${metadataNotice?` · ${metadataNotice}`:''}`:adultCatalog.metadataUnavailable||diagnosticText?`분류 메타데이터를 확인하지 못했습니다. 자동 분류는 보류됩니다.${metadataNotice?` · ${metadataNotice}`:''}`:'확인된 작품이 없습니다. 다른 공급원 작품은 상세 화면에서 직접 지정할 수 있습니다.';
   if(adultCatalog.metadataRetrying){
     const total=Math.max(0,Number(adultCatalog.metadataRetryTotal)||0);
     const completed=Math.min(total,Math.max(0,Number(adultCatalog.metadataRetryCompleted)||0));
     status.textContent=`분류 정보 재확인 요청 ${completed}/${total}개 · 미완료 항목은 대기열에 보관합니다.`;
   }
-  if(status.dataset)status.dataset.state=adultCatalog.loading?'loading':adultCatalog.metadataRetrying?'progress':adultCatalog.error?'error':metadataNotice||adultCatalog.metadataUnavailable?'warning':items.length?'ready':query?'empty':'idle';
+  if(status.dataset)status.dataset.state=adultCatalog.loading?'loading':adultCatalog.metadataRetrying?'progress':adultCatalog.error?'error':metadataNotice||adultCatalog.metadataUnavailable?'warning':items.length?'ready':hasDisplayFilter?'empty':'idle';
   const progress=$('#adultCatalogProgress');
   if(progress){
     const total=Math.max(0,Number(adultCatalog.metadataRetryTotal)||0);
@@ -1022,6 +1070,28 @@ function renderAdultCatalog() {
   }
   renderAdultCatalogRetryQueue(query);
   renderAdultCatalogManualDecisions();
+}
+
+function renderAdultCatalogFilterOptions(facets,selected={}) {
+  const fields=[
+    ['adultCatalogProviderFilter','공급원 전체',facets.providers],
+    ['adultCatalogYearFilter','연도 전체',facets.years.map(value=>({value,label:value}))],
+    ['adultCatalogFormatFilter','형식 전체',facets.formats],
+    ['adultCatalogStatusFilter','분류 상태 전체',[{value:'automatic',label:'자동 분류'},{value:'manual',label:'직접 지정'}]]
+  ];
+  for(const [id,allLabel,values] of fields){
+    const control=$(`#${id}`);if(!control)continue;
+    const current=selected[id==='adultCatalogProviderFilter'?'provider':id==='adultCatalogYearFilter'?'year':id==='adultCatalogFormatFilter'?'format':'status']||'';
+    const rows=[{value:'',label:allLabel},...values];
+    if(current&&!rows.some(row=>row.value===current))rows.push({value:current,label:current});
+    const signature=JSON.stringify(rows);
+    if(control.dataset.optionsSignature!==signature){
+      const options=rows.map(row=>{const option=document.createElement('option');option.value=row.value;option.textContent=row.label;return option;});
+      control.replaceChildren(...options);
+      control.dataset.optionsSignature=signature;
+    }
+    control.value=current;
+  }
 }
 
 function sortAdultCatalogItems(items,sort) {
@@ -1299,6 +1369,13 @@ $('#adultCatalogRetryNext').onclick=()=>{
 $('#adultCatalogMetadataRetrySelected').onclick=()=>retryAdultCatalogMetadata([...adultCatalog.metadataRetrySelection]);
 $('#adultCatalogSearch').oninput=renderAdultCatalog;
 $('#adultCatalogSort').onchange=renderAdultCatalog;
+for(const id of ['adultCatalogProviderFilter','adultCatalogYearFilter','adultCatalogFormatFilter','adultCatalogStatusFilter'])$('#'+id).onchange=renderAdultCatalog;
+$('#adultCatalogClearFilters').onclick=()=>{
+  $('#adultCatalogSearch').value='';
+  for(const id of ['adultCatalogProviderFilter','adultCatalogYearFilter','adultCatalogFormatFilter','adultCatalogStatusFilter'])$('#'+id).value='';
+  adultCatalog.displayPage=0;
+  renderAdultCatalog();
+};
 
 const dinoSettingsRuntimeState={autoMetadataLookupEnabled:window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false,autoRefreshAfterManualRetry:false};
 function refreshAdultCatalogForDinoSettings(){
