@@ -1,0 +1,85 @@
+#homeView #continueSection .continue-rail {
+  gap: 14px;
+  padding: 2px 1px 14px;
+  scroll-padding-inline: 12px;
+}
+
+#homeView #continueSection .continue-card {
+  flex: 0 0 clamp(154px, 17vw, 220px);
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: calc(var(--ott-radius) + 2px);
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+}
+
+#homeView #continueSection .continue-card .continue-thumb {
+  width: 100%;
+  height: auto;
+  min-height: 86px;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--ott-radius);
+}
+
+#homeView #continueSection .continue-card > b {
+  display: -webkit-box;
+  min-height: 2.65em;
+  margin: 9px 2px 0;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.32;
+  text-overflow: ellipsis;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+#homeView #continueSection .continue-card > .continue-original {
+  display: block;
+  min-height: 1.25em;
+  margin: 3px 2px 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#homeView #continueSection .continue-card > span {
+  margin: 5px 2px 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+#homeView #continueSection .continue-card .continue-resume-position {
+  display: block;
+  min-height: 15px;
+  margin-top: 4px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  #homeView #continueSection .continue-rail {
+    gap: 10px;
+  }
+
+  #homeView #continueSection .continue-card {
+    flex-basis: min(72vw, 190px);
+    padding: 7px;
+  }
+}
+
+#homeView #continueSection .continue-card .continue-resume-position[hidden] {
+  display: none;
+}
+
+#homeView #continueSection .continue-card > .continue-original[hidden] {
+  display: none;
+}

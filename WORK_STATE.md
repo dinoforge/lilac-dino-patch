@@ -1532,3 +1532,13 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **집중 검사 — PASS:** `tests/adult-catalog-metadata.test.cjs` 48건 중 47 통과, 0 실패, 기존 생성 ASAR 입력 의존 skip 1. 새 사례는 제목 슬롯이 남은 경우 공급원 별칭으로 exact AniList 매칭하고 음성 장르를 그대로 `NOT_HENTAI`로 기록하는지 확인한다. JS 구문 검사와 `git diff --check` 통과.
 - **실서비스/패키지 — NOT_TESTED:** 실제 AniList 요청과 최신 Rust ASAR 생성은 수행하지 않았다. 후자는 기존 shared-target 잠금 접근 차단 상태이며 재시도하지 않았다.
 - **보호/Git:** 제품 adapter·회귀 테스트·이 기록만 게시 대상으로 둔다. 기존 unrelated 변경 및 설치 데이터는 보존한다.
+
+## 2026-12-30 Patch 03 이어보기 카드·저장 후보
+
+- **Patch 03 — PARTIAL (격리 후보 소스):** 새 `continue-resume-position-details` 후보가 기존 `positionSeconds`/`durationSeconds` 기록을 이어보기 카드에 표시하고, 저장된 길이와 새 영상 길이가 다르면 진행률 기준으로 위치를 보정한다. 재생 중 위치·길이 기록, seek 완료·회차 종료·renderer 숨김·pagehide 저장, 같은 키/정수 초/길이 중복 저장 억제를 기존 `saveHistorySoon` 경로에 연결했다. 홈 카드의 16:9 썸네일, 2줄 제목, 원제 보조 줄과 좁은 화면 밀도도 함께 구성했다. 카드의 접근성 설명은 현재 제목·회차·저장 위치에서 재생성해 갱신 간 중복을 막는다. 새 API 호출·설정·기록 스키마는 추가하지 않았다.
+- **생성 경계 — PARTIAL:** 검증 전용 Patch 03 registry 후보 수가 8개에서 9개가 됐다. 운영 registry는 여전히 0개이며 후보는 설치 가능 상태가 아니다.
+- **집중 검사 — PASS:** 후보/런타임/검사 파일 `node --check`; `tests/patch03-continue-resume-details-candidate.test.cjs` 6/6. 고정 SHA의 공식 v0.5.67 및 v0.5.68 ASAR에서 메모리 내 변환 anchor, 리소스 순서, 원본 입력 불변성, 원제·위치 표시, duration 보정, seek/ended/renderer 종료 저장 중복 억제를 확인했다. `git diff --check` 통과.
+- **ASAR·UI 실사용 — NOT_TESTED:** 새 생성 ASAR, Rust 후보 registry 실행, 실제 Electron GUI/화면 캡처, 재생 및 저장소 동작은 검증하지 않았다. 기존 Cargo shared-target 잠금 차단은 반복 조사하지 않았다.
+- **외부 파일 트랜잭션 — NOT_IMPLEMENTED:** active native Rust `GeneratedPatchPlan`, ledger 및 pending/recovery는 ASAR 항목의 변경/제거와 app.asar SHA를 기준으로 한다. 외부 파일별 원본·결과 해시 및 mixed rollback 기록이 없어 아직 연결하지 않았다. Python source-folder 경로를 별도 설치 트랜잭션으로 취급하지 않았다.
+- **Patch 01/02 — 유지:** 이번 변경에서 새 검색 또는 분류 결함은 입증되지 않아 해당 알고리즘은 변경하지 않았다.
+- **보호/Git:** 실제 설치본·프로필·v0.2.3 산출물과 기존 무관한 변경은 보존한다. 이 후보와 검사·상태 기록만 별도 기능 단위 게시 범위다.

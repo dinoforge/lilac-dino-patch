@@ -10,6 +10,8 @@ fn isolated_candidate_modules() -> Vec<&'static dyn PatchModule> {
         std::sync::LazyLock::new(StaticCandidateModule::home_rail_drag);
     static HISTORY_GROUPING: std::sync::LazyLock<StaticCandidateModule> =
         std::sync::LazyLock::new(StaticCandidateModule::history_grouping);
+    static CONTINUE_RESUME_DETAILS: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::continue_resume_details);
     static WEEKLY_SORT: std::sync::LazyLock<StaticCandidateModule> =
         std::sync::LazyLock::new(StaticCandidateModule::weekly_schedule_sort);
     static RELATED_WORKS: std::sync::LazyLock<StaticCandidateModule> =
@@ -23,6 +25,7 @@ fn isolated_candidate_modules() -> Vec<&'static dyn PatchModule> {
         &*TAGS,
         &*HOME_DRAG,
         &*HISTORY_GROUPING,
+        &*CONTINUE_RESUME_DETAILS,
         &*WEEKLY_SORT,
         &*RELATED_WORKS,
         &*EPISODE_SUBTITLES,
@@ -354,6 +357,81 @@ impl StaticCandidateModule {
             "No history item is rewritten, deleted, or rekeyed; the view groups existing card nodes and a separate preference flag only. DOM render cost and Electron memory use are not measured.",
             "The latest existing episode card remains visible, older existing cards expand in source order, same provider IDs with different season/year/format remain separate, and the original history array is untouched by rendering.",
             "Exclude only after official history grouping preserves each synced record, distinguishes provider IDs and same-ID season/year/format variants, and retains an equally direct per-episode view under the same checks.",
+        )
+        .with_composable_files(&["src/app.js", "src/index.html"])
+    }
+
+    fn continue_resume_details() -> Self {
+        let candidate_source =
+            include_str!("../../../../patches/patch03/modules/continue-resume-details.candidate.cjs");
+        Self::new(
+            "dino.patch03.module.continue-resume-position-details",
+            "이어보기 위치 표시 및 저장",
+            45,
+            vec![
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "continue-card-render-details",
+                    anchor: candidate_template_constant(candidate_source, "RENDER_ANCHOR"),
+                    replacement: candidate_template_constant(candidate_source, "RENDER_REPLACEMENT").into(),
+                },
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "continue-live-position-persistence",
+                    anchor: candidate_template_constant(candidate_source, "LIVE_POSITION_ANCHOR"),
+                    replacement: candidate_template_constant(candidate_source, "LIVE_POSITION_REPLACEMENT").into(),
+                },
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "continue-card-live-progress-details",
+                    anchor: candidate_template_constant(candidate_source, "LIVE_CARD_ANCHOR"),
+                    replacement: candidate_template_constant(candidate_source, "LIVE_CARD_REPLACEMENT").into(),
+                },
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "continue-resume-exact-context",
+                    anchor: candidate_template_constant(candidate_source, "RESUME_CONTEXT_ANCHOR"),
+                    replacement: candidate_template_constant(candidate_source, "RESUME_CONTEXT_REPLACEMENT").into(),
+                },
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "continue-resume-duration-retarget",
+                    anchor: candidate_template_constant(candidate_source, "RESUME_TARGET_ANCHOR"),
+                    replacement: candidate_template_constant(candidate_source, "RESUME_TARGET_REPLACEMENT").into(),
+                },
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "continue-position-save-events",
+                    anchor: candidate_template_constant(candidate_source, "SAVE_BIND_ANCHOR"),
+                    replacement: candidate_template_constant(candidate_source, "SAVE_BIND_REPLACEMENT").into(),
+                },
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "continue-position-resource-order",
+                    anchor: candidate_template_constant(candidate_source, "SCRIPT_ANCHOR"),
+                    replacement: candidate_template_constant(candidate_source, "SCRIPT_REPLACEMENT").into(),
+                },
+            ],
+            BTreeMap::from([
+                (
+                    "src/dino-patch03-continue-resume-details.js".into(),
+                    include_str!("../../../../patches/patch03/modules/continue-resume-details.js")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+                (
+                    "src/dino-patch03-continue-resume-details.css".into(),
+                    include_str!("../../../../patches/patch03/modules/continue-resume-details.css")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+            ]),
+            "Show the stored playback position and duration on continue-watching cards, and flush a changed resume position after seek completion, playback end, or renderer hide/page exit.",
+            "History already stores positionSeconds and durationSeconds, but the home card exposes only episode and percent; a seek can finish between periodic history writes.",
+            "The module uses only existing history fields and playbackDuration, adds no network or persistent setting, and flushes through the existing saveHistorySoon function on seeked, hidden, and pagehide events.",
+            "The runtime adds one time label and four guarded event handlers; DOM, CPU, memory, and Electron performance are not measured.",
+            "Cards show an elapsed/total time only when valid saved or live duration data exists; seek/ended/hidden/pagehide save requests are coalesced by work key and integer position/duration without changing the history schema.",
+            "Exclude only after the official continue card shows exact elapsed/total playback position and persists seek-complete, playback-end, and renderer-exit progress with the same history-preservation checks.",
         )
         .with_composable_files(&["src/app.js", "src/index.html"])
     }
@@ -873,6 +951,10 @@ second`;"#;
         };
         source.files.get_mut("src/app.js").unwrap().extend_from_slice(
             r#"
+function renderContinue(){el.onclick=()=>playHistoryItem(h);}
+function updateContinue(){item.progress=Math.max(0,Math.min(100,Math.round(v.currentTime/duration*100)));card.querySelector(':scope > span').textContent=`EP.${item.episode?.number||1} · ${item.progress}%`}
+function historyResume(){const context={resumeProgress:item.progress,replacesHistory:historyKeyOf(item)}}
+function applyPendingResume(){const target=pendingResumeSeconds??duration*pendingResumeProgress/100;return target}
 function episodeRichRow(){return `</span></span></button><button class="episode-download" data-download-index="${index}"`;}
 function mountEpisodeList(){section.querySelector('.episode-sort').onclick=()=>{};}
 function clearSubtitle(){currentSubtitle=null;const video=$('#video');}
@@ -880,6 +962,7 @@ async function renderAssSubtitle(){
   await ass.attach($('#video'),{subUrl:subtitle.assUrl,fonts:subtitle.fonts||[],defaultFont:font,offsetMs:Number(localStorage.getItem('subtitleSync')||0),visible:$('#subtitleEnabled').checked,fontScale:assFontScale()});
 }
 // options: {path, assUrl, assPath, fonts, source, saved}.
+init();
 "#
                 .as_bytes(),
         );
@@ -900,6 +983,7 @@ async function renderAssSubtitle(){
         const TAGS_ID: &str = "dino.patch03.module.korean-catalog-tags";
         const HOME_DRAG_ID: &str = "dino.patch03.module.home-rail-drag-hover-scope";
         const HISTORY_ID: &str = "dino.patch03.module.history-group-by-work";
+        const CONTINUE_ID: &str = "dino.patch03.module.continue-resume-position-details";
         const WEEKLY_SORT_ID: &str = "dino.patch03.module.weekly-schedule-sort";
         const RELATED_WORKS_ID: &str = "dino.patch03.module.related-works-navigation";
         const EPISODE_SUBTITLES_ID: &str =
@@ -908,7 +992,7 @@ async function renderAssSubtitle(){
         assert_eq!(production_registry().module_count(), 0);
 
         let registry = test_requested_label_registry();
-        assert_eq!(registry.module_count(), 8);
+        assert_eq!(registry.module_count(), 9);
         assert_eq!(
             registry.status_json()["status"],
             "VALIDATION_CANDIDATES_ONLY"
@@ -928,7 +1012,7 @@ async function renderAssSubtitle(){
         );
         let evidence = registry.evidence_for_source(&source, None);
         let inspections = registry.inspect(&evidence);
-        assert_eq!(inspections.len(), 8);
+        assert_eq!(inspections.len(), 9);
         assert!(inspections
             .iter()
             .all(|item| item.status == ModuleStatus::Needed));
@@ -938,6 +1022,7 @@ async function renderAssSubtitle(){
             TAGS_ID,
             HOME_DRAG_ID,
             HISTORY_ID,
+            CONTINUE_ID,
             WEEKLY_SORT_ID,
             RELATED_WORKS_ID,
             EPISODE_SUBTITLES_ID,
@@ -1021,6 +1106,18 @@ async function renderAssSubtitle(){
                     .artifact
                     .files
                     .contains_key("src/dino-patch03-history-groups.css"));
+            } else if id == CONTINUE_ID {
+                let app = String::from_utf8(prepared.artifact.files["src/app.js"].clone()).unwrap();
+                let html = String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
+                assert!(app.contains("__dinoPatch03ContinueDetails?.update(el,h)"));
+                assert!(app.contains("__dinoPatch03ContinueDetails?.update(card,item,duration)"));
+                assert!(app.contains("__dinoPatch03ContinueDetails?.bindSave"));
+                assert!(app.contains("resumeSeconds:Number.isFinite(item.positionSeconds)"));
+                assert!(app.contains("__dinoPatch03ContinueDetails?.resumeTarget"));
+                assert!(app.contains("item.durationSeconds=Math.floor(duration)"));
+                assert!(html.contains("dino-patch03-continue-resume-details.css"));
+                assert!(prepared.artifact.files.contains_key("src/dino-patch03-continue-resume-details.js"));
+                assert!(prepared.artifact.files.contains_key("src/dino-patch03-continue-resume-details.css"));
             } else if id == WEEKLY_SORT_ID {
                 let schedule =
                     String::from_utf8(prepared.artifact.files["src/weekly-schedule.js"].clone())
@@ -1094,6 +1191,7 @@ async function renderAssSubtitle(){
             TAGS_ID.to_owned(),
             HOME_DRAG_ID.to_owned(),
             HISTORY_ID.to_owned(),
+            CONTINUE_ID.to_owned(),
             WEEKLY_SORT_ID.to_owned(),
             RELATED_WORKS_ID.to_owned(),
             EPISODE_SUBTITLES_ID.to_owned(),
@@ -1103,8 +1201,8 @@ async function renderAssSubtitle(){
         let prepared = registry
             .prepare(&source, &selected, &BTreeMap::new(), None)
             .expect("explicitly mutual candidate file scopes should compose after each anchor is verified");
-        assert_eq!(prepared.ordered_ids.len(), 8);
-        assert_eq!(prepared.ledger.records.len(), 8);
+        assert_eq!(prepared.ordered_ids.len(), 9);
+        assert_eq!(prepared.ledger.records.len(), 9);
         let app = String::from_utf8(prepared.artifact.files["src/app.js"].clone()).unwrap();
         let html = String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
         let weekly =
