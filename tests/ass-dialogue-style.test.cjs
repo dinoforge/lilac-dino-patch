@@ -8,6 +8,13 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { stylePlainAssDialogue } = require('../electron/ass-dialogue-style.cjs');
 const mainSource = fs.readFileSync(path.join(__dirname, '../electron/main.cjs'), 'utf8');
+const assDialogueSettingsSource = fs.readFileSync(path.join(__dirname, '../patches/patch03/modules/ass-dialogue-settings.js'), 'utf8');
+
+function loadAssDialogueSettings() {
+  const sandbox = { module: { exports: {} }, setTimeout, clearTimeout };
+  vm.runInNewContext(assDialogueSettingsSource, sandbox);
+  return sandbox.module.exports;
+}
 
 const header = `[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&H00F0F0F0,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,30,1\nStyle: Sign,Arial,18,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,30,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`;
 
@@ -23,14 +30,18 @@ test('plain default dialogue uses a cloned style while special ASS and named sty
   assert.match(result.text, /,Sign,,0,0,0,,간판/);
 });
 
-test('file colors remain intact by default; explicit preference changes only cloned style colors', () => {
+test('file colors remain intact by default; explicit and validated user colors change only cloned style colors', () => {
   const source = `${header}Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Plain line`;
   const preserve = stylePlainAssDialogue(source, { preserveFileColor: true });
   const override = stylePlainAssDialogue(source, { preserveFileColor: false });
+  const selected = stylePlainAssDialogue(source, { preserveFileColor: false, color: '#12a4ef' });
+  const invalid = stylePlainAssDialogue(source, { preserveFileColor: false, color: 'red; injected' });
 
   assert.match(preserve.text, /Style: DinoPatchPlain,Arial,20,&H00F0F0F0/);
   assert.match(override.text, /Style: DinoPatchPlain,Arial,20,&H00FFFFFF/);
   assert.match(override.text, /Style: DinoPatchPlain,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H64000000/);
+  assert.match(selected.text, /Style: DinoPatchPlain,Arial,20,&H00EFA412/);
+  assert.match(invalid.text, /Style: DinoPatchPlain,Arial,20,&H00FFFFFF/);
 });
 
 test('ASS newline format is retained and transformed output is safe to run repeatedly', () => {
@@ -72,6 +83,13 @@ test('the selected font and shadow are applied only to safe default dialogue', (
   assert.match(result.text, /,1,2,2\.5,2,20,20,/);
   assert.match(invalidFont.text, /Style: DinoPatchPlain,Arial,20,/);
   assert.match(invalidFont.text, /,2,6,2,20,20,/);
+});
+
+test('ASS style settings stay opt-in and invalid saved colors fall back safely', async () => {
+  const assDialogueSettings = loadAssDialogueSettings();
+  assert.equal(assDialogueSettings.getEnabled(), false);
+  assert.equal(assDialogueSettings.getColor(), '#ffffff');
+  assert.equal(await assDialogueSettings.prepare({ assPath: 'user-data/subtitles/item.ass' }), null);
 });
 
 test('the main-process ASS helper only reads real subtitle files under userData/subtitles', async t => {

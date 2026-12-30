@@ -13,6 +13,13 @@ function splitAssFields(line, count) {
   return values;
 }
 
+function assColourFromHex(value) {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(value || '').trim());
+  if (!match) return null;
+  const hex = match[1].toUpperCase();
+  return `&H00${hex.slice(4, 6)}${hex.slice(2, 4)}${hex.slice(0, 2)}`;
+}
+
 function stylePlainAssDialogue(source, preferences = {}) {
   const text = String(source ?? ''), newline = text.includes('\r\n') ? '\r\n' : '\n';
   const lines = text.split(/\r?\n/);
@@ -57,7 +64,7 @@ function stylePlainAssDialogue(source, preferences = {}) {
   if (outlineIndex >= 0) cloned[outlineIndex] = String(safeOutline);
   if (shadowIndex >= 0) cloned[shadowIndex] = String(safeShadow);
   if (preferences.preserveFileColor === false) {
-    if (primaryIndex >= 0) cloned[primaryIndex] = '&H00FFFFFF';
+    if (primaryIndex >= 0) cloned[primaryIndex] = assColourFromHex(preferences.color) || '&H00FFFFFF';
     if (outlineColorIndex >= 0) cloned[outlineColorIndex] = '&H00000000';
   }
   if (marginVIndex >= 0) {
@@ -87,4 +94,4 @@ function stylePlainAssDialogue(source, preferences = {}) {
   return { text: lines.join(newline), changed, skipped: false };
 }
 
-module.exports = { stylePlainAssDialogue };
+module.exports = { stylePlainAssDialogue, assColourFromHex };

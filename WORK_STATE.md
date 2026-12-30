@@ -1429,3 +1429,13 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Patch 01 — 유지:** 검색 순위 코드를 검토했으며 이번 범위에서 새 근거가 확인되지 않아 임의 가중치 변경은 하지 않았다.
 - **실행·패키지 — NOT_TESTED:** 실제 LilacAnime 화면/스크린리더와 변경 후 생성 ASAR는 확인하지 않았다. 합성 테스트 성공을 실제 UI 결과로 간주하지 않는다.
 - **Git 범위:** 제품 변경 4개(`src/app.js`, `src/index.html`, 두 Node 테스트)만 이번 커밋 대상으로 분리한다. 기존 무관한 로컬 변경 7개는 보존한다.
+
+## 2026-12-30 Patch 03 자막·ASS 선택형 제품 연결
+
+- **회차 한글 자막 — PARTIAL (소스):** 기존 제한형 availability core를 Patch 03 검증 모듈에 연결했다. 회차별 발견·없음·미확인·실패/429 상태, 보이는 회차 묶음 확인과 개수 요약, 사용자 직접 자막 선택 불변을 구현했다. 같은 작품·공급원·시즌/연도·회차 ID/번호·형식의 요청은 공유하며 동시 확인 2개, TTL 10분, 최대 256개 캐시를 쓴다. 확인하지 않은 회차 목록을 자동 조회하지 않는다.
+- **ASS 일반 대사 스타일 — PARTIAL (소스):** 기본 꺼짐인 사용자 선택 기능으로 연결했다. 기존 자막 크기·글꼴·굵기·테두리·그림자·위치와 새 색상 설정을 기본 대사에만 적용하고 override, karaoke, 위치/변환 효과 등 특수 ASS 표현은 건드리지 않는다. 변환은 메모리 문자열과 Blob URL만 사용하고 원본 파일을 덮어쓰지 않는다. main IPC는 `userData/subtitles` 실경로 경계와 8 MiB 제한을 유지한다.
+- **후보 합성 구조 — PARTIAL:** 기존 격리 후보 registry에 두 모듈만 추가했다. 공식 v0.5.68의 subtitle track, cross-site comment, preload, app.js 및 script-order anchor를 서로 겹치지 않게 나눴고, Rust 회귀 테스트는 개별 후보와 8개 조합 리소스 존재·중복 handler 확인을 포함한다. 운영 Patch 03 registry는 0개이며 새 프리뷰도 `installable=false`, `registered=false` 정책을 유지한다.
+- **집중 검사 — PASS:** 변경 JS `node --check`; ASS 및 episode availability 관련 Node 테스트 24/24 통과; `git diff --check` 통과.
+- **Rust/ASAR — BLOCKED:** 집중 Rust test 명령이 공유 Cargo target의 `debug/.cargo-build-lock` 열기에서 `Access denied (os error 5)`로 실패했다. 별도 target, 잠금 삭제 또는 권한 우회는 하지 않았다. Rust test와 신규 모듈 포함 ASAR 생성은 아직 실행되지 않았으며, 이전 후보 ASAR 결과를 이번 변경의 증거로 재사용하지 않는다. 현재 stable MSVC toolchain에 rustfmt component도 없어 Rust 포맷 검사는 실행할 수 없었다.
+- **실행 — NOT_TESTED:** 실제 LilacAnime 화면, 스크린리더 및 ASS 렌더러 동작은 확인하지 않았다. Patch 01·02 제품 로직은 이번 변경에서 수정하지 않았다.
+- **보호/Git:** 기존 미관련 7개 변경은 보존한다. 실제 설치본, 프로필, v0.2.3 산출물 및 공식 원본 ASAR는 변경하지 않는다.

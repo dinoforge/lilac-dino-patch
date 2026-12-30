@@ -14,6 +14,10 @@ fn isolated_candidate_modules() -> Vec<&'static dyn PatchModule> {
         std::sync::LazyLock::new(StaticCandidateModule::weekly_schedule_sort);
     static RELATED_WORKS: std::sync::LazyLock<StaticCandidateModule> =
         std::sync::LazyLock::new(StaticCandidateModule::related_works);
+    static EPISODE_SUBTITLES: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::episode_subtitle_availability);
+    static ASS_DIALOGUE_STYLE: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::ass_plain_dialogue_style);
     vec![
         &*GENRE,
         &*TAGS,
@@ -21,6 +25,8 @@ fn isolated_candidate_modules() -> Vec<&'static dyn PatchModule> {
         &*HISTORY_GROUPING,
         &*WEEKLY_SORT,
         &*RELATED_WORKS,
+        &*EPISODE_SUBTITLES,
+        &*ASS_DIALOGUE_STYLE,
     ]
 }
 
@@ -474,6 +480,224 @@ impl StaticCandidateModule {
         .with_composable_files(&["src/app.js", "src/index.html"])
     }
 
+    fn episode_subtitle_availability() -> Self {
+        Self::new(
+            "dino.patch03.module.episode-korean-subtitle-availability",
+            "회차별 한글 자막 확인",
+            70,
+            vec![
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "episode-subtitle-row-action",
+                    anchor: r#"</span></span></button><button class="episode-download" data-download-index="${index}""#,
+                    replacement: r#"</span></span></button><span class="dino-episode-subtitle-state" id="dino-episode-subtitle-state-${index}" role="img" aria-label="한글 자막 상태">미확인</span><button class="dino-episode-subtitle-check" type="button" data-subtitle-index="${index}" aria-label="${escapeHtml(ep.name)} 한글 자막 확인" aria-describedby="dino-episode-subtitle-state-${index}">확인</button><button class="episode-download" data-download-index="${index}""#.into(),
+                },
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "episode-subtitle-visible-page-mount",
+                    anchor: "section.querySelector('.episode-sort').onclick=",
+                    replacement: "window.__dinoPatch03EpisodeSubtitleAvailability?.mount(section,{anime,episodes,page,pageSize});\n    section.querySelector('.episode-sort').onclick=".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "episode-subtitle-style-order",
+                    anchor: "<link rel=\"stylesheet\" href=\"styles.css\" />",
+                    replacement: "<link rel=\"stylesheet\" href=\"styles.css\" />\n  <link rel=\"stylesheet\" href=\"dino-patch03-episode-subtitle-availability.css\" />".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "episode-subtitle-script-order",
+                    anchor: "<script src=\"catalog-browser.js\"></script>",
+                    replacement: "<script src=\"dino-patch03-episode-subtitle-availability-core.js\"></script>\n  <script src=\"dino-patch03-episode-subtitle-availability.js\"></script>\n  <script src=\"catalog-browser.js\"></script>".into(),
+                },
+                CandidateTextEdit {
+                    path: "electron/main.cjs",
+                    anchor_key: "episode-subtitle-availability-ipc",
+                    anchor: "ipcMain.handle('provider:subtitle-tracks', (_, episode) => reanimeSubtitleTracks(episode));",
+                    replacement: r#"ipcMain.handle('provider:subtitle-tracks', (_, episode) => reanimeSubtitleTracks(episode));
+  const dinoPatch03SubtitleAvailabilityControllers = new Map();
+  ipcMain.handle('dino-patch03:subtitle-availability', async (_, request = {}) => {
+    const requestId = String(request?.requestId || '');
+    if (!/^episode-subtitle-\d{1,12}$/.test(requestId)) throw new Error('자막 확인 요청 ID가 올바르지 않습니다.');
+    const rawAnime = request?.anime && typeof request.anime === 'object' ? request.anime : {};
+    const rawEpisode = request?.episode && typeof request.episode === 'object' ? request.episode : {};
+    const provider = String(rawAnime.provider || rawEpisode.provider || '').slice(0, 32);
+    const number = Number(rawEpisode.number);
+    const title = String(rawAnime.title || rawAnime.title_korean || rawAnime.title_english || '').trim().slice(0, 200);
+    if (!/^[a-z0-9_-]{1,32}$/i.test(provider) || !title || !Number.isFinite(number) || number <= 0 || number > 2000) {
+      throw new Error('회차 자막 확인 정보가 올바르지 않습니다.');
+    }
+    dinoPatch03SubtitleAvailabilityControllers.get(requestId)?.abort();
+    const controller = new AbortController();
+    dinoPatch03SubtitleAvailabilityControllers.set(requestId, controller);
+    const anime = {
+      id: String(rawAnime.id || '').slice(0, 160), mal_id: String(rawAnime.mal_id || '').slice(0, 80),
+      anilistId: Number(rawAnime.anilistId) || null, provider, title,
+      title_korean: String(rawAnime.title_korean || '').slice(0, 200),
+      title_native: String(rawAnime.title_native || '').slice(0, 200),
+      title_original: String(rawAnime.title_original || '').slice(0, 200),
+      title_english: String(rawAnime.title_english || '').slice(0, 200),
+      title_japanese: String(rawAnime.title_japanese || '').slice(0, 200),
+      season: String(rawAnime.season || '').slice(0, 24), seasonYear: Number(rawAnime.seasonYear || rawAnime.year) || null,
+      format: String(rawAnime.format || rawAnime.type || '').slice(0, 24)
+    };
+    const episode = { provider, id: String(rawEpisode.id || '').slice(0, 160), number, name: String(rawEpisode.name || '').slice(0, 80), title: String(rawEpisode.title || '').slice(0, 160) };
+    try {
+      const cross = await crossSiteTracks.tracks(anime, episode);
+      if (controller.signal.aborted) throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
+      const korean = Array.isArray(cross?.tracks) ? cross.tracks.filter(track => { try { return isKoreanTrack(track); } catch { return false; } }) : [];
+      const local = await koreanSiteTracksFor(anime, episode);
+      if (controller.signal.aborted) throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
+      const allKorean = [...korean, ...(Array.isArray(local) ? local.filter(track => { try { return isKoreanTrack(track); } catch { return false; } }) : [])];
+      const labels = { reanime: 'RE:Anime', miruro: 'Miruro', ohli24: '애니24', linkani: '링크애니', linkkf: 'Linkkf' };
+      const sources = [...new Set(allKorean.map(track => labels[String(track?.origin || track?.provider || '').toLowerCase()] || '자막 공급원'))];
+      const status = allKorean.length ? 'found' : (Number(cross?.anilistId) && Array.isArray(cross?.tracks) && cross.tracks.length ? 'not-found' : 'unknown');
+      return { status, anilistId: Number(cross?.anilistId) || null, count: allKorean.length, sources, reason: status === 'unknown' ? 'listing-not-conclusive' : '' };
+    } catch (error) {
+      if (controller.signal.aborted || error?.name === 'AbortError') throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
+      const rateLimited = Number(error?.status) === 429 || /HTTP\s*429/i.test(String(error?.message || ''));
+      return { status: 'error', reason: rateLimited ? 'rate-limited' : 'provider-request-failed' };
+    } finally {
+      if (dinoPatch03SubtitleAvailabilityControllers.get(requestId) === controller) dinoPatch03SubtitleAvailabilityControllers.delete(requestId);
+    }
+  });
+  ipcMain.on('dino-patch03:subtitle-availability:cancel', (_, requestId) => dinoPatch03SubtitleAvailabilityControllers.get(String(requestId || ''))?.abort());"#.into(),
+                },
+                CandidateTextEdit {
+                    path: "electron/preload.cjs",
+                    anchor_key: "episode-subtitle-availability-preload",
+                    anchor: "providerSubtitleTracks: episode => ipcRenderer.invoke('provider:subtitle-tracks', episode),",
+                    replacement: "providerSubtitleTracks: episode => ipcRenderer.invoke('provider:subtitle-tracks', episode),\n  dinoPatch03SubtitleAvailability: request => ipcRenderer.invoke('dino-patch03:subtitle-availability', request),\n  cancelDinoPatch03SubtitleAvailability: requestId => ipcRenderer.send('dino-patch03:subtitle-availability:cancel', String(requestId || '')),".into(),
+                },
+            ],
+            BTreeMap::from([
+                (
+                    "src/dino-patch03-episode-subtitle-availability-core.js".into(),
+                    include_str!("../../../../src/episode-subtitle-availability.js")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+                (
+                    "src/dino-patch03-episode-subtitle-availability.js".into(),
+                    include_str!("../../../../patches/patch03/modules/episode-subtitle-availability-ui.js")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+                (
+                    "src/dino-patch03-episode-subtitle-availability.css".into(),
+                    include_str!("../../../../patches/patch03/modules/episode-subtitle-availability.css")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+            ]),
+            "Add explicit, opt-in metadata checks for visible episode rows, with a bounded cache, shared request queue, result counts, and per-row source status. It never changes the selected subtitle or starts playback.",
+            "The official v0.5.68 episode list has no per-episode Korean-subtitle status or visible-page check control, while the official main process already exposes cross-site and Korean-site track lookup helpers.",
+            "Only the listed episode rows are queried on user action; the built-in queue caps concurrency at two and shares same-episode work. A result is not called absent when the official listing is inconclusive.",
+            "No request is made while the episode list is merely opened. The official v0.5.68 track APIs use their existing caches; active underlying provider requests cannot be preempted because those APIs expose no AbortSignal, but queued work and stale renderer results are cancelled.",
+            "A returned Korean track shows found; an AniList-resolved non-Korean track list shows not found; empty or unresolved listings remain unknown; failures and HTTP 429 are separate; manual subtitle selection is untouched.",
+            "Exclude only after the official episode list has equivalent per-row and visible-page status, accurate found/not-found/unknown/failure semantics, and matching request limits and manual-selection protection.",
+        )
+        .with_composable_files(&["src/app.js", "src/index.html", "electron/main.cjs", "electron/preload.cjs"])
+    }
+
+    fn ass_plain_dialogue_style() -> Self {
+        Self::new(
+            "dino.patch03.module.ass-plain-dialogue-user-style",
+            "ASS 일반 대사 사용자 스타일",
+            80,
+            vec![
+                CandidateTextEdit {
+                    path: "electron/main.cjs",
+                    anchor_key: "ass-dialogue-style-ipc",
+                    anchor: "// The same episode's tracks on the other sites (RE:Anime, Miruro; never the one playing), each marked crossSite.",
+                    replacement: r#"// The same episode's tracks on the other sites (RE:Anime, Miruro; never the one playing), each marked crossSite.
+  const { stylePlainAssDialogue } = require('./dino-patch03-ass-dialogue-style.cjs');
+  ipcMain.handle('dino-patch03:subtitle:style-ass', (_, request = {}) => {
+    const subtitlesRoot = path.resolve(app.getPath('userData'), 'subtitles');
+    const sourceFile = path.resolve(String(request?.path || ''));
+    let rootReal, sourceReal;
+    try { rootReal = fs.realpathSync(subtitlesRoot); sourceReal = fs.realpathSync(sourceFile); }
+    catch { throw new Error('변환할 ASS 자막 파일이 없습니다.'); }
+    const relative = path.relative(rootReal, sourceReal);
+    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || !/\.(?:ass|ssa)$/i.test(sourceReal)) {
+      throw new Error('변환할 ASS 자막 파일이 없습니다.');
+    }
+    if (fs.statSync(sourceReal).size > 8 * 1024 * 1024) throw new Error('ASS 파일이 너무 커 안전하게 변환할 수 없습니다.');
+    const original = fs.readFileSync(sourceReal, 'utf8');
+    if (Buffer.byteLength(original, 'utf8') > 8 * 1024 * 1024) throw new Error('ASS 파일이 너무 커 안전하게 변환할 수 없습니다.');
+    return stylePlainAssDialogue(original, {
+      size: request?.size, bold: request?.bold, outline: request?.outline, shadow: request?.shadow,
+      fontName: request?.fontName, position: request?.position, color: request?.color, preserveFileColor: false
+    });
+  });"#.into(),
+                },
+                CandidateTextEdit {
+                    path: "electron/preload.cjs",
+                    anchor_key: "ass-dialogue-style-preload",
+                    anchor: "coverData: url => ipcRenderer.invoke('cover:data', url),",
+                    replacement: "coverData: url => ipcRenderer.invoke('cover:data', url),\n  dinoPatch03StyleAssSubtitle: request => ipcRenderer.invoke('dino-patch03:subtitle:style-ass', request),".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "ass-dialogue-styled-url-cleanup",
+                    anchor: "function clearSubtitle(){currentSubtitle=null;const video=$('#video');",
+                    replacement: "function clearSubtitle(){window.__dinoPatch03AssDialogueStyle?.release(currentSubtitle);currentSubtitle=null;const video=$('#video');".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "ass-dialogue-safe-style-render",
+                    anchor: "await ass.attach($('#video'),{subUrl:subtitle.assUrl,fonts:subtitle.fonts||[],defaultFont:font,offsetMs:Number(localStorage.getItem('subtitleSync')||0),visible:$('#subtitleEnabled').checked,fontScale:assFontScale()});",
+                    replacement: "const dinoPatch03AssUrl=await window.__dinoPatch03AssDialogueStyle?.prepare(subtitle,{size:Number(localStorage.getItem('subtitleSize')||100),bold:localStorage.getItem('vttBold')!=='false',outline:Number(localStorage.getItem('vttOutline')??2),shadow:Number(localStorage.getItem('assSubtitleShadow')??1),fontName:font?.family||'',position:Number(localStorage.getItem('subtitlePosition')||12)});if(currentSubtitle!==subtitle)return;\n    await ass.attach($('#video'),{subUrl:dinoPatch03AssUrl||subtitle.assUrl,fonts:subtitle.fonts||[],defaultFont:font,offsetMs:Number(localStorage.getItem('subtitleSync')||0),visible:$('#subtitleEnabled').checked,fontScale:assFontScale()});".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/app.js",
+                    anchor_key: "ass-dialogue-live-setting-refresh",
+                    anchor: "}\n// options: {path, assUrl, assPath, fonts, source, saved}.",
+                    replacement: "}\nwindow.addEventListener('dino-patch03-ass-dialogue-style-change',()=>{if(currentSubtitle?.assUrl)void renderAssSubtitle()});\n// options: {path, assUrl, assPath, fonts, source, saved}.",
+                },
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "ass-dialogue-player-sheet-controls",
+                    anchor: "<input id=\"assEffectsSheet\" type=\"checkbox\" checked></label>",
+                    replacement: "<input id=\"assEffectsSheet\" type=\"checkbox\" checked></label><label class=\"ps-switch ps-small\"><span><b>일반 ASS 대사에 내 스타일</b><small>특수 효과와 배치가 있는 줄은 원본대로 둡니다. 기본은 꺼져 있습니다.</small></span><input data-dino-ass-style-enabled id=\"dinoPatch03AssDialogueStyleSheet\" type=\"checkbox\"></label><label class=\"ps-row\"><span><b>ASS 대사 글자 색</b></span><input data-dino-ass-style-color id=\"dinoPatch03AssDialogueColorSheet\" type=\"color\" value=\"#ffffff\" aria-label=\"ASS 일반 대사 글자 색\"></label>".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "ass-dialogue-settings-controls",
+                    anchor: "<label class=\"setting-switch\"><span><b>VTT 자막 굵게</b></span><input id=\"vttBold\" type=\"checkbox\" checked></label>",
+                    replacement: "<label class=\"setting-switch\"><span><b>VTT 자막 굵게</b></span><input id=\"vttBold\" type=\"checkbox\" checked></label>\n            <label class=\"setting-switch\"><span><b>일반 ASS 대사에 내 자막 스타일</b><small>기본 대사만 글꼴·크기·색·테두리·그림자·위치를 적용합니다. 특수 효과는 원본대로 둡니다.</small></span><input data-dino-ass-style-enabled id=\"dinoPatch03AssDialogueStyleSettings\" type=\"checkbox\"></label>\n            <div class=\"setting-block\"><b>ASS 일반 대사 글자 색</b><input data-dino-ass-style-color id=\"dinoPatch03AssDialogueColorSettings\" type=\"color\" value=\"#ffffff\" aria-label=\"ASS 일반 대사 글자 색\"></div>".into(),
+                },
+                CandidateTextEdit {
+                    path: "src/index.html",
+                    anchor_key: "ass-dialogue-settings-script-order",
+                    anchor: "<script src=\"app.js\"></script>",
+                    replacement: "<script src=\"dino-patch03-ass-dialogue-settings.js\"></script>\n  <script src=\"app.js\"></script>".into(),
+                },
+            ],
+            BTreeMap::from([
+                (
+                    "electron/dino-patch03-ass-dialogue-style.cjs".into(),
+                    include_str!("../../../../electron/ass-dialogue-style.cjs")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+                (
+                    "src/dino-patch03-ass-dialogue-settings.js".into(),
+                    include_str!("../../../../patches/patch03/modules/ass-dialogue-settings.js")
+                        .as_bytes()
+                        .to_vec(),
+                ),
+            ]),
+            "Add opt-in ASS style inheritance for plain default dialogue only, with a user color setting and bounded renderer object URLs; preserve file contents and special ASS effects.",
+            "The official v0.5.68 subtitle controls expose general VTT styling and libass rendering but no opt-in conversion that applies the user's common subtitle preferences to unstyled ASS dialogue lines.",
+            "The style checkbox is off unless explicitly saved on. Main-process file reads stay under the application's subtitles directory with realpath containment and 8 MiB bounds; ASS special lines are skipped by the standalone style helper.",
+            "Style preparation is on-demand only for the currently playing ASS subtitle, adds no network request or persistent file rewrite, and releases each generated Blob URL on subtitle replacement or toggle-off. Electron memory and render performance are not measured.",
+            "With the toggle off the original ASS URL is rendered; with it on only plain default dialogue uses user settings, special events remain byte-for-byte in the rendered input, invalid files fall back to the original, and generated URLs are released.",
+            "Exclude only after official player controls produce the same opt-in plain-dialogue styling, preserve special ASS expressions and file data, and pass the same security and repeated-subtitle lifecycle checks.",
+        )
+        .with_composable_files(&["src/app.js", "src/index.html", "electron/main.cjs", "electron/preload.cjs"])
+    }
+
     fn replace_unique(text: &str, edit: &CandidateTextEdit) -> Result<String, String> {
         let host_anchor = if text.contains("\r\n") {
             edit.anchor.replace('\n', "\r\n")
@@ -616,7 +840,7 @@ second`;"#;
     }
 
     fn requested_label_source() -> ModuleArtifact {
-        ModuleArtifact {
+        let mut source = ModuleArtifact {
             files: BTreeMap::from([
                 (
                     "src/app.js".into(),
@@ -628,7 +852,8 @@ second`;"#;
                 ),
                 (
                     "src/index.html".into(),
-                    "<button id=\"selectHistory\" class=\"text-btn\">선택</button><button id=\"scheduleToday\" type=\"button\">오늘</button>\n<script src=\"app.js\"></script>\n<script src=\"weekly-schedule.js\"></script>"
+                    ("<button id=\"selectHistory\" class=\"text-btn\">선택</button><button id=\"scheduleToday\" type=\"button\">오늘</button>\n<script src=\"app.js\"></script>\n<script src=\"weekly-schedule.js\"></script>"
+                        .to_owned() + "\n<script src=\"catalog-browser.js\"></script>")
                         .as_bytes()
                         .to_vec(),
                 ),
@@ -637,7 +862,34 @@ second`;"#;
                     b"const option = (value, name = value) => ({ value: String(value), name: String(name) });\nObject.keys(data.tags || {}).sort().map(name => option(name))".to_vec(),
                 ),
             ]),
-        }
+        };
+        source.files.get_mut("src/app.js").unwrap().extend_from_slice(
+            br#"
+function episodeRichRow(){return `</span></span></button><button class="episode-download" data-download-index="${index}"`;}
+function mountEpisodeList(){section.querySelector('.episode-sort').onclick=()=>{};}
+function clearSubtitle(){currentSubtitle=null;const video=$('#video');}
+async function renderAssSubtitle(){
+  await ass.attach($('#video'),{subUrl:subtitle.assUrl,fonts:subtitle.fonts||[],defaultFont:font,offsetMs:Number(localStorage.getItem('subtitleSync')||0),visible:$('#subtitleEnabled').checked,fontScale:assFontScale()});
+}
+// options: {path, assUrl, assPath, fonts, source, saved}.
+"#
+                .as_bytes(),
+        );
+        source.files.get_mut("src/index.html").unwrap().extend_from_slice(
+            br#"
+<link rel="stylesheet" href="styles.css" />
+<label class="ps-switch ps-small"><span><b>원본 효과 그대로</b></span><input id="assEffectsSheet" type="checkbox" checked></label>
+<label class="setting-switch"><span><b>VTT 자막 굵게</b></span><input id="vttBold" type="checkbox" checked></label>
+"#
+                .as_bytes(),
+        );
+        source.files.get_mut("electron/main.cjs").unwrap().extend_from_slice(
+            b"\nipcMain.handle('provider:subtitle-tracks', (_, episode) => reanimeSubtitleTracks(episode));\n// The same episode's tracks on the other sites (RE:Anime, Miruro; never the one playing), each marked crossSite.",
+        );
+        source.files.get_mut("electron/preload.cjs").unwrap().extend_from_slice(
+            b"\nproviderSubtitleTracks: episode => ipcRenderer.invoke('provider:subtitle-tracks', episode),\n  coverData: url => ipcRenderer.invoke('cover:data', url),",
+        );
+        source
     }
 
     #[test]
@@ -648,10 +900,13 @@ second`;"#;
         const HISTORY_ID: &str = "dino.patch03.module.history-group-by-work";
         const WEEKLY_SORT_ID: &str = "dino.patch03.module.weekly-schedule-sort";
         const RELATED_WORKS_ID: &str = "dino.patch03.module.related-works-navigation";
+        const EPISODE_SUBTITLES_ID: &str =
+            "dino.patch03.module.episode-korean-subtitle-availability";
+        const ASS_STYLE_ID: &str = "dino.patch03.module.ass-plain-dialogue-user-style";
         assert_eq!(production_registry().module_count(), 0);
 
         let registry = test_requested_label_registry();
-        assert_eq!(registry.module_count(), 6);
+        assert_eq!(registry.module_count(), 8);
         assert_eq!(
             registry.status_json()["status"],
             "VALIDATION_CANDIDATES_ONLY"
@@ -671,7 +926,7 @@ second`;"#;
         );
         let evidence = registry.evidence_for_source(&source, None);
         let inspections = registry.inspect(&evidence);
-        assert_eq!(inspections.len(), 6);
+        assert_eq!(inspections.len(), 8);
         assert!(inspections
             .iter()
             .all(|item| item.status == ModuleStatus::Needed));
@@ -683,6 +938,8 @@ second`;"#;
             HISTORY_ID,
             WEEKLY_SORT_ID,
             RELATED_WORKS_ID,
+            EPISODE_SUBTITLES_ID,
+            ASS_STYLE_ID,
         ] {
             let selected = BTreeSet::from([id.to_owned()]);
             let prepared = registry
@@ -779,7 +1036,7 @@ second`;"#;
                     .artifact
                     .files
                     .contains_key("src/dino-patch03-weekly-sort.css"));
-            } else {
+            } else if id == RELATED_WORKS_ID {
                 let app = String::from_utf8(prepared.artifact.files["src/app.js"].clone()).unwrap();
                 let html =
                     String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
@@ -794,6 +1051,39 @@ second`;"#;
                     .artifact
                     .files
                     .contains_key("src/dino-patch03-related-works.css"));
+            } else if id == EPISODE_SUBTITLES_ID {
+                let app = String::from_utf8(prepared.artifact.files["src/app.js"].clone()).unwrap();
+                let html = String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
+                let main = String::from_utf8(prepared.artifact.files["electron/main.cjs"].clone()).unwrap();
+                let preload = String::from_utf8(prepared.artifact.files["electron/preload.cjs"].clone()).unwrap();
+                assert!(app.contains("class=\"dino-episode-subtitle-check\""));
+                assert!(app.contains("__dinoPatch03EpisodeSubtitleAvailability?.mount"));
+                assert!(html.contains("dino-patch03-episode-subtitle-availability-core.js"));
+                assert!(html.contains("dino-patch03-episode-subtitle-availability.css"));
+                assert!(main.contains("dino-patch03:subtitle-availability"));
+                assert!(main.contains("crossSiteTracks.tracks(anime, episode)"));
+                assert!(preload.contains("dinoPatch03SubtitleAvailability"));
+                for path in [
+                    "src/dino-patch03-episode-subtitle-availability-core.js",
+                    "src/dino-patch03-episode-subtitle-availability.js",
+                    "src/dino-patch03-episode-subtitle-availability.css",
+                ] {
+                    assert!(prepared.artifact.files.contains_key(path));
+                }
+            } else {
+                let app = String::from_utf8(prepared.artifact.files["src/app.js"].clone()).unwrap();
+                let html = String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
+                let main = String::from_utf8(prepared.artifact.files["electron/main.cjs"].clone()).unwrap();
+                let preload = String::from_utf8(prepared.artifact.files["electron/preload.cjs"].clone()).unwrap();
+                assert!(app.contains("__dinoPatch03AssDialogueStyle?.prepare"));
+                assert!(app.contains("__dinoPatch03AssDialogueStyle?.release"));
+                assert!(html.contains("dinoPatch03AssDialogueStyleSettings"));
+                assert!(html.contains("dinoPatch03AssDialogueColorSettings"));
+                assert!(main.contains("dino-patch03:subtitle:style-ass"));
+                assert!(main.contains("fs.realpathSync(subtitlesRoot)"));
+                assert!(preload.contains("dinoPatch03StyleAssSubtitle"));
+                assert!(prepared.artifact.files.contains_key("electron/dino-patch03-ass-dialogue-style.cjs"));
+                assert!(prepared.artifact.files.contains_key("src/dino-patch03-ass-dialogue-settings.js"));
             }
         }
 
@@ -804,13 +1094,15 @@ second`;"#;
             HISTORY_ID.to_owned(),
             WEEKLY_SORT_ID.to_owned(),
             RELATED_WORKS_ID.to_owned(),
+            EPISODE_SUBTITLES_ID.to_owned(),
+            ASS_STYLE_ID.to_owned(),
         ]);
         let original_files = source.files.clone();
         let prepared = registry
             .prepare(&source, &selected, &BTreeMap::new(), None)
             .expect("explicitly mutual candidate file scopes should compose after each anchor is verified");
-        assert_eq!(prepared.ordered_ids.len(), 6);
-        assert_eq!(prepared.ledger.records.len(), 6);
+        assert_eq!(prepared.ordered_ids.len(), 8);
+        assert_eq!(prepared.ledger.records.len(), 8);
         let app = String::from_utf8(prepared.artifact.files["src/app.js"].clone()).unwrap();
         let html = String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
         let weekly =
@@ -819,6 +1111,23 @@ second`;"#;
             prepared.artifact.files["electron/catalog-browser.cjs"].clone(),
         )
         .unwrap();
+        let main = String::from_utf8(prepared.artifact.files["electron/main.cjs"].clone()).unwrap();
+        let preload = String::from_utf8(prepared.artifact.files["electron/preload.cjs"].clone()).unwrap();
+        assert_eq!(main.matches("ipcMain.handle('dino-patch03:subtitle-availability'").count(), 1);
+        assert_eq!(main.matches("ipcMain.handle('dino-patch03:subtitle:style-ass'").count(), 1);
+        assert_eq!(preload.matches("dinoPatch03SubtitleAvailability:").count(), 1);
+        assert_eq!(preload.matches("dinoPatch03StyleAssSubtitle:").count(), 1);
+        assert_eq!(html.matches("dino-patch03-episode-subtitle-availability.js").count(), 1);
+        assert_eq!(html.matches("dino-patch03-ass-dialogue-settings.js").count(), 1);
+        for path in [
+            "src/dino-patch03-episode-subtitle-availability-core.js",
+            "src/dino-patch03-episode-subtitle-availability.js",
+            "src/dino-patch03-episode-subtitle-availability.css",
+            "electron/dino-patch03-ass-dialogue-style.cjs",
+            "src/dino-patch03-ass-dialogue-settings.js",
+        ] {
+            assert!(prepared.artifact.files.contains_key(path), "missing composed asset: {path}");
+        }
         assert!(app.contains("window.__dinoPatch03GenreLabel(g.name)"));
         assert!(app.contains("el.closest('.poster-rail') ? window.__dinoPatch03HomeRailDrag : null"));
         assert!(app.contains("window.__dinoPatch03HistoryGroups?.render"));
@@ -828,8 +1137,18 @@ second`;"#;
         assert!(html.contains("dino-patch03-history-groups.js"));
         assert!(html.contains("dino-patch03-weekly-sort.js"));
         assert!(html.contains("dino-patch03-related-works.js"));
+        assert!(html.contains("dino-patch03-episode-subtitle-availability.js"));
+        assert!(html.contains("dino-patch03-ass-dialogue-settings.js"));
         assert!(weekly.contains("window.__dinoPatch03WeeklySort?.sort(items)"));
+        assert!(app.contains("__dinoPatch03EpisodeSubtitleAvailability?.mount"));
+        assert!(app.contains("__dinoPatch03AssDialogueStyle?.prepare"));
         assert!(tags.contains("option(name, dinoPatch03TagLabel(name))"));
+        let main = String::from_utf8(prepared.artifact.files["electron/main.cjs"].clone()).unwrap();
+        let preload = String::from_utf8(prepared.artifact.files["electron/preload.cjs"].clone()).unwrap();
+        assert!(main.contains("dino-patch03:subtitle-availability"));
+        assert!(main.contains("dino-patch03:subtitle:style-ass"));
+        assert!(preload.contains("dinoPatch03SubtitleAvailability"));
+        assert!(preload.contains("dinoPatch03StyleAssSubtitle"));
         assert!(tags.contains("localeCompare(dinoPatch03TagLabel(b), 'ko')"));
         for record in prepared.ledger.records.values() {
             let permitted = record.file_paths.iter().collect::<BTreeSet<_>>();
