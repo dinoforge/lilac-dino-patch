@@ -62,7 +62,7 @@
     {
       "source": "src/integrated-search.css",
       "destination": "src/integrated-search.css",
-      "sha256": "D4594BEC28F6FE8FF99DC6244C7615953F3F656552807AAD31583D743AA11191"
+      "sha256": "57EC333CE65B10F1C597A0D92A6A52650465F99154109F9E37C26AB1A11639F0"
     },
     {
       "source": "patches/patch03/patch03-bridge.js",

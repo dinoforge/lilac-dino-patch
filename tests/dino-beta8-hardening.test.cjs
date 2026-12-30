@@ -109,7 +109,7 @@ test('existing original and state records remain version-specific across officia
   assert.match(transaction,/Some\("APPLIED"\) => state\["patchedSha256"\]\.as_str\(\)==Some\(actual_sha\.as_str\(\)\)/);
   assert.match(transaction,/Some\("UNPATCHED"\) => state\["originalSha256"\]\.as_str\(\)==Some\(actual_sha\.as_str\(\)\)/);
   assert.match(transaction,/let backup=backup_for_state\(&root,&pending\)\?/);
-  assert.match(transaction,/write_state\(&root,&new\)\?/);
+  assert.match(transaction,/write_state\(&root,&committed\)\?/);
   assert.match(transaction,/sha\(&archived_backup\)\?,original_hash/);
   assert.match(transaction,/assert_eq!\(latest\["version"\],"0\.5\.66"\)/);
 });

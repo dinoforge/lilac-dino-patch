@@ -49,7 +49,20 @@ pub(crate) fn isolated_validation_candidate_registry() -> ModuleRegistry<'static
         .expect("isolated Patch 03 candidate manifests must be valid")
 }
 
-#[cfg(any(test, feature = "isolated-validation-candidates"))]
+/// Only modules that completed pinned-host, generated-output, and isolated
+/// shared-transaction checks are included here. Other candidates remain
+/// available through the isolated validation registry.
+pub(crate) fn production_requested_module_registry() -> ModuleRegistry<'static> {
+    static GENRE: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::genre_labels);
+    static TAGS: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::catalog_tags);
+    static HOME_DRAG: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::home_rail_drag);
+    ModuleRegistry::new(vec![&*GENRE, &*TAGS, &*HOME_DRAG])
+        .expect("validated production Patch 03 module manifests must be valid")
+}
+
 #[derive(Clone)]
 struct CandidateTextEdit {
     path: &'static str,
@@ -58,7 +71,6 @@ struct CandidateTextEdit {
     replacement: String,
 }
 
-#[cfg(any(test, feature = "isolated-validation-candidates"))]
 struct StaticCandidateModule {
     manifest: ModuleManifest,
     edits: Vec<CandidateTextEdit>,
@@ -66,7 +78,6 @@ struct StaticCandidateModule {
     composable_files: BTreeSet<String>,
 }
 
-#[cfg(any(test, feature = "isolated-validation-candidates"))]
 fn candidate_template_constant(source: &'static str, name: &str) -> &'static str {
     let marker = format!("const {name} = ");
     let mut matches = source.match_indices(&marker);
@@ -120,7 +131,6 @@ fn candidate_template_constant(source: &'static str, name: &str) -> &'static str
     value
 }
 
-#[cfg(any(test, feature = "isolated-validation-candidates"))]
 impl StaticCandidateModule {
     fn new(
         id: &'static str,
@@ -164,7 +174,7 @@ impl StaticCandidateModule {
             ],
             post_verification: vec![
                 post_verification_condition.into(),
-                "This candidate remains test-only until generated ASAR and isolated transaction checks pass.".into(),
+                "Install eligibility is gated by exact target-host structure and generated-output checks; source-only previews do not establish runtime or GUI verification.".into(),
             ],
             official_resolution_criteria: vec![official_resolution_criteria.into()],
             removal_restore_conditions: vec![
@@ -312,6 +322,7 @@ impl StaticCandidateModule {
         .with_composable_files(&["src/app.js", "src/index.html"])
     }
 
+    #[cfg(any(test, feature = "isolated-validation-candidates"))]
     fn history_grouping() -> Self {
         Self::new(
             "dino.patch03.module.history-group-by-work",
@@ -361,6 +372,7 @@ impl StaticCandidateModule {
         .with_composable_files(&["src/app.js", "src/index.html"])
     }
 
+    #[cfg(any(test, feature = "isolated-validation-candidates"))]
     fn continue_resume_details() -> Self {
         let candidate_source =
             include_str!("../../../../patches/patch03/modules/continue-resume-details.candidate.cjs");
@@ -436,6 +448,7 @@ impl StaticCandidateModule {
         .with_composable_files(&["src/app.js", "src/index.html"])
     }
 
+    #[cfg(any(test, feature = "isolated-validation-candidates"))]
     fn weekly_schedule_sort() -> Self {
         Self::new(
             "dino.patch03.module.weekly-schedule-sort",
@@ -503,6 +516,7 @@ impl StaticCandidateModule {
         .with_composable_files(&["src/index.html", "src/weekly-schedule.js"])
     }
 
+    #[cfg(any(test, feature = "isolated-validation-candidates"))]
     fn related_works() -> Self {
         Self::new(
             "dino.patch03.module.related-works-navigation",
@@ -558,6 +572,7 @@ impl StaticCandidateModule {
         .with_composable_files(&["src/app.js", "src/index.html"])
     }
 
+    #[cfg(any(test, feature = "isolated-validation-candidates"))]
     fn episode_subtitle_availability() -> Self {
         Self::new(
             "dino.patch03.module.episode-korean-subtitle-availability",
@@ -678,6 +693,7 @@ impl StaticCandidateModule {
         .with_composable_files(&["src/app.js", "src/index.html", "electron/main.cjs", "electron/preload.cjs"])
     }
 
+    #[cfg(any(test, feature = "isolated-validation-candidates"))]
     fn ass_plain_dialogue_style() -> Self {
         Self::new(
             "dino.patch03.module.ass-plain-dialogue-user-style",
@@ -801,7 +817,6 @@ impl StaticCandidateModule {
     }
 }
 
-#[cfg(any(test, feature = "isolated-validation-candidates"))]
 impl PatchModule for StaticCandidateModule {
     fn manifest(&self) -> &ModuleManifest {
         &self.manifest
@@ -989,7 +1004,14 @@ init();
         const EPISODE_SUBTITLES_ID: &str =
             "dino.patch03.module.episode-korean-subtitle-availability";
         const ASS_STYLE_ID: &str = "dino.patch03.module.ass-plain-dialogue-user-style";
-        assert_eq!(production_registry().module_count(), 0);
+        let production = production_registry();
+        assert_eq!(production.module_count(), 3);
+        assert_eq!(production.registered_ids(), BTreeSet::from([
+            GENRE_ID.to_owned(),
+            TAGS_ID.to_owned(),
+            "dino.patch03.module.home-rail-drag-hover-scope".to_owned(),
+        ]));
+        assert_eq!(production.status_json()["newInstallEnabled"], true);
 
         let registry = test_requested_label_registry();
         assert_eq!(registry.module_count(), 9);

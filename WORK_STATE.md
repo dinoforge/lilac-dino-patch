@@ -1572,3 +1572,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **범위/제한 — PARTIAL:** 지원 root는 기존 `resources/app.asar.unpacked`뿐이고 부모 디렉터리는 미리 있어야 한다. 네이티브 모듈·DLL·사용자 데이터 이전은 지원하지 않는다. Windows 디렉터리 링크 생성은 이 실행에서 검사하지 않았다. 테스트용 registry에서 공통 경로를 검증했으며 운영 Patch 03 registry는 계속 비어 있다. 모듈 등록·공식 앱 적용 가능 판정·일반 설치 승격은 하지 않았다.
 - **검사/화면 — NOT_TESTED:** 변경 뒤 native manager test target 컴파일 및 집중 회귀는 통과했다. 전체 test suite, 최신 ASAR 생성, 실제 설치 적용, LilacAnime/Manager GUI 및 Electron 화면은 확인하지 않았다. 테스트 빌드는 기존 경고 128개를 출력했다.
 - **Git/보호:** `git diff --check` 통과. 실제 설치본·사용자 프로필·v0.2.3 산출물은 건드리지 않았다. unrelated build script 2개와 workflow·companion·verification·vendor script·legacy Cargo.lock 5개를 그대로 보존한다.
+
+## 2026-12-30 Patch 03 표시 모듈 제품 연결
+
+- **운영 연결:** 사용자가 요청한 장르 한글 표시, 카탈로그 태그 한글 표시, 홈 목록 드래그 3개만 production registry에 등록했다. Manager의 모듈별 선택과 공통 apply/remove ledger 경로를 사용한다. 나머지 후보 6개는 격리 검증 상태로 유지한다.
+- **v0.5.68 조합:** pinned official ASAR SHA `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2`에서 세 모듈을 각각 단독 계획으로 만들고 `01+03`, `02+03`, `01+02+03` 계획에 runtime helper와 세 모듈 ledger가 포함되는지 검사했다. 03만 선택한 격리 복사본에서는 세 모듈 공통 apply로 생성 결과·ledger를 확인한 뒤 remove로 원본 SHA를 복원했다. 공식 원본 ASAR는 읽기 전용이었다.
+- **패키지 경계 수정:** 생성기 입력인 `src/integrated-search.css`의 현재 실제 SHA는 `57EC333CE65B10F1C597A0D92A6A52650465F99154109F9E37C26AB1A11639F0`인데 Patch 03 manifest에 이전 SHA가 남아 조합 합성이 거부됐다. manifest 지문을 파일 바이트에 맞췄다.
+- **검사:** `scripts/dino-release-preflight.cjs` 통과(내장 모듈 7개 hash/JS 구문/사전검사 254 pass, 1 skip, 0 fail). Patch 03 후보 관련 Node 검사 37/37 통과. `transaction::versionless_tests::requested_patch03_modules_apply_and_restore_on_pinned_v0568_through_shared_transaction`, Manager 상태 테스트와 production registry 테스트가 각각 1/1 통과했다. Rust는 공용 target/MSVC, `CARGO_INCREMENTAL=0`; 기존 Cargo 경고 128개는 별도 정리하지 않았다.
+- **미검증:** 실제 관리자 GUI 조작, 실제 LilacAnime renderer·검색·자막·재생, 외부 공급원은 미검증이다. 조합별 계획 검사 결과는 실제 Electron 동작을 뜻하지 않는다. 외부 파일 링크/reparse-point 실행 환경도 이번에 재검사하지 않았다.
+- **Git/보호:** 원본 설치·프로필·v0.2.3 산출물은 변경하지 않았다. unrelated build script 2개와 새 workflow·companion·verification·vendor script·legacy Cargo.lock은 계속 보존한다.

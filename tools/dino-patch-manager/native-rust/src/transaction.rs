@@ -3916,6 +3916,148 @@ mod versionless_tests {
 
     static APPDATA_LOCK: Mutex<()> = Mutex::new(());
 
+    struct RemoveTestDirectory(PathBuf);
+
+    impl RemoveTestDirectory {
+        fn new(label: &str) -> Result<Self> {
+            let path = env::temp_dir().join(format!(
+                "dino-patch03-{label}-{}-{}",
+                std::process::id(),
+                Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            ));
+            fs::create_dir_all(&path)?;
+            Ok(Self(path))
+        }
+    }
+
+    impl Drop for RemoveTestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a locally obtained official v0.5.68 ASAR supplied through DINO_PATCH03_V0568_OFFICIAL_ASAR"]
+    fn requested_patch03_modules_apply_and_restore_on_pinned_v0568_through_shared_transaction() -> Result<()> {
+        let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
+        let source_path = env::var_os("DINO_PATCH03_V0568_OFFICIAL_ASAR")
+            .map(PathBuf::from)
+            .ok_or_else(|| fail("DINO_PATCH03_V0568_OFFICIAL_ASAR must point to a local official v0.5.68 ASAR"))?;
+        const EXPECTED_ORIGINAL_SHA256: &str =
+            "863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2";
+        assert_eq!(sha(&source_path)?, EXPECTED_ORIGINAL_SHA256, "the supplied ASAR is not the pinned official v0.5.68 source");
+        let source = Archive::open(&source_path)?;
+        assert_eq!(source.version()?, "0.5.68");
+
+        let test_root = RemoveTestDirectory::new("production-label-shared-transaction")?;
+        let install = test_root.0.join("install-copy");
+        let resources = install.join("resources");
+        let isolated_appdata = test_root.0.join("isolated-appdata");
+        fs::create_dir_all(&resources)?;
+        fs::create_dir_all(&isolated_appdata)?;
+        fs::write(install.join("LilacAnime.exe"), b"isolated transaction fixture only")?;
+        fs::copy(&source_path, resources.join("app.asar"))?;
+        let install = installed_root(&install)?;
+        let installed_archive = archive_path(&install);
+        let original_sha = sha(&installed_archive)?;
+        let previous_appdata = RestoreAppData(env::var_os("APPDATA"));
+        env::set_var("APPDATA", &isolated_appdata);
+
+        let result = (|| -> Result<()> {
+            let registry = patch03_registry::production_registry();
+            let selected_modules = registry.registered_ids();
+            assert_eq!(selected_modules, BTreeSet::from([
+                "dino.patch03.module.korean-catalog-tags".to_owned(),
+                "dino.patch03.module.korean-genre-labels".to_owned(),
+                "dino.patch03.module.home-rail-drag-hover-scope".to_owned(),
+            ]));
+            let set = PatchSet::parse_id("03").map_err(fail)?;
+            let initial = inspect_with_registry(&install, &registry);
+            assert_eq!(initial.status, "UNPATCHED", "{}", initial.reason);
+            assert_eq!(
+                initial.request_modules.iter().map(|module| module.status).collect::<BTreeSet<_>>(),
+                BTreeSet::from(["NEEDED"]),
+                "both modules must be individually structure-compatible before apply"
+            );
+
+            for id in &selected_modules {
+                let single_selection = BTreeSet::from([id.clone()]);
+                let single_plan = compose_verified_selection_with_modules(
+                    &source,
+                    &source_path,
+                    set,
+                    &registry,
+                    &single_selection,
+                    &BTreeMap::new(),
+                    None,
+                )?;
+                let ledger = single_plan.module_ledger.as_ref()
+                    .ok_or_else(|| fail(format!("single-module plan has no ledger: {id}")))?;
+                assert_eq!(
+                    ModuleLedger::from_json(ledger).map_err(|error| fail(error.to_string()))?
+                        .records.keys().cloned().collect::<BTreeSet<_>>(),
+                    single_selection,
+                    "each registered module must be independently selectable"
+                );
+            }
+            for composition in ["01+03", "02+03", "01+02+03"] {
+                let combined_set = PatchSet::parse_id(composition).map_err(fail)?;
+                let combined_plan = compose_verified_selection_with_modules(
+                    &source,
+                    &source_path,
+                    combined_set,
+                    &registry,
+                    &selected_modules,
+                    &BTreeMap::new(),
+                    None,
+                )?;
+                assert!(combined_plan.changes.contains_key("src/dino-patch03-korean-genre.js"), "{composition} omitted the genre runtime");
+                assert!(combined_plan.changes.contains_key("electron/dino-patch03-korean-tags.cjs"), "{composition} omitted the catalog tag runtime");
+                let ledger = combined_plan.module_ledger.as_ref()
+                    .ok_or_else(|| fail(format!("{composition} has no Patch 03 ledger")))?;
+                assert_eq!(
+                    ModuleLedger::from_json(ledger).map_err(|error| fail(error.to_string()))?
+                        .records.keys().cloned().collect::<BTreeSet<_>>(),
+                    selected_modules,
+                    "{composition} did not keep both selected module records"
+                );
+            }
+
+            let applied = install_verified_selection_with_modules(
+                &install,
+                set,
+                true,
+                &registry,
+                &selected_modules,
+                &BTreeMap::new(),
+            )?;
+            assert_eq!(applied.status, "APPLIED", "{}", applied.reason);
+            let applied_state = read_state(&install)?.ok_or_else(|| fail("Patch 03 apply did not write a transaction state"))?;
+            let applied_ledger = module_ledger_from_state(&applied_state)?
+                .ok_or_else(|| fail("Patch 03 apply did not persist its module ledger"))?;
+            assert_eq!(applied_ledger.records.keys().cloned().collect::<BTreeSet<_>>(), selected_modules);
+
+            let patched = Archive::open(&installed_archive)?;
+            assert!(patched.read("src/app.js")?.windows(b"__dinoPatch03GenreLabel".len()).any(|part| part == b"__dinoPatch03GenreLabel"));
+            assert!(patched.read("src/weekly-schedule.js")?.windows(b"__dinoPatch03GenreLabel".len()).any(|part| part == b"__dinoPatch03GenreLabel"));
+            assert!(patched.read("electron/catalog-browser.cjs")?.windows(b"dinoPatch03TagLabel".len()).any(|part| part == b"dinoPatch03TagLabel"));
+            assert!(patched.read("src/app.js")?.windows(b"window.__dinoPatch03HomeRailDrag".len()).any(|part| part == b"window.__dinoPatch03HomeRailDrag"));
+            assert!(patched.contains("src/dino-patch03-korean-genre.js"));
+            assert!(patched.contains("electron/dino-patch03-korean-tags.cjs"));
+            assert!(patched.contains("src/dino-patch03-home-rail-drag.js"));
+            assert_eq!(inspect_with_registry(&install, &registry).status, "APPLIED");
+
+            let restored = uninstall_with_registry(&install, &registry)?;
+            assert_eq!(restored.status, "UNPATCHED", "{}", restored.reason);
+            assert_eq!(sha(&installed_archive)?, original_sha, "shared removal did not restore the exact pinned original ASAR");
+            let restored_state = read_state(&install)?.ok_or_else(|| fail("the verified uninstall record should remain available"))?;
+            assert_eq!(restored_state["status"], "UNPATCHED");
+            Ok(())
+        })();
+        drop(previous_appdata);
+        result
+    }
+
     fn external_fixture(label: &str) -> Result<(PathBuf, PathBuf)> {
         let root = std::env::temp_dir().join(format!(
             "dino-external-resource-plan-{label}-{}-{}",

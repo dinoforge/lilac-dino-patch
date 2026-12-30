@@ -1009,14 +1009,13 @@ impl Default for ModuleRegistry<'_> {
     }
 }
 
-/// Production Patch 03 is intentionally empty until a directly requested
-/// module has passed its review and validation gates. Legacy Flix records
+/// Production Patch 03 contains only directly requested modules whose pinned
+/// host structure and generated output checks have passed. Legacy Flix records
 /// remain handled by the separate compatibility path.
 pub fn production_registry() -> ModuleRegistry<'static> {
-    ModuleRegistry::empty()
+    requested_label_candidates::production_requested_module_registry()
 }
 
-#[cfg(any(test, feature = "isolated-validation-candidates"))]
 #[path = "patch03_registry_candidates.rs"]
 mod requested_label_candidates;
 
@@ -1667,21 +1666,27 @@ mod tests {
     }
 
     #[test]
-    fn production_registry_is_not_required_without_a_direct_user_request() {
+    fn production_registry_contains_only_the_three_checked_requests() {
         let registry = production_registry();
-        assert_eq!(registry.module_count(), 0);
-        assert_eq!(registry.status_label(), "03 · 수정 모듈 없음 · NOT_REQUIRED");
-        assert_eq!(registry.status_json()["status"], "NOT_REQUIRED");
+        assert_eq!(registry.module_count(), 3);
+        assert_eq!(registry.status_label(), "03 검증 모듈 등록됨 · 설치 상태 검사 필요");
+        assert_eq!(registry.status_json()["status"], "VERIFIED_FIX_MODULES_REGISTERED");
         assert_eq!(
             registry.status_json()["registrationScope"],
             "USER_REQUESTED_FIXES_ONLY"
         );
-        assert!(registry.status_json()["registeredModules"].as_array().unwrap().is_empty());
-        assert_eq!(registry.status_json()["newInstallEnabled"], false);
-        assert_eq!(registry.status_json()["newInstallPolicy"], "NO_REGISTERED_USER_REQUESTED_MODULES");
+        let ids = registry.registered_ids();
+        assert_eq!(ids, BTreeSet::from([
+            "dino.patch03.module.korean-catalog-tags".into(),
+            "dino.patch03.module.korean-genre-labels".into(),
+            "dino.patch03.module.home-rail-drag-hover-scope".into(),
+        ]));
+        assert_eq!(registry.status_json()["registeredModules"].as_array().unwrap().len(), 3);
+        assert_eq!(registry.status_json()["newInstallEnabled"], true);
+        assert_eq!(registry.status_json()["newInstallPolicy"], "STRUCTURE_AND_MODULE_LEDGER_CHECKED");
         assert_eq!(registry.status_json()["sharedTransactionPathImplemented"], true);
-        assert_eq!(registry.status_json()["managerModuleSelectionAvailable"], false);
-        assert_eq!(registry.status_json()["commandLineModuleSelectionAvailable"], false);
+        assert_eq!(registry.status_json()["managerModuleSelectionAvailable"], true);
+        assert_eq!(registry.status_json()["commandLineModuleSelectionAvailable"], true);
         assert_eq!(ModuleLedger::default().to_json(), None);
         assert!(
             ModuleLedger::from_json(&json!({"compositionId":"03","status":"APPLIED"})).is_err()

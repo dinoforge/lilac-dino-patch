@@ -231,7 +231,7 @@ test('seek and renderer lifecycle flushes are keyed, coalesced, and do not add t
   assert.equal(snapshot.saves, 4, 'repeat ended notification is coalesced');
 });
 
-test('candidate rejects missing, duplicate, and already connected hosts and remains validation-only', () => {
+test('candidate rejects unsafe host anchors and stays outside the production modules', () => {
   const source = officialHost('0.5.68');
   assert.throws(() => applyCandidate(new Map([['src/app.js', 'init();'], ['src/index.html', source.get('src/index.html')]]), runtimeSource, styleSource), /supported host anchor/);
   const duplicate = new Map(source);
@@ -243,5 +243,10 @@ test('candidate rejects missing, duplicate, and already connected hosts and rema
   assert.throws(() => applyCandidate(alreadyConnected, runtimeSource, styleSource), /already connected/);
   assert.match(registrySource, /continue_resume_details/);
   assert.match(registrySource, /dino\.patch03\.module\.continue-resume-position-details/);
-  assert.match(registrySource, /production_registry\(\)\.module_count\(\), 0/);
+  const production = registrySource.match(/pub\(crate\) fn production_requested_module_registry\(\)[\s\S]*?\n}\n/);
+  assert.ok(production, 'reviewed Patch 03 modules should have a production registry entrypoint');
+  assert.match(production[0], /StaticCandidateModule::genre_labels/);
+  assert.match(production[0], /StaticCandidateModule::catalog_tags/);
+  assert.match(production[0], /StaticCandidateModule::home_rail_drag/);
+  assert.doesNotMatch(production[0], /continue_resume_details/);
 });

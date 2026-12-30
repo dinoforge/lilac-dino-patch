@@ -484,12 +484,12 @@ mod tests {
 
     #[test]
     fn manager_status_reports_verified_patch03_modules_separately_from_legacy_flix() {
-        let status = status_json(transaction::Status::new("UNPATCHED", "0.5.67", "read-only"));
-        assert_eq!(status["requestModules"]["status"], "NOT_REQUIRED");
-        assert_eq!(status["requestModules"]["registeredModuleCount"], 0);
-        assert_eq!(status["requestModules"]["newInstallEnabled"], false);
-        assert_eq!(status["requestModuleCliSelectionAvailable"], false);
-        assert_eq!(status["requestModules"]["managerModuleSelectionAvailable"], false);
+        let status = status_json(transaction::Status::new("UNPATCHED", "0.5.68", "read-only"));
+        assert_eq!(status["requestModules"]["status"], "VERIFIED_FIX_MODULES_REGISTERED");
+        assert_eq!(status["requestModules"]["registeredModuleCount"], 3);
+        assert_eq!(status["requestModules"]["newInstallEnabled"], true);
+        assert_eq!(status["requestModuleCliSelectionAvailable"], true);
+        assert_eq!(status["requestModules"]["managerModuleSelectionAvailable"], true);
         assert_eq!(status["requestModules"]["legacyFlixRecords"], "PRESERVED_SEPARATELY");
     }
 
