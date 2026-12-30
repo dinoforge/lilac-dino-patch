@@ -1493,3 +1493,13 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **ASAR·실사용 — NOT_TESTED:** 변경된 Patch 01/02 UI를 담은 새 생성 ASAR와 실제 GUI 캡처/조작은 수행하지 않았다. 실제 공급원, AniList, 재생 및 Electron 성능도 미검증이다.
 - **ASAR 외부 파일 지원 — NOT_IMPLEMENTED:** manager의 `GeneratedPatchPlan`, module ledger, `pending.json` 및 recovery 경로는 현재 ASAR `changes/removals`만 처리한다. 외부 파일을 추가하기 전에 다중 파일 stage/backup, 재parse 없는 경로·reparse-point 거부, 부분 교체 journal 및 transition/uninstall 복구를 같은 트랜잭션에 포함해야 한다. 이를 계획 데이터만 추가하는 형태로 연결하지 않았다.
 - **보호/Git:** 실제 설치본·사용자 프로필·v0.2.3 배포물은 변경하지 않았다. 기존 무관한 build script, workflow, companion/검증 자료 및 Cargo.lock은 게시 범위에서 제외하고 보존한다.
+
+## 2026-12-30 Adult Catalog 화면 통합 및 Patch 03 후보 경계
+
+- **Patch 02 화면 — COMPLETE (소스/합성 검사):** 검색·정렬을 우선 행으로, 공급원·연도·형식·분류 조건을 다음 행으로 묶는 단일 query panel을 구성했다. 700px 이하에서는 2열, 430px 이하에서는 1열로 접히며 결과 grid와 제어 영역은 분리된다. 활성 조건 chip은 조건별 제거를 유지한다. 브라우저 화면 캡처는 없다.
+- **Patch 03 후보/운영 — PARTIAL:** 격리 후보 registry는 8개(장르, 태그, 홈 드래그, 기록 묶기, 일정 정렬, 관련 작품, 회차 자막 확인, ASS 스타일)이고 `production_registry()`는 0개다. 소스에는 자막 availability main/preload/renderer 연결과 ASS 스타일 설정·IPC가 있다. `test-only` 후보를 운영 등록으로 올리지 않았다.
+- **집중 Node 검사 — PASS:** `node --check src/app.js`; 관련 suite 205건 중 203 pass, 0 fail, 2 skip. Adult Catalog query-panel 순서·반응형 규칙과 필터 chip 단독 제거 동작, 6개 Patch 03 후보의 고정 v0.5.68 host 변환/anchor 검사를 확인했다.
+- **Rust 8개 후보 통합 검사 — BLOCKED:** `cargo test --manifest-path tools/dino-patch-manager/native-rust/Cargo.toml requested_candidates_use_the_validation_registry_and_prepare_independently`는 test 시작 전 공용 target의 `D:\Codex-Coding-Folder\tools\rust\target\debug\.cargo-build-lock`에서 `Access denied (os error 5)`로 멈췄다. target ACL이나 lock을 우회하지 않았다.
+- **외부 파일 트랜잭션 — NOT_IMPLEMENTED:** manager plan·ledger·pending/recovery는 여전히 `app.asar`만 표현한다. 경로 보호, 파일별 원본 백업, mixed ASAR/resource journal, transition/removal 복구 코드는 이번 변경에 연결하지 않았다. 위 Cargo 차단으로 안전성 회귀검사도 실행되지 않았다.
+- **ASAR/UI 실사용 — NOT_TESTED:** 최신 Patch 01·02 결과를 새 ASAR로 생성하지 않았고 실제 v0.5.68 GUI 캡처/조작, Electron 성능 및 실서비스 검증은 수행하지 않았다.
+- **Git/보호:** 현재 작업의 제품 변경과 이 기록은 다음 기능 단위 게시 범위다. `scripts/build-anime4k.cjs`, `scripts/build-jassub.cjs`, workflow, companion 문서, 검증 자료, vendor script 및 Cargo.lock 변경은 보존하고 게시 대상에서 제외한다. 실제 설치본·프로필·v0.2.3 배포물은 변경하지 않았다.

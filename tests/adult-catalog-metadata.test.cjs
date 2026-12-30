@@ -666,6 +666,31 @@ test('removing an Adult Catalog active-filter chip preserves other conditions an
   assert.equal(renders,1);
 });
 
+test('Adult Catalog search and management controls form one responsive query panel above the result grid', () => {
+  const start=html.indexOf('<section id="adultCatalogQueryPanel"');
+  const end=html.indexOf('</section>',start);
+  assert.ok(start>=0&&end>start,'the catalog query panel is present and bounded');
+  const panel=html.slice(start,end);
+  const controls=['adultCatalogSearch','adultCatalogSort','adultCatalogProviderFilter','adultCatalogYearFilter','adultCatalogFormatFilter','adultCatalogStatusFilter'];
+  assert.ok(panel.includes('id="adultCatalogQueryTitle">작품 찾기</h2>'));
+  assert.ok(panel.includes('id="adultCatalogFilterSummary"'));
+  assert.ok(panel.includes('id="adultCatalogActiveFilters"'));
+  assert.ok(!panel.includes('id="adultCatalogGrid"'),'the control panel stays separate from result cards');
+  let last=-1;
+  for(const id of controls){
+    const next=panel.indexOf(`id="${id}"`);
+    assert.ok(next>last,`${id} remains in the intended primary-to-secondary order`);
+    last=next;
+  }
+  const css=readFileSync(path.join(__dirname,'..','src','adult-catalog.css'),'utf8');
+  assert.match(css,/#adultCatalogView \.adult-catalog-query-panel\{[^}]*border-radius:14px/);
+  assert.match(css,/#adultCatalogView \.catalog-filter-fields\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
+  assert.match(css,/#adultCatalogView #adultCatalogSearch\{grid-column:span 2\}/);
+  assert.match(css,/#adultCatalogView #adultCatalogSort\{grid-column:span 2\}/);
+  assert.match(css,/@media\(max-width:700px\)\{\s*#adultCatalogView \.adult-catalog-query-panel/);
+  assert.match(css,/@media\(max-width:430px\)\{\s*#adultCatalogView \.catalog-filter-fields\{grid-template-columns:minmax\(0,1fr\)\}/);
+});
+
 test('retry queue visible-page selection toggles without clearing selections on other pages', () => {
   const toggleVisible = extractFunction('toggleAdultCatalogRetryVisibleSelection', 'toggleAdultCatalogRetryFilteredSelection');
   const catalog = {

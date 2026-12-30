@@ -51,17 +51,19 @@
 #adultCatalogView #adultCatalogStatus[data-state="progress"]{border-left-color:var(--lilac2);color:var(--text)}
 #adultCatalogView #adultCatalogStatus[data-state="warning"]{border-left-color:#c28c45}
 #adultCatalogView #adultCatalogStatus[data-state="error"]{border-left-color:#c65b69;color:var(--text)}
+#adultCatalogView .adult-catalog-query-panel{
+  box-sizing:border-box;width:100%;min-width:0;margin:14px 0 18px;padding:16px;
+  border:1px solid var(--line);border-radius:14px;
+  background:linear-gradient(145deg,color-mix(in srgb,var(--panel2) 92%,var(--lilac) 8%),var(--panel2))
+}
+#adultCatalogView .adult-catalog-query-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:0 0 13px}
+#adultCatalogView .adult-catalog-query-heading h2{margin:0;color:var(--text);font-size:15px;line-height:1.35}
+#adultCatalogView .adult-catalog-query-heading p{margin:4px 0 0;color:var(--muted);font-size:12px;line-height:1.5}
 #adultCatalogView .catalog-filter-fields{
-  box-sizing:border-box;
-  grid-template-columns:minmax(0,2fr) repeat(4,minmax(0,1fr));
-  gap:12px;
-  margin:14px 0 18px;
-  padding:14px;
-  border:1px solid var(--line);
-  border-radius:12px;
-  background:var(--panel2)
+  box-sizing:border-box;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 12px;margin:0;padding:0;border:0;background:transparent
 }
 #adultCatalogView #adultCatalogSearch{grid-column:span 2}
+#adultCatalogView #adultCatalogSort{grid-column:span 2}
 #adultCatalogView .catalog-filter-fields label{min-width:0;gap:7px;font-size:12px;line-height:1.4}
 #adultCatalogView .catalog-filter-fields input,
 #adultCatalogView .catalog-filter-fields select{
@@ -81,13 +83,13 @@
 }
 #adultCatalogView .adult-catalog-filter-summary{
   display:flex;align-items:center;justify-content:space-between;gap:12px;
-  min-width:0;margin:-8px 0 14px;padding:0 2px;color:var(--muted)
+  min-width:0;margin:12px 0 0;padding:11px 2px 0;border-top:1px solid var(--line);color:var(--muted)
 }
 #adultCatalogView .adult-catalog-filter-summary p{min-width:0;margin:0;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 #adultCatalogView .adult-catalog-filter-summary button{min-height:44px;flex:0 0 auto;padding:8px 12px}
 #adultCatalogView .adult-catalog-filter-summary button:focus-visible{outline:2px solid var(--lilac);outline-offset:2px}
 #adultCatalogView .adult-catalog-filter-summary button:disabled{opacity:.55;cursor:default}
-#adultCatalogView .adult-catalog-active-filters{display:flex;flex-wrap:wrap;gap:7px;margin:-8px 0 16px}
+#adultCatalogView .adult-catalog-active-filters{display:flex;flex-wrap:wrap;gap:7px;margin:5px 0 0}
 #adultCatalogView .adult-catalog-active-filters[hidden]{display:none}
 #adultCatalogView .adult-catalog-filter-chip{min-width:0;min-height:40px;max-width:100%;padding:7px 11px;border:1px solid color-mix(in srgb,var(--line) 78%,var(--lilac));border-radius:999px;background:color-mix(in srgb,var(--panel) 87%,var(--lilac) 13%);color:var(--text);font:inherit;font-size:11px;line-height:1.35;text-align:left;overflow-wrap:anywhere;cursor:pointer}
 #adultCatalogView .adult-catalog-filter-chip:hover{border-color:var(--lilac);background:color-mix(in srgb,var(--panel) 78%,var(--lilac) 22%)}
@@ -252,8 +254,10 @@
   line-height:1.25
 }
 @media(max-width:700px){
-  #adultCatalogView .catalog-filter-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px}
+  #adultCatalogView .adult-catalog-query-panel{padding:14px}
+  #adultCatalogView .catalog-filter-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   #adultCatalogView #adultCatalogSearch{grid-column:1/-1}
+  #adultCatalogView #adultCatalogSort{grid-column:1/-1}
   #adultCatalogView .adult-catalog-retry-list{grid-template-columns:minmax(0,1fr)}
   #adultCatalogView .adult-catalog-retry-toolbar span{width:100%;margin:0}
   #detailContent .adult-classification-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -262,6 +266,7 @@
 @media(max-width:430px){
   #adultCatalogView .catalog-filter-fields{grid-template-columns:minmax(0,1fr)}
   #adultCatalogView #adultCatalogSearch{grid-column:auto}
+  #adultCatalogView #adultCatalogSort{grid-column:auto}
   #adultCatalogView .adult-catalog-filter-summary{align-items:stretch;flex-direction:column;gap:6px}
   #adultCatalogView .adult-catalog-filter-summary button{width:100%}
   #adultCatalogView .adult-catalog-active-filters{gap:6px}
