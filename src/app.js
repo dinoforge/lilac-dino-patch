@@ -1027,6 +1027,7 @@ function renderAdultCatalog() {
   if(filterSummary)filterSummary.textContent=`${activeCriteriaCount?`${activeCriteriaCount}개 검색·필터 조건 · `:''}불러온 작품 ${sourceItems.length}개 · 검색 결과 ${items.length}개 · 자동 ${automaticCount} · 직접 지정 ${manualCount}`;
   const clearFilters=$('#adultCatalogClearFilters');
   if(clearFilters)clearFilters.disabled=!activeCriteriaCount;
+  renderAdultCatalogActiveFilters(query,filters);
   const allDiagnostics=sanitizeAdultCatalogMetadataDiagnostics([...adultCatalog.metadataDiagnostics,...adultCatalog.metadataRetryDiagnostics]);
   const diagnosticText=adultCatalogDiagnosticText(allDiagnostics);
   const autoMetadataLookup=window.DinoPatchSettings?.get('patch02.autoMetadataLookup')!==false;
@@ -1070,6 +1071,44 @@ function renderAdultCatalog() {
   }
   renderAdultCatalogRetryQueue(query);
   renderAdultCatalogManualDecisions();
+}
+
+function adultCatalogActiveFilterEntries(query,filters={},labels={}){
+  const entries=[];
+  if(query)entries.push({key:'query',controlId:'adultCatalogSearch',label:`검색: ${labels.query||query}`});
+  for(const key of ['provider','year','format','status']){
+    if(!filters[key])continue;
+    const controlId={provider:'adultCatalogProviderFilter',year:'adultCatalogYearFilter',format:'adultCatalogFormatFilter',status:'adultCatalogStatusFilter'}[key];
+    entries.push({key,controlId,label:`${({provider:'공급원',year:'연도',format:'형식',status:'분류'})[key]}: ${labels[key]||filters[key]}`});
+  }
+  return entries;
+}
+
+function renderAdultCatalogActiveFilters(query,filters){
+  const container=$('#adultCatalogActiveFilters');
+  if(!container)return;
+  const labels={query:$('#adultCatalogSearch')?.value?.trim()||query};
+  for(const key of ['provider','year','format','status']){
+    const control=$(`#${({provider:'adultCatalogProviderFilter',year:'adultCatalogYearFilter',format:'adultCatalogFormatFilter',status:'adultCatalogStatusFilter'})[key]}`);
+    labels[key]=control?.selectedOptions?.[0]?.textContent?.trim()||control?.value||filters[key];
+  }
+  const entries=adultCatalogActiveFilterEntries(query,filters,labels);
+  container.hidden=entries.length===0;
+  container.replaceChildren(...entries.map(entry=>{
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='adult-catalog-filter-chip';
+    button.textContent=`${entry.label} ×`;
+    button.setAttribute('aria-label',`검색 조건 해제: ${entry.label}`);
+    button.title='이 검색 조건만 해제합니다.';
+    button.addEventListener('click',()=>{
+      const control=$(`#${entry.controlId}`);
+      if(control)control.value='';
+      adultCatalog.displayPage=0;
+      renderAdultCatalog();
+    });
+    return button;
+  }));
 }
 
 function renderAdultCatalogFilterOptions(facets,selected={}) {
@@ -2169,7 +2208,9 @@ function renderIntegratedSearchFilters(){
   const add=(provider,label,count,status='ready')=>{
     const button=document.createElement('button');button.type='button';button.className='search-provider-chip';button.dataset.provider=provider;button.dataset.state=status;button.setAttribute('aria-pressed',String(currentSearchFilter===provider));
     const suffix=status==='failed'?' · 확인 실패':status==='partial'?' · 일부 실패':status==='skipped'?' · 검색 생략':` · ${count}`;
-    button.textContent=`${label}${suffix}`;button.addEventListener('click',()=>{currentSearchFilter=provider;container.querySelectorAll('button').forEach(item=>item.setAttribute('aria-pressed',String(item===button)));renderIntegratedSearchCards();updateIntegratedSearchStatus()});container.append(button);
+    const labelElement=document.createElement('span');labelElement.className='search-provider-chip-label';labelElement.textContent=label;
+    const detailElement=document.createElement('span');detailElement.className='search-provider-chip-detail';detailElement.textContent=status==='failed'?'실패':status==='partial'?'일부 실패':status==='skipped'?'생략':`${count}개`;
+    button.setAttribute('aria-label',`${label}${suffix}`);button.title=`${label}${suffix}`;button.append(labelElement,detailElement);button.addEventListener('click',()=>{currentSearchFilter=provider;container.querySelectorAll('button').forEach(item=>item.setAttribute('aria-pressed',String(item===button)));renderIntegratedSearchCards();updateIntegratedSearchStatus()});container.append(button);
   };
   add('all','전체',groups.length);
   for(const status of currentSearchStatuses){const count=LilacIntegratedSearch.filterGroups(groups,status.provider).length;add(status.provider,SOURCE_LABELS[status.provider]||status.provider,count,status.state)}

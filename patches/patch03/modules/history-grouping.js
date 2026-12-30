@@ -10,6 +10,14 @@
       : '';
   }
 
+  function numericWorkId(value) {
+    if (!(typeof value === 'string' || typeof value === 'number')) return '';
+    const text = String(value).trim();
+    if (!/^[1-9]\d{0,14}$/.test(text)) return '';
+    const id = Number(text);
+    return Number.isSafeInteger(id) ? String(id) : '';
+  }
+
   function stableWorkKey(item) {
     const anime = item?.anime;
     const id = anime?.mal_id ?? anime?.id;
@@ -21,6 +29,13 @@
     if (/^(?:anilist|mal):[1-9]\d*$/i.test(trustedExternalKey)) {
       return `external\u0000${trustedExternalKey.toLowerCase()}\u0000${season}\u0000${year}\u0000${format}`;
     }
+    // Provider records often already carry verified AniList or MAL IDs even
+    // when the optional workIdentityKey has not been written to history yet.
+    // Use those IDs across providers; never infer identity from a title.
+    const anilistId = numericWorkId(anime?.anilistId);
+    const malId = numericWorkId(anime?.malId);
+    const externalId = anilistId ? `anilist:${anilistId}` : malId ? `mal:${malId}` : '';
+    if (externalId) return `external\u0000${externalId}\u0000${season}\u0000${year}\u0000${format}`;
     if ((typeof id !== 'string' && typeof id !== 'number') || !String(id).trim()) return null;
     if (typeof provider !== 'string' || !provider.trim()) return null;
     return `provider\u0000${provider.trim().toLowerCase()}\u0000${String(id).trim()}\u0000${season}\u0000${year}\u0000${format}`;
@@ -81,7 +96,10 @@
     const rows = Array.from(list.children);
     if (rows.length !== items.length) return;
     const ordered = [];
-    for (const group of groupHistoryRecords(items)) {
+    const groups = groupHistoryRecords(items);
+    const visibleGroupKeys = new Set(groups.filter(group => group.key && group.items.length > 1).map(group => group.key));
+    for (const key of openGroups) if (!visibleGroupKeys.has(key)) openGroups.delete(key);
+    for (const group of groups) {
       if (!group.key || group.items.length < 2) {
         ordered.push(rows[group.indexes[0]]);
         continue;

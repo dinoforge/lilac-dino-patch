@@ -303,7 +303,9 @@ test('translated aliases recover ID-less providers only for the same season and 
 
 test('three-source integrated picker uses a responsive grid without horizontal scrolling',async()=>{
   const style=fs.readFileSync(path.join(__dirname,'../src/integrated-search.css'),'utf8');
+  const appSource=readPackageFile('src/app.js');
   assert.match(style,/\.search-provider-filters\{display:grid;grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
+  assert.match(style,/\.search-provider-chip\{[^}]*min-height:44px/);
   assert.match(style,/@media\(max-width:650px\)\s*\{\s*\.search-provider-filters\{\s*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
   assert.match(style,/@media\(max-width:360px\)\s*\{\s*\.search-provider-filters\{\s*grid-template-columns:1fr\}/);
   assert.match(style,/\.detail-source-picker \.dino-source-track\s*\{[^}]*display:grid;[^}]*grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,218px\),1fr\)\);/s);
@@ -312,6 +314,9 @@ test('three-source integrated picker uses a responsive grid without horizontal s
     'three integrated suppliers must fit without a horizontal scroll rail');
   assert.match(bridge,/search-provider-chip-label/);
   assert.match(bridge,/search-provider-chip-detail/);
+  assert.match(appSource,/labelElement\.className='search-provider-chip-label'/);
+  assert.match(appSource,/detailElement\.className='search-provider-chip-detail'/);
+  assert.match(appSource,/button\.setAttribute\('aria-label',`\$\{label\}\$\{suffix\}`\)/);
   assert.match(bridge,/공급원 필터 · \$\{stateLabel\} · \$\{count\}개 작품/);
   const app=harness();
   await app.window.openDetail(app.home.mal_id);

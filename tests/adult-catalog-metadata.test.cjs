@@ -605,6 +605,67 @@ test('Adult Catalog keeps a selected facet while its loaded options update and e
   assert.match(css,/@media\(max-width:430px\)/);
 });
 
+test('Adult Catalog active-filter chips identify each condition and allow one condition to be cleared at a time', () => {
+  const entries=extractFunction('adultCatalogActiveFilterEntries','renderAdultCatalogActiveFilters');
+  assert.deepEqual(JSON.parse(JSON.stringify(entries('frieren',{provider:'reanime',year:'2023',format:'tv',status:'manual'},
+    {query:'Frieren',provider:'RE:Anime',year:'2023',format:'TV',status:'직접 지정'}))),[
+    {key:'query',controlId:'adultCatalogSearch',label:'검색: Frieren'},
+    {key:'provider',controlId:'adultCatalogProviderFilter',label:'공급원: RE:Anime'},
+    {key:'year',controlId:'adultCatalogYearFilter',label:'연도: 2023'},
+    {key:'format',controlId:'adultCatalogFormatFilter',label:'형식: TV'},
+    {key:'status',controlId:'adultCatalogStatusFilter',label:'분류: 직접 지정'}
+  ]);
+  assert.match(html,/id="adultCatalogActiveFilters"[^>]*aria-label="적용 중인 검색 조건"[^>]*hidden/);
+  assert.match(app,/button\.setAttribute\('aria-label',`검색 조건 해제: \$\{entry\.label\}`\)/);
+  assert.match(app,/if\(control\)control\.value='';\s*adultCatalog\.displayPage=0;\s*renderAdultCatalog\(\);/);
+  const css=readFileSync(path.join(__dirname,'..','src','adult-catalog.css'),'utf8');
+  assert.match(css,/\.adult-catalog-active-filters\{display:flex;flex-wrap:wrap/);
+  assert.match(css,/\.adult-catalog-filter-chip:focus-visible/);
+});
+
+test('removing an Adult Catalog active-filter chip preserves other conditions and resets paging', () => {
+  const controls=new Map([
+    ['adultCatalogSearch',{value:'Frieren'}],
+    ['adultCatalogProviderFilter',{value:'reanime',selectedOptions:[{textContent:'RE:Anime'}]}],
+    ['adultCatalogYearFilter',{value:'2023',selectedOptions:[{textContent:'2023'}]}],
+    ['adultCatalogFormatFilter',{value:'tv',selectedOptions:[{textContent:'TV'}]}],
+    ['adultCatalogStatusFilter',{value:'manual',selectedOptions:[{textContent:'직접 지정'}]}]
+  ]);
+  const container={hidden:true,children:[],replaceChildren(...children){this.children=children;}};
+  const buttons=[];
+  const catalog={displayPage:4};
+  let renders=0;
+  const activeEntries=extractFunction('adultCatalogActiveFilterEntries','renderAdultCatalogActiveFilters');
+  const render=extractFunction('renderAdultCatalogActiveFilters','renderAdultCatalogFilterOptions',{
+    adultCatalogActiveFilterEntries:activeEntries,
+    adultCatalog:catalog,
+    $:selector=>selector==='#adultCatalogActiveFilters'?container:controls.get(selector.slice(1))||null,
+    document:{createElement(tag){
+      const button={tag,attributes:{},handlers:{},setAttribute(name,value){this.attributes[name]=value;},
+        addEventListener(name,handler){this.handlers[name]=handler;}};
+      buttons.push(button);
+      return button;
+    }},
+    renderAdultCatalog(){renders++;}
+  });
+
+  render('frieren',{provider:'reanime',year:'2023',format:'tv',status:'manual'});
+  assert.equal(container.hidden,false);
+  assert.equal(container.children.length,5);
+  const yearChip=container.children.find(button=>button.textContent==='연도: 2023 ×');
+  assert.ok(yearChip);
+  assert.equal(yearChip.attributes['aria-label'],'검색 조건 해제: 연도: 2023');
+  assert.equal(yearChip.title,'이 검색 조건만 해제합니다.');
+  yearChip.handlers.click();
+  assert.equal(controls.get('adultCatalogYearFilter').value,'');
+  assert.equal(controls.get('adultCatalogProviderFilter').value,'reanime');
+  assert.equal(controls.get('adultCatalogFormatFilter').value,'tv');
+  assert.equal(controls.get('adultCatalogStatusFilter').value,'manual');
+  assert.equal(controls.get('adultCatalogSearch').value,'Frieren');
+  assert.equal(catalog.displayPage,0);
+  assert.equal(renders,1);
+});
+
 test('retry queue visible-page selection toggles without clearing selections on other pages', () => {
   const toggleVisible = extractFunction('toggleAdultCatalogRetryVisibleSelection', 'toggleAdultCatalogRetryFilteredSelection');
   const catalog = {

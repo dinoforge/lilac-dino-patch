@@ -94,6 +94,13 @@
         return Promise.resolve(cached.result);
       }
       let job = jobs.get(identity.key);
+      // An ownerless running request is being aborted. A later view that asks
+      // for the same episode must get fresh work instead of joining that
+      // already-cancelled promise while the provider settles asynchronously.
+      if (job?.started && job.controller?.signal.aborted) {
+        if (jobs.get(identity.key) === job) jobs.delete(identity.key);
+        job = null;
+      }
       if (!job) {
         let resolve;
         const promise = new Promise(done => { resolve = done; });
@@ -101,7 +108,13 @@
           key: identity.key, identity, priority: Number(priority) || 0, sequence: ++nextRequestId,
           owners: new Set(), listeners: new Map(), started: false, settled: false, result: null,
           promise, controller: null, requestId: '', phase: 'queued',
-          finish(value) { if (job.settled) return; job.settled = true; jobs.delete(job.key); clearOwners(job); resolve(value); },
+          finish(value) {
+            if (job.settled) return;
+            job.settled = true;
+            if (jobs.get(job.key) === job) jobs.delete(job.key);
+            clearOwners(job);
+            resolve(value);
+          },
           snapshot() { return { key: job.key, status: job.phase, result: job.result, requestId: job.requestId }; }
         };
         jobs.set(identity.key, job);

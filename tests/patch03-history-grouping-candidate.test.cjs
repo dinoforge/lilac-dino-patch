@@ -253,6 +253,27 @@ test('only a trusted AniList or MAL work key joins the same work across provider
   assert.equal(groups[4].key, null, 'title alone never links a work');
 });
 
+test('verified AniList and MAL IDs join provider records without a custom work key, while qualifiers stay distinct', () => {
+  const { context } = loadHistoryHelper();
+  const entries = [
+    { key: 'reanime', anime: { provider: 'reanime', id: 're-1', anilistId: 154587, season: 'FALL', seasonYear: 2023, type: 'TV' } },
+    { key: 'miruro', anime: { provider: 'miruro', id: 'mi-8', anilistId: '154587', season: 'FALL', seasonYear: 2023, type: 'TV' } },
+    { key: 'animenosub-mal', anime: { provider: 'animenosub', id: 'an-4', malId: 52991, season: 'FALL', seasonYear: 2023, type: 'TV' } },
+    { key: 'linkani-mal', anime: { provider: 'linkani', id: 'la-2', malId: '52991', season: 'FALL', seasonYear: 2023, type: 'TV' } },
+    { key: 'other-season', anime: { provider: 'reanime', id: 're-2', anilistId: 154587, season: 'SPRING', seasonYear: 2024, type: 'TV' } },
+    { key: 'bad-id', anime: { provider: 'reanime', id: 're-3', anilistId: '0154587' } },
+    { key: 'same-title', name: 'Frieren' },
+  ];
+
+  const groups = context.__dinoPatch03HistoryGroups.groupHistoryRecords(entries);
+  assert.equal(groups.length, 5);
+  assert.deepEqual(Array.from(groups[0].items, item => item.key), ['reanime', 'miruro']);
+  assert.deepEqual(Array.from(groups[1].items, item => item.key), ['animenosub-mal', 'linkani-mal']);
+  assert.equal(groups[2].items[0].key, 'other-season', 'season and year still prevent a false merge');
+  assert.equal(groups[3].items[0].key, 'bad-id', 'malformed external IDs fall back to provider-scoped identity');
+  assert.equal(groups[4].key, null, 'title-only records remain separate');
+});
+
 test('group history puts each work latest record first and orders groups by latest update without mutating storage', () => {
   const { context } = loadHistoryHelper();
   const entries = [
@@ -293,6 +314,16 @@ test('group mode preserves every episode card, opens prior records, and is disab
   assert.equal(details.hidden, false);
   assert.equal(expand.attributes.get('aria-expanded'), 'true');
   assert.equal(rows.length, entries.length, 'the renderer keeps the original record nodes');
+
+  const withoutWork = [entries[1]];
+  const singleList = new FakeElement('div');
+  singleList.replaceChildren(Object.assign(new FakeElement('article'), { historyIndex: 0 }));
+  render(singleList, withoutWork, false);
+  const restoredList = new FakeElement('div');
+  restoredList.replaceChildren(...entries.map((_, index) => Object.assign(new FakeElement('article'), { historyIndex: index })));
+  render(restoredList, entries, false);
+  assert.equal(restoredList.children[0].children[0].children[1].attributes.get('aria-expanded'), 'false',
+    'open-group state for removed history is discarded instead of accumulating or reopening later');
 
   const selectionList = new FakeElement('div');
   selectionList.replaceChildren(...entries.map((_, index) => Object.assign(new FakeElement('article'), { historyIndex: index })));

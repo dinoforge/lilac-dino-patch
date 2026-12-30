@@ -87,6 +87,11 @@
 #adultCatalogView .adult-catalog-filter-summary button{min-height:44px;flex:0 0 auto;padding:8px 12px}
 #adultCatalogView .adult-catalog-filter-summary button:focus-visible{outline:2px solid var(--lilac);outline-offset:2px}
 #adultCatalogView .adult-catalog-filter-summary button:disabled{opacity:.55;cursor:default}
+#adultCatalogView .adult-catalog-active-filters{display:flex;flex-wrap:wrap;gap:7px;margin:-8px 0 16px}
+#adultCatalogView .adult-catalog-active-filters[hidden]{display:none}
+#adultCatalogView .adult-catalog-filter-chip{min-width:0;min-height:40px;max-width:100%;padding:7px 11px;border:1px solid color-mix(in srgb,var(--line) 78%,var(--lilac));border-radius:999px;background:color-mix(in srgb,var(--panel) 87%,var(--lilac) 13%);color:var(--text);font:inherit;font-size:11px;line-height:1.35;text-align:left;overflow-wrap:anywhere;cursor:pointer}
+#adultCatalogView .adult-catalog-filter-chip:hover{border-color:var(--lilac);background:color-mix(in srgb,var(--panel) 78%,var(--lilac) 22%)}
+#adultCatalogView .adult-catalog-filter-chip:focus-visible{outline:2px solid var(--lilac);outline-offset:2px}
 #adultCatalogProgress{
   display:block;
   width:min(100%,78ch);
@@ -259,6 +264,8 @@
   #adultCatalogView #adultCatalogSearch{grid-column:auto}
   #adultCatalogView .adult-catalog-filter-summary{align-items:stretch;flex-direction:column;gap:6px}
   #adultCatalogView .adult-catalog-filter-summary button{width:100%}
+  #adultCatalogView .adult-catalog-active-filters{gap:6px}
+  #adultCatalogView .adult-catalog-filter-chip{min-height:44px;flex:1 1 auto;text-align:center}
   #detailContent .adult-classification-panel{padding:13px;gap:10px}
   #detailContent .adult-classification-actions{grid-template-columns:minmax(0,1fr)}
   #detailContent .adult-classification-actions button:last-child{grid-column:auto}

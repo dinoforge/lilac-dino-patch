@@ -1483,3 +1483,13 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Patch 03/외부 파일 — PARTIAL:** 기존 8개 모듈은 격리 검증 registry에 유지되고 운영 registry는 비어 있다. 현재 후보 preview/transaction은 ASAR 내부 파일을 합성한다. 이번 검색·분류 UI 변경은 ASAR 안의 JS/HTML/CSS만 필요해 외부 파일 구조를 넓히지 않았다.
 - **패키지/실사용 — NOT_TESTED:** 변경 소스를 담은 최신 ASAR를 생성하지 않았고, 실제 LilacAnime UI·공급원·AniList 동작은 확인하지 않았다. 실제 설치본과 프로필은 건드리지 않았다.
 - **보호/Git:** 기존 무관한 변경 7개를 유지한다. 이번 작업 변경은 아직 커밋되지 않았다.
+
+## 2026-12-30 v0.5.68 UI·Patch 03 안정성 후속 개선
+
+- **Patch 01 — PARTIAL (소스/UI):** 공급원 필터를 44px 조작 영역으로 맞추고 이름과 결과/오류 요약을 분리했다. 필터는 공급원 상태와 개수를 읽을 수 있는 이름으로 유지한다. 검색 알고리즘 자체는 이번 변경에서 건드리지 않았다.
+- **Patch 02 — PARTIAL (소스/UI):** Adult Catalog에 검색어·공급원·연도·형식·분류 조건별 해제 chip을 추가했다. 하나를 지워도 나머지 조건은 유지하고 페이지를 첫 장으로 재설정한다. 좁은 창에서 chip 조작 높이는 44px이다.
+- **Patch 03 — COMPLETE (소스 회귀 수정):** 취소된 자막 확인 요청이 끝나기 전에 같은 회차를 다시 확인하면 새 소유자가 중단된 Promise에 붙는 경합을 수정했다. 이전 작업 완료가 새 작업 entry를 삭제하지 않게 했다. 기록 그룹화는 검증된 camelCase AniList/MAL ID가 있는 provider 레코드를 계절·연도·형식까지 일치할 때 묶고, 제목이나 provider 범위 snake_case ID로 추정 연결하지 않는다. 사라진 그룹의 확장 상태는 제거한다.
+- **집중 검사 — PASS:** `node --check` 3개 JS 파일 통과. 관련 Node suite 204건 중 202 pass, 0 fail, 2 skip. 고정 SHA의 공식 v0.5.68 ASAR를 사용한 Patch 03 후보 합성/anchor 검사가 통과했다. ASAR가 필요한 skip 항목은 이 실행에서 검증 완료로 보지 않는다.
+- **ASAR·실사용 — NOT_TESTED:** 변경된 Patch 01/02 UI를 담은 새 생성 ASAR와 실제 GUI 캡처/조작은 수행하지 않았다. 실제 공급원, AniList, 재생 및 Electron 성능도 미검증이다.
+- **ASAR 외부 파일 지원 — NOT_IMPLEMENTED:** manager의 `GeneratedPatchPlan`, module ledger, `pending.json` 및 recovery 경로는 현재 ASAR `changes/removals`만 처리한다. 외부 파일을 추가하기 전에 다중 파일 stage/backup, 재parse 없는 경로·reparse-point 거부, 부분 교체 journal 및 transition/uninstall 복구를 같은 트랜잭션에 포함해야 한다. 이를 계획 데이터만 추가하는 형태로 연결하지 않았다.
+- **보호/Git:** 실제 설치본·사용자 프로필·v0.2.3 배포물은 변경하지 않았다. 기존 무관한 build script, workflow, companion/검증 자료 및 Cargo.lock은 게시 범위에서 제외하고 보존한다.

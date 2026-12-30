@@ -8,6 +8,7 @@ const {
   statusLabel,
   countSummary
 } = require('../patches/patch03/modules/episode-subtitle-availability-ui.js');
+const { createEpisodeSubtitleAvailability } = require('../src/episode-subtitle-availability.js');
 
 test('subtitle availability identity keeps provider, season, format and episode separate', () => {
   const anime = { provider: 'reanime', id: 'work-1', title: 'Frieren', seasonYear: 2023, format: 'TV' };
@@ -58,4 +59,30 @@ test('visible-page count summary retains all outcome buckets', () => {
   ]);
 
   assert.equal(result, '자막 제공 여부만 확인 · 재생 자막 선택은 바꾸지 않음 · 6개 표시 · 있음 1 · 없음 1 · 확인 필요 1 · 실패 2 · 미확인 1');
+});
+
+test('a new visible-page owner starts fresh work after the prior owner cancels the same in-flight episode', async () => {
+  const calls = [];
+  const availability = createEpisodeSubtitleAvailability({
+    maxConcurrent: 1,
+    check: (identity, options) => new Promise(resolve => calls.push({ identity, options, resolve }))
+  });
+  const identity = { key: 'reanime:work-1:episode-4', request: { provider: 'reanime', number: 4 } };
+  const abandoned = availability.check(identity, { owner: 'old-page' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+
+  availability.cancelOwner('old-page');
+  assert.equal(calls[0].options.signal.aborted, true);
+  const current = availability.check(identity, { owner: 'current-page' });
+  assert.equal(availability.stats().queued, 1, 'the new owner is queued behind the settling cancelled request');
+
+  calls[0].resolve({ status: 'found', marker: 'stale' });
+  assert.equal(await abandoned, null, 'cancelled work does not publish a stale result');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2, 'the new owner receives its own provider request');
+  assert.equal(calls[1].options.signal.aborted, false);
+  calls[1].resolve({ status: 'found', marker: 'current' });
+  assert.deepEqual(await current, { status: 'found', marker: 'current' });
+  assert.deepEqual(availability.get(identity.key).result, { status: 'found', marker: 'current' });
 });
