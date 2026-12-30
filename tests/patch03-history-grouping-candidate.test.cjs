@@ -274,6 +274,21 @@ test('verified AniList and MAL IDs join provider records without a custom work k
   assert.equal(groups[4].key, null, 'title-only records remain separate');
 });
 
+test('a saved external work key that conflicts with the record ID falls back to provider-scoped identity', () => {
+  const { context } = loadHistoryHelper();
+  const entries = [
+    { key: 'conflicting-key', workIdentityKey: 'anilist:154587', anime: { provider: 'reanime', id: 're-1', anilistId: 164110, season: 'FALL', seasonYear: 2023, type: 'TV' } },
+    { key: 'key-peer', workIdentityKey: 'anilist:154587', anime: { provider: 'miruro', id: 'mi-9', anilistId: 154587, season: 'FALL', seasonYear: 2023, type: 'TV' } },
+    { key: 'direct-id-peer', workIdentityKey: 'anilist:164110', anime: { provider: 'animenosub', id: 'an-4', anilistId: 164110, season: 'FALL', seasonYear: 2023, type: 'TV' } },
+  ];
+
+  const groups = context.__dinoPatch03HistoryGroups.groupHistoryRecords(entries);
+  assert.equal(groups.length, 3, 'conflicting metadata is not merged across providers');
+  assert.equal(groups[0].items[0].key, 'conflicting-key', 'the conflicting record remains separate instead of trusting either cross-provider link');
+  assert.equal(groups[0].key.startsWith('provider\u0000reanime\u0000re-1'), true);
+  assert.deepEqual(Array.from(groups, group => group.items[0].key).sort(), ['conflicting-key', 'direct-id-peer', 'key-peer']);
+});
+
 test('group history puts each work latest record first and orders groups by latest update without mutating storage', () => {
   const { context } = loadHistoryHelper();
   const entries = [

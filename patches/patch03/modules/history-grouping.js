@@ -25,9 +25,18 @@
     const season = identityPart(item?.season ?? anime?.season);
     const year = identityPart(anime?.seasonYear ?? anime?.year ?? item?.year);
     const format = identityPart(anime?.type ?? anime?.format);
+    const providerWorkKey = () => {
+      if ((typeof id !== 'string' && typeof id !== 'number') || !String(id).trim()) return null;
+      if (typeof provider !== 'string' || !provider.trim()) return null;
+      return `provider\u0000${provider.trim().toLowerCase()}\u0000${String(id).trim()}\u0000${season}\u0000${year}\u0000${format}`;
+    };
     const trustedExternalKey = String(item?.workIdentityKey || '').trim();
-    if (/^(?:anilist|mal):[1-9]\d*$/i.test(trustedExternalKey)) {
-      return `external\u0000${trustedExternalKey.toLowerCase()}\u0000${season}\u0000${year}\u0000${format}`;
+    const trustedMatch = trustedExternalKey.match(/^(anilist|mal):([1-9]\d*)$/i);
+    if (trustedMatch) {
+      const idKind = trustedMatch[1].toLowerCase();
+      const directId = numericWorkId(idKind === 'anilist' ? anime?.anilistId : anime?.malId);
+      if (directId && directId !== trustedMatch[2]) return providerWorkKey();
+      return `external\u0000${idKind}:${trustedMatch[2]}\u0000${season}\u0000${year}\u0000${format}`;
     }
     // Provider records often already carry verified AniList or MAL IDs even
     // when the optional workIdentityKey has not been written to history yet.
@@ -36,9 +45,7 @@
     const malId = numericWorkId(anime?.malId);
     const externalId = anilistId ? `anilist:${anilistId}` : malId ? `mal:${malId}` : '';
     if (externalId) return `external\u0000${externalId}\u0000${season}\u0000${year}\u0000${format}`;
-    if ((typeof id !== 'string' && typeof id !== 'number') || !String(id).trim()) return null;
-    if (typeof provider !== 'string' || !provider.trim()) return null;
-    return `provider\u0000${provider.trim().toLowerCase()}\u0000${String(id).trim()}\u0000${season}\u0000${year}\u0000${format}`;
+    return providerWorkKey();
   }
 
   function groupHistoryRecords(items) {
