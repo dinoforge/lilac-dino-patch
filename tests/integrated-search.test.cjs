@@ -420,6 +420,22 @@ test('exact Korean titles rank above typo candidates and similar works remain se
   assert.equal(distinct.length, 2, 'title similarity never merges separate AniList identities');
 });
 
+test('verified title variants outrank a fuzzy direct title but do not displace exact results', () => {
+  const variant = groupResults([item('reanime', 'variant', {
+    title: 'Sousou no Frieren', title_korean: '장송의 프리랜', anilistId: 501
+  })])[0];
+  const exact = groupResults([item('miruro', 'exact', {
+    title: '장송의 프리렌', anilistId: 502
+  })])[0];
+  const evidence = [{ term: 'Sousou no Frieren', kind: 'anilist', identity: {
+    anilistId: 501, title_english: 'Sousou no Frieren', title_romaji: 'Sousou no Frieren'
+  } }];
+  const ranked = rankGroups([variant, exact], '장송의 프리렌', { titleVariantEvidence: evidence });
+  assert.deepEqual(ranked.map(group => group.searchMatchKind), ['exact', 'variant']);
+  assert.equal(ranked[1].groupKey, variant.groupKey,
+    'an identity-verified translation rescues a one-character Korean typo match');
+});
+
 test('Korean integrated search drops unrelated provider hits but keeps identity-linked and matching seasons', () => {
   const groups = groupResults([
     item('reanime', 'frieren', { anilistId: 100, title: 'Frieren', title_korean: '장송의 프리렌' }),
@@ -1576,20 +1592,31 @@ test('search identity and dispatch normalization stay stable under Turkish casin
 test('Adult Catalog title de-duplication and local suggestions use stable casing for English titles',()=>{
   const detailsStart=appSource.indexOf('function adultCatalogTitleDetails(');
   const detailsEnd=appSource.indexOf('\nfunction updateAdultCatalogCardTitleDetails(',detailsStart);
-  const normalizeStart=appSource.indexOf('function normalizeSearchText(');
-  const normalizeEnd=appSource.indexOf('\nfunction nextRecentSearches(',normalizeStart);
+  const packagedCatalogHelper=Boolean(previewPath&&appSource.includes('function normalizeAdultCatalogText('));
+  const normalizeName=packagedCatalogHelper?'normalizeAdultCatalogText':'normalizeSearchText';
+  const normalizeStart=appSource.indexOf(`function ${normalizeName}(`);
+  const normalizeEnd=appSource.indexOf('\nfunction ',normalizeStart+1);
   assert.ok(detailsStart>=0&&detailsEnd>detailsStart&&normalizeStart>=0&&normalizeEnd>normalizeStart,
-    'the product title and search normalization helpers are present');
+    'the Adult Catalog title and its host-safe search normalizer are present');
   const context=vm.createContext({});
   vm.runInContext("String.prototype.toLocaleLowerCase = function() { return this.replace(/I/g, 'ı').replace(/İ/g, 'i').toLowerCase(); };",context);
   vm.runInContext(`${appSource.slice(detailsStart,detailsEnd)}\n${appSource.slice(normalizeStart,normalizeEnd)}`,context);
   const result=JSON.parse(vm.runInContext(`JSON.stringify({
-    normalized:normalizeSearchText('  Isekai   Idol  '),
+    normalized:${normalizeName}('  Isekai   Idol  '),
     details:adultCatalogTitleDetails({title_native:'異世界アイドル',title_english:'ISEKAI IDOL'},'Isekai Idol')
   })`,context));
   assert.equal(result.normalized,'isekai idol');
   assert.deepEqual(result.details,[{label:'원어',value:'異世界アイドル'}],
     'a casing-only English title does not appear again as a redundant secondary title');
+  if(packagedCatalogHelper){
+    const retryStart=appSource.indexOf('function filterAdultCatalogRetryEntries(');
+    const retryEnd=appSource.indexOf('\nfunction ',retryStart+1);
+    assert.ok(retryStart>=0&&retryEnd>retryStart);
+    assert.match(appSource.slice(retryStart,retryEnd),/normalizeAdultCatalogText/,
+      'packaged Adult Catalog consumers use the helper included with Patch 02');
+    assert.doesNotMatch(appSource.slice(retryStart,retryEnd),/normalizeSearchText/,
+      'the official host does not need to provide a DinoPatch search helper');
+  }
 });
 
 test('provider results cannot claim another supplier identity',async()=>{

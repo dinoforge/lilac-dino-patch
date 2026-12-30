@@ -466,6 +466,40 @@ test('Adult Catalog retry search caches title terms and invalidates in-place tit
   assert.equal(normalizeCalls, afterReplacementNormalizationCount);
 });
 
+test('retry queue visible-page selection toggles without clearing selections on other pages', () => {
+  const toggleVisible = extractFunction('toggleAdultCatalogRetryVisibleSelection', 'renderAdultCatalogRetryQueue');
+  const catalog = {
+    metadataRetryItems: new Map([['page-a', {}], ['page-b', {}], ['other-page', {}]]),
+    metadataRetryVisibleKeys: new Set(['page-a', 'page-b', 'stale-key']),
+    metadataRetrySelection: new Set(['other-page', 'page-a']),
+    metadataRetrying: false, metadataRetryPage: 0, metadataRetryPageCount: 2, metadataRetryMatchCount: 3
+  };
+  const ids = ['adultCatalogRetrySelectionCount', 'adultCatalogMetadataRetrySelected', 'adultCatalogRetryClearSelection',
+    'adultCatalogRetrySelectVisible', 'adultCatalogRetryPrevious', 'adultCatalogRetryNext', 'adultCatalogRetryPaging',
+    'adultCatalogRetryQueueSummary', 'adultCatalogRetryPageStatus'];
+  const elements = new Map(ids.map(id => [id, { attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } }]));
+  const updateControls = extractFunction('updateAdultCatalogRetrySelectionControls', 'toggleAdultCatalogRetryVisibleSelection', {
+    adultCatalog: catalog, $: selector => elements.get(selector.slice(1)) || null
+  });
+
+  assert.equal(toggleVisible(catalog), true, 'a partial page selection is completed');
+  assert.deepEqual([...catalog.metadataRetrySelection].sort(), ['other-page', 'page-a', 'page-b']);
+  updateControls();
+  assert.equal(elements.get('adultCatalogRetrySelectVisible').textContent, '현재 페이지 선택 해제');
+  assert.equal(elements.get('adultCatalogRetrySelectVisible').attributes['aria-pressed'], 'true');
+  assert.equal(toggleVisible(catalog), false, 'a fully selected visible page can be deselected');
+  assert.deepEqual([...catalog.metadataRetrySelection], ['other-page'],
+    'selection on a different page is retained');
+  updateControls();
+  assert.equal(elements.get('adultCatalogRetrySelectVisible').textContent, '현재 페이지 선택');
+  assert.equal(elements.get('adultCatalogRetrySelectVisible').attributes['aria-pressed'], 'false');
+  catalog.metadataRetryVisibleKeys = new Set(['stale-key']);
+  assert.equal(toggleVisible(catalog), null, 'stale visible keys do not create a selection action');
+  const html = readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
+  assert.match(html, /id="adultCatalogRetrySelectVisible"[^>]*aria-pressed="false"/,
+    'the visible-page selection control exposes its initial toggle state');
+});
+
 test('adult catalog filter matches native and original titles retained in catalogue snapshots', () => {
   const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
   const filterItems = extractFunction('filterAdultCatalogItems', 'renderAdultCatalog', {

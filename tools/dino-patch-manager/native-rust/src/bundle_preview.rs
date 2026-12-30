@@ -318,7 +318,7 @@ fn add_adult_catalog(html: &mut String, app: &mut String) -> Result<()> {
         app,
         "function toggleLibrary(",
         &format!(
-            "function normalizeAdultCatalogText(value) {{ return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\\s+/g, ' ').trim(); }}\n{catalog_title_helpers}\n{catalog}"
+            "function normalizeAdultCatalogText(value) {{ return String(value || '').normalize('NFKC').toLowerCase().replace(/\\s+/g, ' ').trim(); }}\n{catalog_title_helpers}\n{catalog}"
         ),
     )?;
     replace_unique(

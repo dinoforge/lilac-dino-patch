@@ -26,9 +26,13 @@ function hostFiles(lineEnding = '\r\n') {
   ]);
 }
 
-function loadRuntime() {
+function loadRuntime({ turkishLocale = false } = {}) {
   const window = {};
-  vm.runInNewContext(runtimeSource, { window, globalThis: window });
+  const context = vm.createContext({ window, globalThis: window });
+  if (turkishLocale) {
+    vm.runInContext("String.prototype.toLocaleUpperCase = function() { return this.replace(/i/g, 'İ').toUpperCase(); }; String.prototype.toLocaleLowerCase = function() { return this.replace(/I/g, 'ı').replace(/İ/g, 'i').toLowerCase(); };", context);
+  }
+  vm.runInContext(runtimeSource, context);
   return window.__dinoPatch03RelatedWorks;
 }
 
@@ -39,6 +43,13 @@ test('related-work labels use clear Korean relationship names and preserve unkno
   assert.equal(api.label('spin-off'), '스핀오프');
   assert.equal(api.label('unreviewed_relation'), 'Unreviewed relation');
   assert.equal(api.label(''), '');
+});
+
+test('related-work labels stay stable under Turkish casing rules', () => {
+  const api = loadRuntime({ turkishLocale: true });
+  assert.equal(api.label('ADAPTATION'), '원작·각색 관계');
+  assert.equal(api.label('COMPILATION'), '모음 작품');
+  assert.equal(api.label('unreviewed_relation'), 'Unreviewed relation');
 });
 
 test('related works sort confirmed relation types and dedupe only stable identities', () => {

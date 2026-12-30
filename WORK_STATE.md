@@ -1411,3 +1411,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **집중 검사 — PASS:** Patch 01/02/03 Node suite 151건: 149 pass, 0 fail, 2 skip. Rust registry suite 20건: 19 pass, 0 fail, 1 ignored(외부 Patch 01+02 ASAR 입력 필요). Shared MSVC target 및 CARGO_INCREMENTAL=0을 사용했다. 개발 바이너리 빌드 경고는 테스트 cfg 127개, 독립 CLI 220개이며 경고 억제나 삭제는 하지 않았다. git diff --check 통과.
 - **실제 화면·라이브 서비스·설치 — NOT_TESTED:** v0.5.68 앱 실행/CDP, Patch 03 화면 상호작용, 공급원·AniList 실서비스, 설치/전환/제거/원본복원은 확인하지 않았다. 프리뷰는 개발용 ASAR 합성 검증이지 실제 실행 또는 운영 설치 검증이 아니다.
 - **보호 및 Git 범위:** 실제 설치본과 사용자 프로필을 변경하지 않았다. 기존 무관한 미게시 파일 7개는 건드리거나 stage하지 않았다.
+
+## 2026-12-30 v0.2.4 Patch 01·02·03 기능 품질 개선
+
+- **Patch 01 — PARTIAL:** 검증된 제목 변형이 오타성 직접 일치보다 검색 결과에서 앞서도록 순위를 보정했다. 정확 제목은 변형 증거가 밀어내지 않는다. 기존 실제 요청 문자열, 캐시·취소·부분 실패 및 작품 identity 연결은 유지했다.
+- **Patch 02 — PARTIAL:** Adult Catalog 재확인 대기열의 현재 페이지 선택 버튼을 선택/선택 해제 토글로 바꿨다. 다른 페이지 선택은 유지하고, 현재 항목에서 사라진 stale key는 무시한다. 버튼 문구, title, `aria-pressed`가 상태를 따른다. 패키지 삽입 normalizer도 locale 독립 `toLowerCase()`를 사용하도록 고쳤고 Patch 03 manifest runtime hash를 갱신했다.
+- **Patch 03 — PARTIAL:** 관련 작품 관계 라벨 변환을 locale 독립 casing으로 바꿔 터키어 locale에서 공식 relation key와 알 수 없는 관계 표시가 변형되지 않게 했다. 기존 6개 개발 후보 조합은 공식 v0.5.68 원본 SHA `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2`에서 다시 합성했다. 후보 ASAR SHA `9692DE2F7248A1116E2EAD5DEAEFC08A8AF8897D16520FFDB58D5D8BBB4E8DB1`; 변경 파일 13개 SHA와 관련 작품 runtime/source 일치 확인. 영수증 `installable=false`, `registered=false`.
+- **집중 검사 — PASS:** 소스 Node 세트 111건(109 pass, 0 fail, 2 skip; skip는 ASAR 지정이 필요한 두 검사). 최신 Patch 01+02 개발 ASAR에서 106/106 pass, skip 0. Patch 03 후보 runtime 회귀 5/5, Patch 01+02 ASAR 호스트 계약 18/18. 변경 JS `node --check`, Patch 03 runtime manifest SHA 일치, `git diff --check` 통과. MSVC 개발 CLI 빌드는 기존 공용 Cargo target과 `CARGO_INCREMENTAL=0`로 완료; dead-code 경고 220개가 출력되어 숨기지 않았다.
+- **실제 실행 — NOT_TESTED:** 실제 LilacAnime GUI, 실시간 공급원/AniList, 영상 재생, 격리 설치·전환·복원 및 관리자/Updater 조작은 이 변경에서 검증하지 않았다. 생성 프리뷰는 설치 가능 상태가 아니다.
+- **보호 — PASS:** 실제 설치본, 사용자 프로필, v0.2.3 산출물은 건드리지 않았다. 기존 무관한 7개 변경은 보존했다.

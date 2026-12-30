@@ -588,7 +588,10 @@
       const items = Array.isArray(group?.sourceItems) ? group.sourceItems : [group];
       const matches = items.map(item => itemSearchMatch(item, query));
       let kind = matches.sort((a, b) => (SEARCH_MATCH_RANK[b] || 0) - (SEARCH_MATCH_RANK[a] || 0))[0] || '';
-      if (!kind && variants.some(evidence => items.some(item => titleVariantMatchesItem(item, evidence)))) kind = 'variant';
+      // Verified title-variant evidence is stronger than a fuzzy direct match
+      // for the same identity. It must not override exact/alias title matches.
+      if (SEARCH_MATCH_RANK.variant > (SEARCH_MATCH_RANK[kind] || 0)
+        && variants.some(evidence => items.some(item => titleVariantMatchesItem(item, evidence)))) kind = 'variant';
       return { ...group, searchMatchKind: kind, _searchMatchRank: SEARCH_MATCH_RANK[kind] || 0, _searchOrder: index };
     });
     // Korean provider endpoints sometimes return broad/default catalog rows

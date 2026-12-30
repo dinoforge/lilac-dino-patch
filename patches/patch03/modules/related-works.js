@@ -26,15 +26,15 @@
   function relationType(value) {
     const text = String(value ?? '').trim();
     if (!text) return '';
-    const upper = text.normalize('NFKC').replace(/[\s-]+/g, '_').toLocaleUpperCase();
+    const upper = text.normalize('NFKC').replace(/[\s-]+/g, '_').toUpperCase();
     return labels.has(upper) ? upper : reverseLabels.get(text) || '';
   }
 
   function label(value = '') {
     const type = relationType(value);
     if (type) return labels.get(type);
-    return String(value).replace(/_/g, ' ').trim().toLocaleLowerCase()
-      .replace(/^./u, first => first.toLocaleUpperCase());
+    return String(value).replace(/_/g, ' ').trim().toLowerCase()
+      .replace(/^./u, first => first.toUpperCase());
   }
 
   function positiveId(value) {

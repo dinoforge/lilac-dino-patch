@@ -756,7 +756,14 @@ function updateAdultCatalogRetrySelectionControls() {
   const clear=$('#adultCatalogRetryClearSelection');
   if(clear)clear.disabled=adultCatalog.metadataRetrying||count===0;
   const selectVisible=$('#adultCatalogRetrySelectVisible');
-  if(selectVisible)selectVisible.disabled=adultCatalog.metadataRetrying||adultCatalog.metadataRetryVisibleKeys.size===0;
+  const visibleKeys=[...adultCatalog.metadataRetryVisibleKeys].filter(key=>adultCatalog.metadataRetryItems.has(key));
+  const visibleSelected=visibleKeys.length>0&&visibleKeys.every(key=>adultCatalog.metadataRetrySelection.has(key));
+  if(selectVisible){
+    selectVisible.disabled=adultCatalog.metadataRetrying||visibleKeys.length===0;
+    selectVisible.textContent=visibleSelected?'현재 페이지 선택 해제':'현재 페이지 선택';
+    selectVisible.setAttribute?.('aria-pressed',String(visibleSelected));
+    selectVisible.title=visibleSelected?'현재 페이지 항목만 선택에서 해제합니다. 다른 페이지 선택은 유지됩니다.':'현재 페이지의 재확인 대기 항목을 선택합니다.';
+  }
   const previous=$('#adultCatalogRetryPrevious');
   if(previous)previous.disabled=adultCatalog.metadataRetrying||adultCatalog.metadataRetryPage<=0;
   const next=$('#adultCatalogRetryNext');
@@ -774,6 +781,17 @@ function updateAdultCatalogRetrySelectionControls() {
   }
   const pageStatus=$('#adultCatalogRetryPageStatus');
   if(pageStatus)pageStatus.textContent=adultCatalog.metadataRetryMatchCount?`${adultCatalog.metadataRetryPage+1} / ${adultCatalog.metadataRetryPageCount}페이지`:'0개 결과';
+}
+
+function toggleAdultCatalogRetryVisibleSelection(catalog=adultCatalog) {
+  const keys=[...catalog.metadataRetryVisibleKeys].filter(key=>catalog.metadataRetryItems.has(key));
+  if(!keys.length)return null;
+  const selectVisible=!keys.every(key=>catalog.metadataRetrySelection.has(key));
+  for(const key of keys){
+    if(selectVisible)catalog.metadataRetrySelection.add(key);
+    else catalog.metadataRetrySelection.delete(key);
+  }
+  return selectVisible;
 }
 
 function renderAdultCatalogRetryQueue(query='') {
@@ -1192,7 +1210,7 @@ $('#adultCatalogNext').onclick=()=>{
   renderAdultCatalog();
 };
 $('#adultCatalogRetrySelectVisible').onclick=()=>{
-  for(const key of adultCatalog.metadataRetryVisibleKeys)adultCatalog.metadataRetrySelection.add(key);
+  toggleAdultCatalogRetryVisibleSelection();
   updateAdultCatalogRetrySelectionControls();
   renderAdultCatalogRetryQueue(normalizeSearchText($('#adultCatalogSearch').value));
 };
