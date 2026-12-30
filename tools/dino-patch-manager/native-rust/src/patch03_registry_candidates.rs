@@ -653,7 +653,7 @@ impl StaticCandidateModule {
                     path: "src/app.js",
                     anchor_key: "ass-dialogue-live-setting-refresh",
                     anchor: "}\n// options: {path, assUrl, assPath, fonts, source, saved}.",
-                    replacement: "}\nwindow.addEventListener('dino-patch03-ass-dialogue-style-change',()=>{if(currentSubtitle?.assUrl)void renderAssSubtitle()});\n// options: {path, assUrl, assPath, fonts, source, saved}.",
+                    replacement: "}\nwindow.addEventListener('dino-patch03-ass-dialogue-style-change',()=>{if(currentSubtitle?.assUrl)void renderAssSubtitle()});\n// options: {path, assUrl, assPath, fonts, source, saved}.".into(),
                 },
                 CandidateTextEdit {
                     path: "src/index.html",
@@ -861,10 +861,18 @@ second`;"#;
                     "electron/catalog-browser.cjs".into(),
                     b"const option = (value, name = value) => ({ value: String(value), name: String(name) });\nObject.keys(data.tags || {}).sort().map(name => option(name))".to_vec(),
                 ),
+                (
+                    "electron/main.cjs".into(),
+                    b"const path = require('path');\nconst fs = require('fs');\nipcMain.handle('provider:subtitle-tracks', (_, episode) => reanimeSubtitleTracks(episode));\n// The same episode's tracks on the other sites (RE:Anime, Miruro; never the one playing), each marked crossSite.".to_vec(),
+                ),
+                (
+                    "electron/preload.cjs".into(),
+                    b"providerSubtitleTracks: episode => ipcRenderer.invoke('provider:subtitle-tracks', episode),\n  coverData: url => ipcRenderer.invoke('cover:data', url),".to_vec(),
+                ),
             ]),
         };
         source.files.get_mut("src/app.js").unwrap().extend_from_slice(
-            br#"
+            r#"
 function episodeRichRow(){return `</span></span></button><button class="episode-download" data-download-index="${index}"`;}
 function mountEpisodeList(){section.querySelector('.episode-sort').onclick=()=>{};}
 function clearSubtitle(){currentSubtitle=null;const video=$('#video');}
@@ -876,18 +884,12 @@ async function renderAssSubtitle(){
                 .as_bytes(),
         );
         source.files.get_mut("src/index.html").unwrap().extend_from_slice(
-            br#"
+            r#"
 <link rel="stylesheet" href="styles.css" />
 <label class="ps-switch ps-small"><span><b>원본 효과 그대로</b></span><input id="assEffectsSheet" type="checkbox" checked></label>
 <label class="setting-switch"><span><b>VTT 자막 굵게</b></span><input id="vttBold" type="checkbox" checked></label>
 "#
                 .as_bytes(),
-        );
-        source.files.get_mut("electron/main.cjs").unwrap().extend_from_slice(
-            b"\nipcMain.handle('provider:subtitle-tracks', (_, episode) => reanimeSubtitleTracks(episode));\n// The same episode's tracks on the other sites (RE:Anime, Miruro; never the one playing), each marked crossSite.",
-        );
-        source.files.get_mut("electron/preload.cjs").unwrap().extend_from_slice(
-            b"\nproviderSubtitleTracks: episode => ipcRenderer.invoke('provider:subtitle-tracks', episode),\n  coverData: url => ipcRenderer.invoke('cover:data', url),",
         );
         source
     }
