@@ -490,7 +490,7 @@ impl StaticCandidateModule {
                     path: "src/app.js",
                     anchor_key: "episode-subtitle-row-action",
                     anchor: r#"</span></span></button><button class="episode-download" data-download-index="${index}""#,
-                    replacement: r#"</span></span></button><span class="dino-episode-subtitle-state" id="dino-episode-subtitle-state-${index}" role="img" aria-label="한글 자막 상태">미확인</span><button class="dino-episode-subtitle-check" type="button" data-subtitle-index="${index}" aria-label="${escapeHtml(ep.name)} 한글 자막 확인" aria-describedby="dino-episode-subtitle-state-${index}">확인</button><button class="episode-download" data-download-index="${index}""#.into(),
+                    replacement: r#"</span></span></button><span class="dino-episode-subtitle-state" id="dino-episode-subtitle-state-${index}" data-status="unknown">미확인</span><button class="dino-episode-subtitle-check" type="button" data-subtitle-index="${index}" aria-label="${escapeHtml(ep.name)} 한글 자막 확인" aria-describedby="dino-episode-subtitle-state-${index}">확인</button><button class="episode-download" data-download-index="${index}""#.into(),
                 },
                 CandidateTextEdit {
                     path: "src/app.js",

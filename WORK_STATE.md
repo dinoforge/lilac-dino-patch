@@ -1439,3 +1439,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Rust/ASAR — PASS (격리 프리뷰):** 기존 shared MSVC target과 `CARGO_INCREMENTAL=0`으로 선택형 registry Rust 회귀 1/1 통과했다. 공식 v0.5.68 원본 SHA `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2`에서 기존 6개와 자막·ASS 후보 2개를 합성했다. 후보 ASAR SHA-256 `EF80E81397328ED0DEFB6C4963A0A75C3E5AD50D4DB763AB7B60ACB198DFE82E`; 영수증의 8개 모듈 ledger와 20개 변경 파일을 확인했고 `installable=false`, `registered=false`다. ASAR 내 5,702개 파일을 열거해 8개 Patch 03 script 참조 및 4개 CSS 파일 존재, 8개 script 구문, main/preload IPC를 확인했다. stable MSVC toolchain에 rustfmt가 없어 포맷 검사는 실행하지 못했다. 프리뷰는 설치하지 않았다.
 - **실행 — NOT_TESTED:** 실제 LilacAnime 화면, 스크린리더 및 ASS 렌더러 동작은 확인하지 않았다. Patch 01·02 제품 로직은 이번 변경에서 수정하지 않았다.
 - **보호/Git:** 기존 미관련 7개 변경은 보존한다. 실제 설치본, 프로필, v0.2.3 산출물 및 공식 원본 ASAR는 변경하지 않는다. 첫 제품 연결 커밋은 `de523ff9e589f554d25aefbee9e893a0b70c9c01`로 origin/main에 푸시됐다. Rust 후보 수정과 이 검증 결과 기록은 후속 커밋 대상이다.
+
+## 2026-12-30 Patch 03 자막 상태 UI 명확화 및 접근성 보완
+
+- **제품 UI — PASS (소스/합성):** 회차 요약을 자막 제공 여부 전용으로 명시하고, 재생 중 선택된 자막은 바뀌지 않는다고 표시한다. 상태 텍스트의 잘못된 `role="img"`를 제거하고 확인 버튼의 `aria-describedby`가 실제 상태 텍스트를 읽도록 정리했다. 확인은 기존 사용자 선택 및 현재 재생을 건드리지 않는다.
+- **집중 검사 — PASS:** 자막 UI 및 core Node 검사 16/16, 변경 JS `node --check`, Rust 후보 registry 회귀 1/1, `git diff --check` 통과. Cargo test 빌드는 dead-code 경고 128개를 출력했다. 기준 빌드와 비교하지 않아 신규 여부는 미확정이다.
+- **최신 ASAR — PASS (개발 프리뷰만):** 공식 v0.5.68 원본 SHA `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2`로 8개 후보를 합성했다. 결과 SHA-256 `95AD0C691E3AD46457FD63E953DC1E44CD7965BB9374270C3B71277119528DFC`; ledger 8개 모듈, 변경 파일 20개, 5,702개 ASAR 항목을 확인했다. 8개 Patch 03 스크립트 구문, 4개 CSS 경로, 신규 자막 상태 markup 및 main/preload 연결이 통과했다. `installable=false`, `registered=false`; 프리뷰를 설치하지 않았다.
+- **Patch 01/02 — 유지:** 관련 검색 순위 및 Adult Catalog 선택 흐름을 확인했지만 새로 입증된 결함이 없어 이번 변경은 하지 않았다.
+- **실사용 — NOT_TESTED:** 실제 Electron GUI·스크린리더·재생 중 자막 전환 및 실서비스 자막 조회는 검증하지 않았다. 합성 ASAR 검사를 실제 화면 검증으로 간주하지 않는다.
+- **보호/Git:** 이전 무관한 7개 변경은 stage하지 않고 보존한다. 실제 LilacAnime·사용자 프로필·v0.2.3 산출물은 변경하지 않았다. 이번 접근성 보완은 검증 후 별도 기능 단위 커밋·푸시한다.

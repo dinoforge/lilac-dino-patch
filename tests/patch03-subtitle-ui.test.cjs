@@ -57,5 +57,5 @@ test('visible-page count summary retains all outcome buckets', () => {
     null
   ]);
 
-  assert.equal(result, '6개 표시 · 있음 1 · 없음 1 · 확인 필요 1 · 실패 2 · 미확인 1');
+  assert.equal(result, '자막 제공 여부만 확인 · 재생 자막 선택은 바꾸지 않음 · 6개 표시 · 있음 1 · 없음 1 · 확인 필요 1 · 실패 2 · 미확인 1');
 });

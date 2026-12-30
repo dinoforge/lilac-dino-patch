@@ -57,7 +57,7 @@
       else if (state.result?.status === 'not-found') counts.notFound++;
       else counts.unknown++;
     }
-    return `${states.length}개 표시 · 있음 ${counts.found} · 없음 ${counts.notFound} · 확인 필요 ${counts.unknown} · 실패 ${counts.failed} · 미확인 ${counts.unchecked}${pending ? ' · 확인 중' : ''}`;
+    return `자막 제공 여부만 확인 · 재생 자막 선택은 바꾸지 않음 · ${states.length}개 표시 · 있음 ${counts.found} · 없음 ${counts.notFound} · 확인 필요 ${counts.unknown} · 실패 ${counts.failed} · 미확인 ${counts.unchecked}${pending ? ' · 확인 중' : ''}`;
   }
 
   const publicApi = { episodeNumber, episodeIdentity, statusLabel, countSummary };
@@ -120,7 +120,6 @@
       const stateNode = item.button.closest('.episode-row')?.querySelector('.dino-episode-subtitle-state');
       if (stateNode) {
         stateNode.textContent = statusLabel(state);
-        stateNode.setAttribute('aria-label', `한글 자막 상태: ${statusLabel(state)}`);
         stateNode.dataset.status = state?.status === 'complete' ? String(state.result?.status || 'unknown') : String(state?.status || 'unknown');
       }
       const busy = state?.status === 'queued' || state?.status === 'checking';
