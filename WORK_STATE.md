@@ -1498,6 +1498,7 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 
 - **Patch 02 화면 — COMPLETE (소스/합성 검사):** 검색·정렬을 우선 행으로, 공급원·연도·형식·분류 조건을 다음 행으로 묶는 단일 query panel을 구성했다. 700px 이하에서는 2열, 430px 이하에서는 1열로 접히며 결과 grid와 제어 영역은 분리된다. 활성 조건 chip은 조건별 제거를 유지한다. 브라우저 화면 캡처는 없다.
 - **Patch 03 후보/운영 — PARTIAL:** 격리 후보 registry는 8개(장르, 태그, 홈 드래그, 기록 묶기, 일정 정렬, 관련 작품, 회차 자막 확인, ASS 스타일)이고 `production_registry()`는 0개다. 소스에는 자막 availability main/preload/renderer 연결과 ASS 스타일 설정·IPC가 있다. `test-only` 후보를 운영 등록으로 올리지 않았다.
+- **Patch 03 기능 집중 검사 — PASS:** `node --test tests/ass-dialogue-style.test.cjs tests/episode-subtitle-availability.test.cjs` 20/20. 기본 꺼짐, 특수 ASS 보존, 스타일 clamp, subtitle file realpath containment, 조회 공유·취소와 IPC 취소 전달을 확인했다.
 - **집중 Node 검사 — PASS:** `node --check src/app.js`; 관련 suite 205건 중 203 pass, 0 fail, 2 skip. Adult Catalog query-panel 순서·반응형 규칙과 필터 chip 단독 제거 동작, 6개 Patch 03 후보의 고정 v0.5.68 host 변환/anchor 검사를 확인했다.
 - **Rust 8개 후보 통합 검사 — BLOCKED:** `cargo test --manifest-path tools/dino-patch-manager/native-rust/Cargo.toml requested_candidates_use_the_validation_registry_and_prepare_independently`는 test 시작 전 공용 target의 `D:\Codex-Coding-Folder\tools\rust\target\debug\.cargo-build-lock`에서 `Access denied (os error 5)`로 멈췄다. target ACL이나 lock을 우회하지 않았다.
 - **외부 파일 트랜잭션 — NOT_IMPLEMENTED:** manager plan·ledger·pending/recovery는 여전히 `app.asar`만 표현한다. 경로 보호, 파일별 원본 백업, mixed ASAR/resource journal, transition/removal 복구 코드는 이번 변경에 연결하지 않았다. 위 Cargo 차단으로 안전성 회귀검사도 실행되지 않았다.
