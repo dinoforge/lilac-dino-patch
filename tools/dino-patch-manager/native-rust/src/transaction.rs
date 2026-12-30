@@ -4925,6 +4925,114 @@ mod versionless_tests {
     }
 
     #[test]
+    fn requested_history_grouping_applies_transitions_and_restores_from_pinned_v0568() -> Result<()> {
+        const HISTORY_ID: &str = "dino.patch03.module.history-group-by-work";
+        const OFFICIAL_V0568_SHA256: &str =
+            "863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2";
+
+        let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
+        let official = std::env::var_os("DINO_PATCH03_OFFICIAL_ASAR")
+            .map(PathBuf::from)
+            .ok_or_else(|| fail("격리 Patch 03 기록 그룹 검증에는 고정된 공식 v0.5.68 ASAR가 필요합니다."))?;
+        if !official.is_file() {
+            return Err(fail(format!("공식 v0.5.68 검증 ASAR를 찾지 못했습니다: {}", official.display())));
+        }
+
+        let base = env::temp_dir().join(format!(
+            "dino-patch03-history-group-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let root = base.join("isolated-install-copy");
+        let resources = root.join("resources");
+        let profile = base.join("isolated-appdata");
+        fs::create_dir_all(&resources)?;
+        fs::create_dir_all(&profile)?;
+        fs::write(root.join("LilacAnime.exe"), b"isolated transaction fixture only")?;
+        let archive = resources.join("app.asar");
+        let sentinel = profile.join("profile-sentinel.json");
+        fs::write(&sentinel, br#"{"keep":"history-grouping-test"}"#)?;
+
+        let result = (|| -> Result<()> {
+            fs::copy(&official, &archive)?;
+            let original_sha = sha(&archive)?;
+            if original_sha != OFFICIAL_V0568_SHA256 {
+                return Err(fail("공식 v0.5.68 입력 ASAR SHA-256이 기준값과 다릅니다."));
+            }
+
+            let previous_appdata = RestoreAppData(env::var_os("APPDATA"));
+            env::set_var("APPDATA", &profile);
+            let outcome = (|| -> Result<()> {
+                let install = installed_root(&root)?;
+                let registry = patch03_registry::production_registry();
+                let selected = BTreeSet::from([HISTORY_ID.to_owned()]);
+                let applied = apply_selection_with_request_modules(
+                    &install,
+                    PatchSet::parse_id("03").map_err(fail)?,
+                    true,
+                    &registry,
+                    &selected,
+                    &BTreeMap::new(),
+                )?;
+                assert_eq!(applied.status, "APPLIED", "{}", applied.reason);
+
+                let patched = Archive::open(&archive)?;
+                let html = String::from_utf8(patched.read("src/index.html")?)
+                    .map_err(|error| fail(error.to_string()))?;
+                let app = String::from_utf8(patched.read("src/app.js")?)
+                    .map_err(|error| fail(error.to_string()))?;
+                assert!(html.contains("id=\"dinoHistoryGroupToggle\""));
+                let helper_index = html.find("dino-patch03-history-groups.js")
+                    .ok_or_else(|| fail("기록 그룹화 helper script가 없습니다."))?;
+                let app_index = html.find("<script src=\"app.js\"></script>")
+                    .ok_or_else(|| fail("공식 앱 script 연결점이 없습니다."))?;
+                assert!(helper_index < app_index, "history helper must load before app.js");
+                assert!(app.contains("__dinoPatch03HistoryGroups?.render"));
+                assert!(app.contains("__dinoPatch03HistoryGroups?.setRerender"));
+                assert!(patched.contains("src/dino-patch03-history-groups.js"));
+                assert!(patched.contains("src/dino-patch03-history-groups.css"));
+
+                let applied_sha = sha(&archive)?;
+                let state = read_state(&install)?.ok_or_else(|| fail("기록 그룹화 적용 기록이 없습니다."))?;
+                assert_eq!(state["originalSha256"].as_str(), Some(original_sha.as_str()));
+                assert_eq!(state["patchedSha256"].as_str(), Some(applied_sha.as_str()));
+                let ledger = ModuleLedger::from_json(&state["moduleLedger"])
+                    .map_err(|error| fail(error.to_string()))?;
+                assert_eq!(ledger.records.keys().cloned().collect::<BTreeSet<_>>(), selected);
+                assert_eq!(ledger.records[HISTORY_ID].file_paths.len(), 4);
+                assert_eq!(fs::read(&sentinel)?, br#"{"keep":"history-grouping-test"}"#);
+
+                let transitioned = apply_selection_with_request_modules(
+                    &install,
+                    PatchSet::parse_id("02").map_err(fail)?,
+                    true,
+                    &registry,
+                    &BTreeSet::new(),
+                    &BTreeMap::new(),
+                )?;
+                assert_eq!(transitioned.status, "APPLIED", "{}", transitioned.reason);
+                let after_transition = Archive::open(&archive)?;
+                let transitioned_html = String::from_utf8(after_transition.read("src/index.html")?)
+                    .map_err(|error| fail(error.to_string()))?;
+                assert!(transitioned_html.contains("data-patch02=\"true\""));
+                assert!(transitioned_html.contains("data-patch03=\"false\""));
+                assert!(!after_transition.contains("src/dino-patch03-history-groups.js"));
+                assert_eq!(fs::read(&sentinel)?, br#"{"keep":"history-grouping-test"}"#);
+
+                assert_eq!(uninstall_with_registry(&install, &registry)?.status, "UNPATCHED");
+                assert_eq!(sha(&archive)?, original_sha);
+                assert_eq!(fs::read(&sentinel)?, br#"{"keep":"history-grouping-test"}"#);
+                Ok(())
+            })();
+            drop(previous_appdata);
+            outcome
+        })();
+
+        let _ = fs::remove_dir_all(&base);
+        result
+    }
+
+    #[test]
     #[ignore = "requires the locally preserved official v0.5.67 ASAR; run explicitly for the test-only Patch 03 module smoke"]
     fn test_only_remote_focus_module_applies_and_restores_through_shared_transaction_on_official_copy() -> Result<()> {
         let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
