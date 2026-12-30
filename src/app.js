@@ -311,6 +311,16 @@ const ADULT_CATALOG_METADATA_DIAGNOSTIC_CODES=new Set(['HTTP_REQUEST_FAILED','HT
 const adultCatalogProviderLabels={reanime:'RE:Anime',miruro:'Miruro',animenosub:'Animenosub',ohli24:'Ohli24',linkkf:'Linkkf'};
 const adultCatalogProviderOrigins={reanime:'https://reanime.to',miruro:'https://www.miruro.to',animenosub:'https://animenosub.to',ohli24:'https://www.ohli24.net',linkkf:'https://linkkf.app'};
 
+function adultCatalogSearchMetadataValues(item) {
+  const provider=typeof item?.provider==='string'&&Object.hasOwn(adultCatalogProviderLabels,item.provider)
+    ?adultCatalogProviderLabels[item.provider]:'';
+  const values=[provider,item?.id,item?.year,item?.season_year,item?.seasonYear,item?.startDate?.year,
+    item?.type,item?.format,item?.category,item?.season,item?.part,item?.seasonNumber];
+  return [...new Set(values.filter(value=>typeof value==='string'||typeof value==='number')
+    .map(value=>String(value).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,160))
+    .filter(Boolean))];
+}
+
 function adultCatalogIdentity(item) {
   const provider=item?.provider;
   if(!Object.hasOwn(adultCatalogProviderLabels,provider))return null;
@@ -719,7 +729,16 @@ function adultCatalogRetryItemTitle(item) {
 }
 
 function adultCatalogRetryTitleDetails(item) {
-  return adultCatalogTitleDetails(item,adultCatalogRetryItemTitle(item));
+  const details=adultCatalogTitleDetails(item,adultCatalogRetryItemTitle(item));
+  const metadata=[];
+  const provider=typeof item?.provider==='string'&&Object.hasOwn(adultCatalogProviderLabels,item.provider)
+    ?adultCatalogProviderLabels[item.provider]:'';
+  const sourceId=typeof item?.id==='string'||Number.isSafeInteger(item?.id)?String(item.id).trim().slice(0,160):'';
+  const year=item?.year??item?.season_year??item?.seasonYear??item?.startDate?.year;
+  if(provider)metadata.push({label:'공급원',value:provider});
+  if(sourceId)metadata.push({label:'ID',value:sourceId});
+  if((typeof year==='string'||typeof year==='number')&&String(year).trim())metadata.push({label:'연도',value:String(year).trim().slice(0,32)});
+  return [...details,...metadata];
 }
 
 function filterAdultCatalogRetryEntries(entries,query,normalize=normalizeSearchText) {
@@ -731,13 +750,19 @@ function filterAdultCatalogRetryEntries(entries,query,normalize=normalizeSearchT
     let cached=cache.get(item);
     let unchanged=Boolean(cached&&cached.normalize===normalize&&cached.displayTitle===displayTitle&&cached.titleEnglish===item.title_english&&
       cached.titleJapanese===item.title_japanese&&cached.titleNative===item.title_native&&cached.titleOriginal===item.title_original&&
-      cached.romaji===item.romaji&&cached.synonymCount===synonyms.length);
+      cached.romaji===item.romaji&&cached.synonymCount===synonyms.length&&cached.metadataProvider===item.provider&&cached.metadataId===item.id&&
+      cached.metadataYear===item.year&&cached.metadataSeasonYear===item.season_year&&cached.metadataSeasonYearCamel===item.seasonYear&&
+      cached.metadataStartYear===item.startDate?.year&&cached.metadataType===item.type&&cached.metadataFormat===item.format&&
+      cached.metadataCategory===item.category&&cached.metadataSeason===item.season&&cached.metadataPart===item.part&&cached.metadataSeasonNumber===item.seasonNumber);
     if(unchanged)for(let index=0;index<synonyms.length;index++)if(cached.synonyms[index]!==synonyms[index]){unchanged=false;break;}
     if(!unchanged){
-      const values=[displayTitle,item.title_english,item.title_japanese,item.title_native,item.title_original,item.romaji,...synonyms];
+      const values=[displayTitle,item.title_english,item.title_japanese,item.title_native,item.title_original,item.romaji,...synonyms,...adultCatalogSearchMetadataValues(item)];
       const terms=[...new Set(values.map(value=>normalize(value)).filter(Boolean))];
       cached={normalize,displayTitle,titleEnglish:item.title_english,titleJapanese:item.title_japanese,titleNative:item.title_native,
-        titleOriginal:item.title_original,romaji:item.romaji,synonymCount:synonyms.length,synonyms:synonyms.slice(),terms};
+        titleOriginal:item.title_original,romaji:item.romaji,synonymCount:synonyms.length,synonyms:synonyms.slice(),metadataProvider:item.provider,metadataId:item.id,
+        metadataYear:item.year,metadataSeasonYear:item.season_year,metadataSeasonYearCamel:item.seasonYear,metadataStartYear:item.startDate?.year,
+        metadataType:item.type,metadataFormat:item.format,metadataCategory:item.category,metadataSeason:item.season,metadataPart:item.part,
+        metadataSeasonNumber:item.seasonNumber,terms};
       cache.set(item,cached);
     }
     return cached.terms.some(title=>title.includes(query));
@@ -918,12 +943,12 @@ function filterAdultCatalogItems(sourceItems,query,normalize=normalizeSearchText
     if(!item||typeof item!=='object')return false;
     const displayTitle=titleOf(item),synonyms=Array.isArray(item.synonyms)?item.synonyms:[];
     let cached=cache.get(item);
-    let unchanged=Boolean(cached&&cached.normalize===normalize&&cached.displayTitle===displayTitle&&cached.title===item.title&&cached.titleEnglish===item.title_english&&cached.titleJapanese===item.title_japanese&&cached.titleNative===item.title_native&&cached.titleOriginal===item.title_original&&cached.romaji===item.romaji&&cached.synonymCount===synonyms.length);
+    let unchanged=Boolean(cached&&cached.normalize===normalize&&cached.displayTitle===displayTitle&&cached.title===item.title&&cached.titleEnglish===item.title_english&&cached.titleJapanese===item.title_japanese&&cached.titleNative===item.title_native&&cached.titleOriginal===item.title_original&&cached.romaji===item.romaji&&cached.synonymCount===synonyms.length&&cached.metadataProvider===item.provider&&cached.metadataId===item.id&&cached.metadataYear===item.year&&cached.metadataSeasonYear===item.season_year&&cached.metadataSeasonYearCamel===item.seasonYear&&cached.metadataStartYear===item.startDate?.year&&cached.metadataType===item.type&&cached.metadataFormat===item.format&&cached.metadataCategory===item.category&&cached.metadataSeason===item.season&&cached.metadataPart===item.part&&cached.metadataSeasonNumber===item.seasonNumber);
     if(unchanged)for(let index=0;index<synonyms.length;index++)if(cached.synonyms[index]!==synonyms[index]){unchanged=false;break;}
     if(!unchanged){
-      const values=[displayTitle,item.title,item.title_english,item.title_japanese,item.title_native,item.title_original,item.romaji,...synonyms];
+      const values=[displayTitle,item.title,item.title_english,item.title_japanese,item.title_native,item.title_original,item.romaji,...synonyms,...adultCatalogSearchMetadataValues(item)];
       const terms=[...new Set(values.map(value=>normalize(value)).filter(Boolean))];
-      cached={normalize,displayTitle,title:item.title,titleEnglish:item.title_english,titleJapanese:item.title_japanese,titleNative:item.title_native,titleOriginal:item.title_original,romaji:item.romaji,synonymCount:synonyms.length,synonyms:synonyms.slice(),terms};
+      cached={normalize,displayTitle,title:item.title,titleEnglish:item.title_english,titleJapanese:item.title_japanese,titleNative:item.title_native,titleOriginal:item.title_original,romaji:item.romaji,synonymCount:synonyms.length,synonyms:synonyms.slice(),metadataProvider:item.provider,metadataId:item.id,metadataYear:item.year,metadataSeasonYear:item.season_year,metadataSeasonYearCamel:item.seasonYear,metadataStartYear:item.startDate?.year,metadataType:item.type,metadataFormat:item.format,metadataCategory:item.category,metadataSeason:item.season,metadataPart:item.part,metadataSeasonNumber:item.seasonNumber,terms};
       cache.set(item,cached);
     }
     return cached.terms.some(title=>title.includes(query));
@@ -936,8 +961,7 @@ function renderAdultCatalog() {
   const sort=$('#adultCatalogSort').value;
   const sourceItems=[...adultCatalog.items.values()];
   const items=filterAdultCatalogItems(sourceItems,query);
-  if(sort==='title')items.sort((a,b)=>titleOf(a).localeCompare(titleOf(b),'ko'));
-  if(sort==='score')items.sort((a,b)=>(Number(b.score)||0)-(Number(a.score)||0));
+  sortAdultCatalogItems(items,sort);
   const pageSize=adultCatalog.displayPageSize;
   adultCatalog.displayPageCount=Math.max(1,Math.ceil(items.length/pageSize));
   adultCatalog.displayPage=Math.max(0,Math.min(adultCatalog.displayPageCount-1,Number.isInteger(adultCatalog.displayPage)?adultCatalog.displayPage:0));
@@ -998,6 +1022,25 @@ function renderAdultCatalog() {
   }
   renderAdultCatalogRetryQueue(query);
   renderAdultCatalogManualDecisions();
+}
+
+function sortAdultCatalogItems(items,sort) {
+  if(sort==='title')return items.sort((a,b)=>titleOf(a).localeCompare(titleOf(b),'ko'));
+  if(sort==='score')return items.sort((a,b)=>(Number(b.score)||0)-(Number(a.score)||0));
+  if(sort==='year'){
+    const yearOf=item=>{
+      const value=item?.year??item?.season_year??item?.seasonYear??item?.startDate?.year;
+      const match=String(value??'').match(/(?:19|20)\d{2}/);
+      return match?Number(match[0]):null;
+    };
+    return items.sort((a,b)=>{
+      const aYear=yearOf(a),bYear=yearOf(b);
+      if(aYear==null)return bYear==null?titleOf(a).localeCompare(titleOf(b),'ko'):1;
+      if(bYear==null)return -1;
+      return bYear-aYear||titleOf(a).localeCompare(titleOf(b),'ko');
+    });
+  }
+  return items;
 }
 
 async function loadAdultCatalogPage() {

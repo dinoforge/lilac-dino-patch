@@ -23,6 +23,7 @@ const loadMetadataModule = () => {
 const { buildQuery, catalogQueries, lookupAdultCatalogMetadata, MAX_REQUESTS_PER_QUERY } = loadMetadataModule();
 
 const app = readRuntimeFile('src/app.js');
+const html = readFileSync(path.join(__dirname, '..', 'src/index.html'), 'utf8');
 function extractFunction(name, next, context = {}) {
   const syncStart=app.indexOf(`function ${name}(`);
   const asyncStart=app.indexOf(`async function ${name}(`);
@@ -36,6 +37,14 @@ function identityFunction() {
   return extractFunction('adultCatalogIdentity', 'adultCatalogSnapshotUrl', {
     adultCatalogProviderLabels: { reanime: 'RE:Anime', miruro: 'Miruro', animenosub: 'Animenosub', ohli24: 'Ohli24', linkkf: 'Linkkf' }
   });
+}
+
+function extractAdultCatalogFilter(name, next, context = {}) {
+  const adultCatalogProviderLabels = { reanime: 'RE:Anime', miruro: 'Miruro', animenosub: 'Animenosub', ohli24: 'Ohli24', linkkf: 'Linkkf' };
+  const adultCatalogSearchMetadataValues = extractFunction('adultCatalogSearchMetadataValues', 'adultCatalogIdentity', {
+    adultCatalogProviderLabels
+  });
+  return extractFunction(name, next, { adultCatalogSearchMetadataValues, ...context });
 }
 
 test('manual exclusions keep an identity-safe title snapshot for the Adult Catalog manager', () => {
@@ -218,11 +227,11 @@ function createRendererCard(value, document) {
 test('empty catalog and retry filters avoid title normalization while active filters still match titles', () => {
   let normalizeCalls = 0;
   const normalize = value => { normalizeCalls++; return String(value || '').toLocaleLowerCase(); };
-  const filterItems = extractFunction('filterAdultCatalogItems', 'renderAdultCatalog', {
+  const filterItems = extractAdultCatalogFilter('filterAdultCatalogItems', 'renderAdultCatalog', {
     titleOf: item => item.title_korean || item.title,
     normalizeSearchText: normalize
   });
-  const filterRetryEntries = extractFunction('filterAdultCatalogRetryEntries', 'updateAdultCatalogRetrySelectionControls', {
+  const filterRetryEntries = extractAdultCatalogFilter('filterAdultCatalogRetryEntries', 'updateAdultCatalogRetrySelectionControls', {
     adultCatalogRetryItemTitle: item => item.title,
     normalizeSearchText: normalize
   });
@@ -418,7 +427,7 @@ test('Adult Catalog retry search caches title terms and invalidates in-place tit
   let normalizeCalls = 0;
   const normalizedValues = [];
   const normalize = value => { normalizeCalls++; normalizedValues.push(String(value || '')); return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim(); };
-  const filterRetryEntries = extractFunction('filterAdultCatalogRetryEntries', 'updateAdultCatalogRetrySelectionControls', {
+  const filterRetryEntries = extractAdultCatalogFilter('filterAdultCatalogRetryEntries', 'updateAdultCatalogRetrySelectionControls', {
     adultCatalogRetryItemTitle: item => item.title_korean || item.title || '제목 정보 없음',
     normalizeSearchText: normalize
   });
@@ -464,6 +473,70 @@ test('Adult Catalog retry search caches title terms and invalidates in-place tit
   const afterReplacementNormalizationCount = normalizeCalls;
   assert.deepEqual(filterRetryEntries(entries, '대체 별칭', normalize).map(([key]) => key), ['first']);
   assert.equal(normalizeCalls, afterReplacementNormalizationCount);
+});
+
+test('Adult Catalog filters search by source identity and season metadata, and refresh metadata terms in place', () => {
+  const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+  const labels = { reanime: 'RE:Anime', miruro: 'Miruro', animenosub: 'Animenosub', ohli24: 'Ohli24', linkkf: 'Linkkf' };
+  const metadataValues = extractFunction('adultCatalogSearchMetadataValues', 'adultCatalogIdentity', {
+    adultCatalogProviderLabels: labels
+  });
+  const filterItems = extractAdultCatalogFilter('filterAdultCatalogItems', 'renderAdultCatalog', {
+    titleOf: item => item.title_korean || item.title,
+    normalizeSearchText: normalize,
+    adultCatalogSearchMetadataValues: metadataValues
+  });
+  const filterRetryEntries = extractAdultCatalogFilter('filterAdultCatalogRetryEntries', 'updateAdultCatalogRetrySelectionControls', {
+    adultCatalogRetryItemTitle: item => item.title,
+    normalizeSearchText: normalize,
+    adultCatalogSearchMetadataValues: metadataValues
+  });
+  const retryTitleDetails = extractFunction('adultCatalogRetryTitleDetails', 'filterAdultCatalogRetryEntries', {
+    adultCatalogTitleDetails: () => [],
+    adultCatalogRetryItemTitle: item => item.title,
+    adultCatalogProviderLabels: labels
+  });
+  const work = { provider: 'reanime', id: 'series-77', title: 'Series One', title_korean: '작품 하나', year: 2021, type: 'TV', season: 'FALL 2021' };
+  const items = [work, { provider: 'miruro', id: 'movie-12', title: 'Another Work', year: 2024, type: 'Movie' }];
+  const retries = [['reanime:series-77', work], ['miruro:movie-12', items[1]]];
+
+  assert.deepEqual(filterItems(items, 'series-77', normalize), [work], 'the library filter finds a stable provider item ID');
+  assert.deepEqual(filterItems(items, '2021', normalize), [work], 'the library filter finds an item by year');
+  assert.deepEqual(filterItems(items, normalize('RE:Anime'), normalize), [work], 'the library filter finds an item by provider');
+  assert.deepEqual(filterItems(items, normalize('Movie'), normalize), [items[1]], 'the library filter finds an item by format');
+  assert.deepEqual(filterRetryEntries(retries, 'series-77', normalize).map(([key]) => key), ['reanime:series-77']);
+  assert.deepEqual(filterRetryEntries(retries, normalize('2024'), normalize).map(([key]) => key), ['miruro:movie-12']);
+  assert.deepEqual(JSON.parse(JSON.stringify(retryTitleDetails(work))), [
+    { label: '공급원', value: 'RE:Anime' }, { label: 'ID', value: 'series-77' }, { label: '연도', value: '2021' }
+  ], 'retry rows expose the same identity fields that the management search can match');
+
+  work.year = 2022;
+  work.season = 'FALL 2022';
+  work.id = 'replacement-90';
+  assert.deepEqual(filterItems(items, '2021', normalize), [], 'in-place metadata changes remove stale search matches');
+  assert.deepEqual(filterRetryEntries(retries, 'series-77', normalize), [], 'in-place identity changes remove stale retry matches');
+  assert.deepEqual(filterRetryEntries(retries, 'replacement-90', normalize).map(([key]) => key), ['reanime:series-77']);
+});
+
+test('Adult Catalog year sorting puts dated work newest first and unknown dates last', () => {
+  const start = app.indexOf('function sortAdultCatalogItems(');
+  const end = app.indexOf('\nasync function loadAdultCatalogPage', start);
+  assert.ok(start >= 0 && end > start, 'missing Adult Catalog sorter');
+  const sortItems = vm.runInNewContext(`(${app.slice(start, end).trim()})`, {
+    titleOf: item => item.title
+  });
+  const old = { title: 'Older Work', season_year: '2019-01-01' };
+  const newest = { title: 'Newer Work', year: 2024 };
+  const sameYearEarlier = { title: 'A Work', startDate: { year: 2024 } };
+  const unknown = { title: 'Unknown Year' };
+  const items = [unknown, old, newest, sameYearEarlier];
+
+  assert.equal(sortItems(items, 'year'), items, 'sorting retains the existing in-place list update contract');
+  assert.deepEqual(items.map(item => item.title), ['A Work', 'Newer Work', 'Older Work', 'Unknown Year']);
+  const scored = [{ title: 'Low Score', score: 7 }, { title: 'High Score', score: 9 }];
+  assert.deepEqual(sortItems(scored, 'score').map(item => item.title), ['High Score', 'Low Score'], 'existing score order remains intact');
+  assert.match(html, /<option value="year">연도순 · 최신작 먼저<\/option>/, 'the year sort is exposed in the Adult Catalog control');
+  assert.match(html, /제목, 별칭, 공급원, 연도 또는 작품 ID/, 'the search control explains its expanded scope');
 });
 
 test('retry queue visible-page selection toggles without clearing selections on other pages', () => {
@@ -535,7 +608,7 @@ test('retry queue selects only the filtered search results and preserves outside
 
 test('adult catalog filter matches native and original titles retained in catalogue snapshots', () => {
   const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
-  const filterItems = extractFunction('filterAdultCatalogItems', 'renderAdultCatalog', {
+  const filterItems = extractAdultCatalogFilter('filterAdultCatalogItems', 'renderAdultCatalog', {
     titleOf: item => item.title,
     normalizeSearchText: normalize,
     normalizeAdultCatalogText: normalize
@@ -558,7 +631,7 @@ test('adult catalog filter matches native and original titles retained in catalo
 test('adult catalog title normalization is reused until source title data changes', () => {
   let normalizeCalls = 0;
   const normalize = value => { normalizeCalls++; return String(value || '').normalize('NFKC').toLocaleLowerCase().trim(); };
-  const filterItems = extractFunction('filterAdultCatalogItems', 'renderAdultCatalog', {
+  const filterItems = extractAdultCatalogFilter('filterAdultCatalogItems', 'renderAdultCatalog', {
     titleOf: value => value.title_korean || value.title,
     normalizeSearchText: normalize
   });
@@ -587,7 +660,7 @@ test('adult catalog title normalization is reused until source title data change
 test('adult catalog cached title fields invalidate independently without rebuilding query snapshots', () => {
   let normalizeCalls = 0;
   const normalize = value => { normalizeCalls++; return String(value || '').toLocaleLowerCase(); };
-  const filterItems = extractFunction('filterAdultCatalogItems', 'renderAdultCatalog', {
+  const filterItems = extractAdultCatalogFilter('filterAdultCatalogItems', 'renderAdultCatalog', {
     titleOf: value => value.title_korean || value.title,
     normalizeSearchText: normalize
   });
@@ -677,7 +750,7 @@ test('adult catalog manual inclusion preserves sanitized title aliases and work 
   assert.equal(otherIncluded.item.mal_id, workC.mal_id, 'another included work retains only its own title identity');
 
   const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
-  const filterItems = extractFunction('filterAdultCatalogItems', 'renderAdultCatalog', {
+  const filterItems = extractAdultCatalogFilter('filterAdultCatalogItems', 'renderAdultCatalog', {
     titleOf: value => value.title_korean || value.title,
     normalizeSearchText: normalize
   });

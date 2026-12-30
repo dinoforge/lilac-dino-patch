@@ -102,7 +102,7 @@
         <details id="adultCatalogRetryQueue" class="adult-catalog-retry-queue hidden">
           <summary><span>분류 재확인 대기</span><span id="adultCatalogRetryQueueCount" class="adult-catalog-retry-count">0개</span></summary>
           <div class="adult-catalog-retry-content">
-            <p id="adultCatalogRetryQueueSummary" class="adult-catalog-retry-summary">제목 검색으로 대기 항목을 찾을 수 있습니다. 현재 페이지 또는 검색 결과를 골라 재확인할 수 있고, 다른 검색 결과의 선택은 유지됩니다.</p>
+            <p id="adultCatalogRetryQueueSummary" class="adult-catalog-retry-summary">제목·별칭·공급원·연도·작품 ID로 대기 항목을 찾을 수 있습니다. 현재 페이지 또는 검색 결과를 골라 재확인할 수 있고, 다른 검색 결과의 선택은 유지됩니다.</p>
             <div class="adult-catalog-retry-toolbar"><button id="adultCatalogRetrySelectVisible" type="button" class="text-btn" aria-pressed="false">현재 페이지 선택</button><button id="adultCatalogRetrySelectFiltered" type="button" class="text-btn" aria-pressed="false" title="현재 검색 결과의 모든 재확인 대기 항목을 선택합니다.">검색 결과 전체 선택</button><button id="adultCatalogRetryClearSelection" type="button" class="text-btn">선택 해제</button><span id="adultCatalogRetrySelectionCount" role="status" aria-live="polite">0개 선택</span><button id="adultCatalogMetadataRetrySelected" type="button" class="ghost adult-catalog-retry-action" aria-describedby="adultCatalogRetrySelectionCount adultCatalogRetryQueueSummary" disabled>선택 항목 재확인</button></div>
             <div id="adultCatalogRetryQueueList" class="adult-catalog-retry-list" role="group" aria-label="메타데이터 재확인 대기 작품"></div>
             <p id="adultCatalogRetryQueueEmpty" class="adult-catalog-retry-empty" role="status" aria-live="polite" aria-atomic="true" hidden></p>
@@ -118,8 +118,8 @@
           </div>
         </details>
         <div class="catalog-filter-fields">
-          <label>제목 검색<input id="adultCatalogSearch" type="search" placeholder="작품 제목이나 별칭"></label>
-          <label>정렬<select id="adultCatalogSort"><option value="">공급원 순서</option><option value="title">제목순</option><option value="score">평점순</option></select></label>
+          <label>작품 검색<input id="adultCatalogSearch" type="search" placeholder="제목, 별칭, 공급원, 연도 또는 작품 ID"></label>
+          <label>정렬<select id="adultCatalogSort"><option value="">공급원 순서</option><option value="title">제목순</option><option value="score">평점순</option><option value="year">연도순 · 최신작 먼저</option></select></label>
         </div>
         <div id="adultCatalogGrid" class="poster-grid"></div>
         <nav id="adultCatalogPaging" class="adult-catalog-list-paging" aria-label="분류 작품 목록 페이지 이동" hidden><button id="adultCatalogPrevious" type="button" class="text-btn" aria-label="이전 분류 작품 페이지">이전</button><span id="adultCatalogPageStatus" role="status" aria-live="polite">0개 결과</span><button id="adultCatalogNext" type="button" class="text-btn" aria-label="다음 분류 작품 페이지">다음</button></nav>
