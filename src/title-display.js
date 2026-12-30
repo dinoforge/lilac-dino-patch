@@ -1,6 +1,6 @@
 (function attachTitleDisplay(root) {
   const clean = value => String(value || '').trim();
-  const sameTitle = (left, right) => clean(left).toLocaleLowerCase() === clean(right).toLocaleLowerCase();
+  const sameTitle = (left, right) => clean(left).toLowerCase() === clean(right).toLowerCase();
   const hasKorean = value => /[가-힣]/.test(clean(value));
 
   function providerKoreanTitle(anime) {

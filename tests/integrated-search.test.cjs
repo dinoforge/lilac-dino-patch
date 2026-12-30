@@ -15,6 +15,13 @@ const loadCommonJs = source => {
   new Function('module', 'exports', source)(module, module.exports);
   return module.exports;
 };
+const loadCommonJsWithTurkishLocale = source => {
+  const module = { exports: {} };
+  const context = vm.createContext({ module, exports: module.exports });
+  vm.runInContext("String.prototype.toLocaleLowerCase = function() { return this.replace(/I/g, 'ı').replace(/İ/g, 'i').toLowerCase(); };", context);
+  vm.runInContext(source, context);
+  return module.exports;
+};
 const koreanSearch = loadCommonJs(readPackageFile('electron/dino-korean-search.cjs'));
 const integratedSearch = loadCommonJs(readPackageFile('src/integrated-search.js'));
 const { groupResults, rankGroups, filterGroups, chooseSource, searchProviders, mergeSearchResults, providerFailureSummary } = integratedSearch;
@@ -1551,6 +1558,38 @@ test('provider search collapses case and whitespace variants before dispatch wit
     'whitespace and casing duplicates share one request while punctuation remains an independent search term');
   assert.equal(result.statuses[0].attempts,2);
   assert.deepEqual(result.statuses[0].queries,['Frieren   Beyond Journey’s End','Frieren: Beyond Journey’s End']);
+});
+
+test('search identity and dispatch normalization stay stable under Turkish casing rules',async()=>{
+  const localeIntegratedSearch=loadCommonJsWithTurkishLocale(readPackageFile('src/integrated-search.js'));
+  assert.equal(localeIntegratedSearch.identityMatch(
+    {provider:'reanime',id:'isekai-a',title:'Isekai Idol',year:2026,type:'TV'},
+    {provider:'miruro',id:'isekai-b',title:'isekai idol',year:2026,type:'TV'}
+  ),true,'the same English title must not split into different aliases on a Turkish-locale machine');
+  const calls=[];
+  const result=await localeIntegratedSearch.searchProviders({providers:['reanime'],query:'Isekai Idol',terms:['isekai idol'],
+    localSearch:async()=>null,search:async(_provider,term)=>{calls.push(term);return []}});
+  assert.deepEqual(calls,['Isekai Idol'],'deduplication keeps the original first query while suppressing its casing-only variant');
+  assert.equal(result.statuses[0].attempts,1);
+});
+
+test('Adult Catalog title de-duplication and local suggestions use stable casing for English titles',()=>{
+  const detailsStart=appSource.indexOf('function adultCatalogTitleDetails(');
+  const detailsEnd=appSource.indexOf('\nfunction updateAdultCatalogCardTitleDetails(',detailsStart);
+  const normalizeStart=appSource.indexOf('function normalizeSearchText(');
+  const normalizeEnd=appSource.indexOf('\nfunction nextRecentSearches(',normalizeStart);
+  assert.ok(detailsStart>=0&&detailsEnd>detailsStart&&normalizeStart>=0&&normalizeEnd>normalizeStart,
+    'the product title and search normalization helpers are present');
+  const context=vm.createContext({});
+  vm.runInContext("String.prototype.toLocaleLowerCase = function() { return this.replace(/I/g, 'ı').replace(/İ/g, 'i').toLowerCase(); };",context);
+  vm.runInContext(`${appSource.slice(detailsStart,detailsEnd)}\n${appSource.slice(normalizeStart,normalizeEnd)}`,context);
+  const result=JSON.parse(vm.runInContext(`JSON.stringify({
+    normalized:normalizeSearchText('  Isekai   Idol  '),
+    details:adultCatalogTitleDetails({title_native:'異世界アイドル',title_english:'ISEKAI IDOL'},'Isekai Idol')
+  })`,context));
+  assert.equal(result.normalized,'isekai idol');
+  assert.deepEqual(result.details,[{label:'원어',value:'異世界アイドル'}],
+    'a casing-only English title does not appear again as a redundant secondary title');
 });
 
 test('provider results cannot claim another supplier identity',async()=>{

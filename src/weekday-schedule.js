@@ -15,7 +15,7 @@
   function aliases(item) {
     return [item?.title, item?.title_english, item?.title_japanese, item?.romaji, item?.english, item?.native,
       ...(Array.isArray(item?.synonyms) ? item.synonyms : String(item?.synonyms || '').split(/[,|]/))]
-      .map(value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/[\s:：'’"“”!！?？.,·・\-–—~〜()（）]/g, ''))
+      .map(value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s:：'’"“”!！?？.,·・\-–—~〜()（）]/g, ''))
       .filter(Boolean);
   }
 
@@ -26,7 +26,7 @@
   }
 
   function typeFamily(item) {
-    const type = String(item?.type || item?.format || '').toLocaleLowerCase();
+    const type = String(item?.type || item?.format || '').toLowerCase();
     if (/movie|film|극장판/.test(type)) return 'movie';
     if (/ova|oad/.test(type)) return 'ova';
     if (/special|\bsp\b|스페셜|특별편/.test(type)) return 'special';

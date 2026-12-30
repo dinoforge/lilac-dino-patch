@@ -99,7 +99,7 @@
   }
 
   function match(item) {
-    const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+    const normalize = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
     const wanted = [item.title, item.originalTitle].map(normalize).filter(Boolean);
     if (!wanted.length) return null;
     return [...(state.current || []), ...(state.airing || []), ...(state.season || []), ...(state.library || [])].find(anime =>

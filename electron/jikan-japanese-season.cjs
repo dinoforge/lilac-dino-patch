@@ -51,7 +51,7 @@ function catalogSeason(value) {
 }
 
 function titleKey(value) {
-  return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+  return String(value || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
 }
 
 function candidateAliases(candidate) {

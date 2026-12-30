@@ -54,6 +54,7 @@ struct StaticCandidateModule {
     manifest: ModuleManifest,
     edits: Vec<CandidateTextEdit>,
     resources: BTreeMap<String, Vec<u8>>,
+    composable_files: BTreeSet<String>,
 }
 
 #[cfg(any(test, feature = "isolated-validation-candidates"))]
@@ -174,7 +175,14 @@ impl StaticCandidateModule {
             },
             edits,
             resources,
+            composable_files: BTreeSet::new(),
         }
+    }
+
+    fn with_composable_files(mut self, paths: &[&str]) -> Self {
+        self.composable_files
+            .extend(paths.iter().map(|path| (*path).to_owned()));
+        self
     }
 
     fn genre_labels() -> Self {
@@ -209,12 +217,13 @@ impl StaticCandidateModule {
                     .to_vec(),
             )]),
             "Translate known English genre labels in detail and weekly schedule UI, keeping unknown provider labels unchanged.",
-            "The fixed official v0.5.67 detail and weekly schedule display paths retain raw genre labels instead of localized labels.",
+            "The fixed official v0.5.67 and v0.5.68 detail and weekly schedule display paths retain raw genre labels instead of localized labels.",
             "Only explicitly known genre labels are translated; unknown provider labels remain unchanged.",
             "No network request or persistent user state is added. Runtime timing and Electron resource use are not measured.",
             "Detail and weekly-schedule labels use the helper exactly once, unknown labels remain unchanged, and the output resources are loaded before their consumers.",
             "Exclude only after official detail and weekly-schedule outputs pass the same known-label, unknown-label, and ordering acceptance checks.",
         )
+        .with_composable_files(&["src/app.js", "src/index.html", "src/weekly-schedule.js"])
     }
 
     fn catalog_tags() -> Self {
@@ -243,7 +252,7 @@ impl StaticCandidateModule {
                     .to_vec(),
             )]),
             "Translate known catalog tag display names and sort by Korean labels while preserving raw filter values.",
-            "The fixed official v0.5.67 RE:Anime tag facets display and sort raw English labels.",
+            "The fixed official v0.5.67 and v0.5.68 RE:Anime tag facets display and sort raw English labels.",
             "Only explicitly known tag labels are translated; unknown labels and the raw filter values remain unchanged.",
             "No network request, persistent user state, or per-card listener is added. Runtime timing and Electron resource use are not measured.",
             "Tag option display names are localized and sorted by Korean labels while option values keep their raw source identifiers.",
@@ -291,6 +300,7 @@ impl StaticCandidateModule {
             "A drag cancels pending artwork and provider-detail callbacks, moves only the selected rail, and a deliberate hover after release still runs the existing callbacks.",
             "Exclude only if the official home rail supports equivalent pointer dragging and its card hover path avoids sweep-triggered requests under the same interaction checks.",
         )
+        .with_composable_files(&["src/app.js", "src/index.html"])
     }
 
     fn history_grouping() -> Self {
@@ -339,6 +349,7 @@ impl StaticCandidateModule {
             "The latest existing episode card remains visible, older existing cards expand in source order, same provider IDs with different season/year/format remain separate, and the original history array is untouched by rendering.",
             "Exclude only after official history grouping preserves each synced record, distinguishes provider IDs and same-ID season/year/format variants, and retains an equally direct per-episode view under the same checks.",
         )
+        .with_composable_files(&["src/app.js", "src/index.html"])
     }
 
     fn weekly_schedule_sort() -> Self {
@@ -405,6 +416,7 @@ impl StaticCandidateModule {
             "Supported fields sort in the requested direction with stable ties and unknown entries last; switching to a provider response without that field disables the mode and shows the default order without overwriting the saved preference.",
             "Exclude only when the official schedule provides equivalent field-aware sorting with stable ties, unavailable data disabled, unchanged request count, and preserved provider order for unknown fields.",
         )
+        .with_composable_files(&["src/index.html", "src/weekly-schedule.js"])
     }
 
     fn related_works() -> Self {
@@ -459,6 +471,7 @@ impl StaticCandidateModule {
             "Verified relation types appear in stable priority order, duplicate stable IDs are removed only within their group, ambiguous title-only items remain, and the original source arrays are unchanged.",
             "Exclude only after the official detail screen provides equivalent Korean labels, stable sequel-first relation grouping, duplicate handling, and narrow-window layout without extra requests.",
         )
+        .with_composable_files(&["src/app.js", "src/index.html"])
     }
 
     fn replace_unique(text: &str, edit: &CandidateTextEdit) -> Result<String, String> {
@@ -494,6 +507,10 @@ impl PatchModule for StaticCandidateModule {
 
     fn file_scope(&self) -> Vec<String> {
         self.manifest.review.changed_files.clone()
+    }
+
+    fn composable_file_scope(&self) -> Vec<String> {
+        self.composable_files.iter().cloned().collect()
     }
 
     fn inspect_source(&self, source: &ModuleArtifact) -> ModuleEvidence {
@@ -788,20 +805,67 @@ second`;"#;
             WEEKLY_SORT_ID.to_owned(),
             RELATED_WORKS_ID.to_owned(),
         ]);
-        // Each candidate passed individually above, but several of these
-        // independent modules claim the same whole host file. Preserve the
-        // production registry's fail-closed overlap rule instead of expecting
-        // an unauthorized all-candidate composition.
         let original_files = source.files.clone();
-        match registry.prepare(&source, &selected, &BTreeMap::new(), None) {
-            Err(ModuleError::InvalidManifest(message)) => {
-                assert!(message.contains("모듈 간 파일 적용 범위가 겹칩니다"));
-                assert!(message.contains("src/app.js"));
-            }
-            Err(error) => panic!("unexpected candidate composition error: {error:?}"),
-            Ok(_) => panic!("overlapping independent candidate scopes must be rejected"),
+        let prepared = registry
+            .prepare(&source, &selected, &BTreeMap::new(), None)
+            .expect("explicitly mutual candidate file scopes should compose after each anchor is verified");
+        assert_eq!(prepared.ordered_ids.len(), 6);
+        assert_eq!(prepared.ledger.records.len(), 6);
+        let app = String::from_utf8(prepared.artifact.files["src/app.js"].clone()).unwrap();
+        let html = String::from_utf8(prepared.artifact.files["src/index.html"].clone()).unwrap();
+        let weekly =
+            String::from_utf8(prepared.artifact.files["src/weekly-schedule.js"].clone()).unwrap();
+        let tags = String::from_utf8(
+            prepared.artifact.files["electron/catalog-browser.cjs"].clone(),
+        )
+        .unwrap();
+        assert!(app.contains("window.__dinoPatch03GenreLabel(g.name)"));
+        assert!(app.contains("el.closest('.poster-rail') ? window.__dinoPatch03HomeRailDrag : null"));
+        assert!(app.contains("window.__dinoPatch03HistoryGroups?.render"));
+        assert!(app.contains("window.__dinoPatch03RelatedWorks?.prepare(groups)"));
+        assert!(html.contains("dino-patch03-korean-genre.js"));
+        assert!(html.contains("dino-patch03-home-rail-drag.js"));
+        assert!(html.contains("dino-patch03-history-groups.js"));
+        assert!(html.contains("dino-patch03-weekly-sort.js"));
+        assert!(html.contains("dino-patch03-related-works.js"));
+        assert!(weekly.contains("window.__dinoPatch03WeeklySort?.sort(items)"));
+        assert!(tags.contains("option(name, dinoPatch03TagLabel(name))"));
+        assert!(tags.contains("localeCompare(dinoPatch03TagLabel(b), 'ko')"));
+        for record in prepared.ledger.records.values() {
+            let permitted = record.file_paths.iter().collect::<BTreeSet<_>>();
+            let final_slice = ModuleArtifact {
+                files: prepared
+                    .artifact
+                    .files
+                    .iter()
+                    .filter(|(path, _)| permitted.contains(path))
+                    .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                    .collect(),
+            };
+            assert_eq!(record.result_sha256, final_slice.sha256());
         }
         assert_eq!(source.files, original_files);
+    }
+
+    #[test]
+    fn shared_candidate_file_requires_mutual_composition_declaration() {
+        const GENRE_ID: &str = "dino.patch03.module.korean-genre-labels";
+        const HOME_DRAG_ID: &str = "dino.patch03.module.home-rail-drag-hover-scope";
+        let mut genre = StaticCandidateModule::genre_labels();
+        genre.composable_files.remove("src/app.js");
+        let home_drag = StaticCandidateModule::home_rail_drag();
+        let registry = ModuleRegistry::new(vec![&genre, &home_drag]).unwrap();
+        let selected = BTreeSet::from([GENRE_ID.to_owned(), HOME_DRAG_ID.to_owned()]);
+
+        let error = registry
+            .prepare(
+                &requested_label_source(),
+                &selected,
+                &BTreeMap::new(),
+                None,
+            )
+            .expect_err("a shared file without mutual composition permission must be rejected");
+        assert!(matches!(error, ModuleError::InvalidManifest(message) if message.contains("src/app.js")));
     }
 
     #[test]

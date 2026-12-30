@@ -62,12 +62,12 @@
     if (aniId && malId) return 'anilist:' + aniId + '|mal:' + malId;
     if (aniId) return 'anilist:' + aniId;
     if (malId) return 'mal:' + malId;
-    const provider = String(item.provider || '').trim().toLocaleLowerCase();
+    const provider = String(item.provider || '').trim().toLowerCase();
     const local = item.id ?? item.mal_id;
     if (provider && local !== null && local !== undefined && String(local).trim()) {
-      const season = String(item.season ?? '').normalize('NFKC').trim().toLocaleLowerCase();
+      const season = String(item.season ?? '').normalize('NFKC').trim().toLowerCase();
       const year = String(item.year ?? item.seasonYear ?? '').match(/(?:19|20)\d{2}/)?.[0] || '';
-      const format = String(item.type ?? item.format ?? '').normalize('NFKC').trim().toLocaleLowerCase();
+      const format = String(item.type ?? item.format ?? '').normalize('NFKC').trim().toLowerCase();
       return 'provider:' + provider + ':' + String(local).trim() + ':' + season + ':' + year + ':' + format;
     }
     return '';

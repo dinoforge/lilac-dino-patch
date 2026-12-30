@@ -187,7 +187,7 @@ function card(a) {
 function renderCards(target, items) { const el=$(target); el.classList.remove('loading-cards'); el.replaceChildren(...items.map(card)); }
 
 function adultCatalogTitleDetails(item, primary=titleOf(item)) {
-  const normalize=value=>typeof value==='string'?value.normalize('NFKC').replace(/\s+/g,' ').trim().toLocaleLowerCase():'';
+  const normalize=value=>typeof value==='string'?value.normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase():'';
   const seen=new Set([normalize(primary)].filter(Boolean)),details=[];
   for(const [label,raw] of [
     ['원어',item?.title_native],['일본어',item?.title_japanese],['원제',item?.title_original],
@@ -1646,7 +1646,7 @@ function resumeEpisode(anime,episodes,group=null){
     const currentNumber=strictEpisodeNumber(episode),savedNumber=strictEpisodeNumber(previous);
     if(!currentNumber||!savedNumber||currentNumber!==savedNumber||Boolean(episode?.dub)!==Boolean(previous?.dub))return false;
     for(const field of ['seasonNumber','season','episodeType','kind']){
-      const current=String(episode?.[field]??'').trim().toLocaleLowerCase(),saved=String(previous?.[field]??'').trim().toLocaleLowerCase();
+      const current=String(episode?.[field]??'').trim().toLowerCase(),saved=String(previous?.[field]??'').trim().toLowerCase();
       if((field==='episodeType'||field==='kind')&&Boolean(current)!==Boolean(saved))return false;
       if(current&&saved&&current!==saved)return false;
     }
@@ -1987,7 +1987,7 @@ function setIntegratedSearchStatus(message,state,busy=false){
   status.setAttribute?.('aria-busy',String(Boolean(busy)));
 }
 
-function normalizeSearchText(value){return String(value||'').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g,' ').trim()}
+function normalizeSearchText(value){return String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim()}
 function nextRecentSearches(history,query,limit=10){
   const label=String(query||'').trim(),items=[label,...(Array.isArray(history)?history:[])].filter(value=>typeof value==='string').map(value=>value.trim()).filter(Boolean),seen=new Set();
   return items.filter(value=>{const key=normalizeSearchText(value);if(!key||seen.has(key))return false;seen.add(key);return true}).slice(0,limit);

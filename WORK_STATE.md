@@ -1402,3 +1402,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **집중 검사 — PASS:** 신규 Rust identity/diff 단위 검사 2/2. 같은 validation 전용 기능으로 MSVC 개발 바이너리를 빌드하고 실제 프리뷰 생성도 완료했다. 첫 Cargo 호출은 샌드박스에서 공유 target lock 접근 거부를 받았고 승인된 기존 shared-target 경로로 재실행했다. `CARGO_INCREMENTAL=0`; target 삭제·이동은 하지 않았다.
 - **도구/미검증:** 현재 stable MSVC toolchain에 rustfmt component가 없어 `rustfmt --check`는 실행할 수 없었다. 실제 Electron 화면/기능, 공급원·AniList, 관리자 GUI 조작, 공통 설치·복원 트랜잭션은 검증하지 않았다. `candidate.asar`는 세션 task-temp에만 생성했다. Patch 01·02 제품 로직은 이 증분에서 변경하지 않았다.
 - **보호/Git:** v0.5.68 official source만 읽었다. 실제 LilacAnime, 사용자 프로필, v0.2.3 배포 산출물은 변경하지 않았다. 기존 무관한 미스테이징·미추적 파일은 그대로 두었다.
+
+## v0.2.4 Patch 01 검색 정규화 및 Patch 03 v0.5.68 모듈 조합 — 2026-12-30
+
+- **Patch 01·02 비교 키 — COMPLETE (Node):** 통합 검색 식별/중복 조회 키, Adult Catalog 제목·검색 키, 시청 재개 시즌·형식 비교, 타이틀 중복 제거, Jikan/주간 일정/요일 별칭/관련 작품 identity 키에서 OS locale에 따라 달라지던 기본 toLocaleLowerCase()를 locale-independent toLowerCase()로 통일했다. 실제 API에 전달하는 원래 검색 문자열과 UI 표시 문장은 변경하지 않았다. 터키어식 casing을 주입해 같은 영문 제목이 중복되거나 공급원 작품 identity가 갈라지지 않는 검사를 추가했다.
+- **Patch 03 파일 조합 — COMPLETE (개발용 후보):** 모듈 간 파일 겹침은 양쪽 모듈이 해당 경로를 독립 조합 대상으로 명시하고 각각 anchor 기반 preview/verify를 통과할 때만 허용한다. 변경 범위는 개별 모듈 file scope와 registry 검증에 계속 묶여 있고, 비상호 허용 조합은 거부한다. 겹치는 파일의 ledger 결과 해시는 최종 합성 바이트 기준이다.
+- **v0.5.68 ASAR — PASS (비설치 프리뷰):** 고정 공식 원본 863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2에서 장르·태그 한글화, 홈 rail 드래그, 시청 기록 작품 묶기, 주간 정렬, 관련 작품 등 6개 기존 후보를 선택해 합성했다. 생성 ASAR SHA-256 62908537B1BE58B5CA119688D0F807B872964468DE9591DF82547C1065FD8F82; 변경 파일 13개 모두 영수증 SHA와 대조 일치, 삽입 JS 9개 구문 파싱, HTML script 참조 21개가 ASAR에 존재함을 확인했다. 영수증은 installable=false, registered=false; 운영 Patch 03 registry는 계속 비어 있다. 산출물은 task-temp에만 생성했다.
+- **집중 검사 — PASS:** Patch 01/02/03 Node suite 151건: 149 pass, 0 fail, 2 skip. Rust registry suite 20건: 19 pass, 0 fail, 1 ignored(외부 Patch 01+02 ASAR 입력 필요). Shared MSVC target 및 CARGO_INCREMENTAL=0을 사용했다. 개발 바이너리 빌드 경고는 테스트 cfg 127개, 독립 CLI 220개이며 경고 억제나 삭제는 하지 않았다. git diff --check 통과.
+- **실제 화면·라이브 서비스·설치 — NOT_TESTED:** v0.5.68 앱 실행/CDP, Patch 03 화면 상호작용, 공급원·AniList 실서비스, 설치/전환/제거/원본복원은 확인하지 않았다. 프리뷰는 개발용 ASAR 합성 검증이지 실제 실행 또는 운영 설치 검증이 아니다.
+- **보호 및 Git 범위:** 실제 설치본과 사용자 프로필을 변경하지 않았다. 기존 무관한 미게시 파일 7개는 건드리거나 stage하지 않았다.

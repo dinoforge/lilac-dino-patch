@@ -263,6 +263,12 @@ pub trait PatchModule: Send + Sync {
     fn manifest(&self) -> &ModuleManifest;
     /// Exact regular-file paths the module may add, replace, or remove.
     fn file_scope(&self) -> Vec<String>;
+    /// Paths this module may intentionally compose with another independently
+    /// selected module. Permission is mutual and each module still has to pass
+    /// its own preview and output verification against the staged artifact.
+    fn composable_file_scope(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Inspects the official source before planning. A default module does not
     /// infer a defect from an unknown structure.
     fn inspect_source(&self, _source: &ModuleArtifact) -> ModuleEvidence {
@@ -317,11 +323,17 @@ impl<'a> ModuleRegistry<'a> {
             executable_scope.sort();
             let mut documented_scope = manifest.review.changed_files.clone();
             documented_scope.sort();
+            let mut composable_scope = module.composable_file_scope();
+            composable_scope.sort();
             if executable_scope != documented_scope
                 || executable_scope.iter().collect::<BTreeSet<_>>().len() != executable_scope.len()
+                || composable_scope.iter().collect::<BTreeSet<_>>().len() != composable_scope.len()
+                || composable_scope
+                    .iter()
+                    .any(|path| executable_scope.binary_search(path).is_err())
             {
                 return Err(ModuleError::InvalidManifest(format!(
-                    "{}: 문서의 변경 파일과 실제 모듈 파일 범위가 다릅니다.",
+                    "{}: 문서의 변경 파일, 실제 적용 범위 또는 명시적 조합 범위가 다릅니다.",
                     manifest.id
                 )));
             }
@@ -453,6 +465,7 @@ impl<'a> ModuleRegistry<'a> {
                     "conflicts": manifest.conflicts,
                     "requiredAnchors": manifest.required_anchors,
                     "changedFiles": review.changed_files,
+                    "composableFilePaths": module.composable_file_scope(),
                     "discoverySources": review.discovery_sources.iter().map(|source| source.code()).collect::<Vec<_>>(),
                     "discoveryReference": review.discovery_reference,
                     "target": review.target,
@@ -775,7 +788,7 @@ impl<'a> ModuleRegistry<'a> {
                     .collect()
             })
             .unwrap_or_default();
-        let mut selected_paths = BTreeSet::new();
+        let mut path_owners = BTreeMap::<String, Vec<String>>::new();
         let mut module_paths = BTreeMap::<String, BTreeSet<String>>::new();
         for id in &plan.ordered_ids {
             let module = self
@@ -788,12 +801,31 @@ impl<'a> ModuleRegistry<'a> {
                     "{id}: 파일 적용 범위가 비어 있거나 안전하지 않습니다."
                 )));
             }
-            if let Some(collision) = paths.intersection(&selected_paths).next() {
-                return Err(ModuleError::InvalidManifest(format!(
-                    "{}: 모듈 간 파일 적용 범위가 겹칩니다. 의존 모듈로 같은 파일을 수정하려면 상위 모듈에서만 변경해야 합니다.", collision
-                )));
+            let composable_paths = module
+                .composable_file_scope()
+                .into_iter()
+                .collect::<BTreeSet<_>>();
+            for path in &paths {
+                if let Some(owners) = path_owners.get(path) {
+                    let every_owner_allows_composition = composable_paths.contains(path)
+                        && owners.iter().all(|owner_id| {
+                            self.modules[owner_id]
+                                .composable_file_scope()
+                                .iter()
+                                .any(|shared| shared == path)
+                        });
+                    if !every_owner_allows_composition {
+                        return Err(ModuleError::InvalidManifest(format!(
+                            "{}: 모듈 간 파일 적용 범위가 겹칩니다. 모든 소유 모듈이 이 경로의 독립 조합을 명시해야 합니다.",
+                            path
+                        )));
+                    }
+                }
+                path_owners
+                    .entry(path.clone())
+                    .or_default()
+                    .push(id.clone());
             }
-            selected_paths.extend(paths.iter().cloned());
             allowed_paths.extend(paths.iter().cloned());
             module_paths.insert(id.clone(), paths);
         }
@@ -880,6 +912,21 @@ impl<'a> ModuleRegistry<'a> {
                 },
             );
             staged = candidate;
+        }
+        // A shared source file can receive several independently verified
+        // anchors. Persist the final composed result digest for every owner so
+        // no record describes an intermediate version of that shared file.
+        for record in ledger.records.values_mut() {
+            let permitted = record.file_paths.iter().cloned().collect::<BTreeSet<_>>();
+            let result_slice = ModuleArtifact {
+                files: staged
+                    .files
+                    .iter()
+                    .filter(|(path, _)| permitted.contains(*path))
+                    .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                    .collect(),
+            };
+            record.result_sha256 = result_slice.sha256();
         }
         Ok(PreparedModulePlan {
             artifact: staged,

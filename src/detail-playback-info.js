@@ -22,7 +22,7 @@
     if (anime.id == null || saved?.id == null || String(anime.id) !== String(saved.id)) return false;
     for (const field of ['year', 'season', 'type']) {
       const current = value(anime[field]), prior = value(saved[field]);
-      if (current && prior && current.toLocaleLowerCase() !== prior.toLocaleLowerCase()) return false;
+      if (current && prior && current.toLowerCase() !== prior.toLowerCase()) return false;
     }
     return true;
   }
@@ -61,7 +61,7 @@
     if (['anilist', 'mal'].some(key => sourceIds[key] && targetIds[key] && sourceIds[key] !== targetIds[key])) return false;
     for (const field of ['year', 'season', 'type']) {
       const current = value(sourceAnime[field]), target = value(targetAnime[field]);
-      if (current && target && current.toLocaleLowerCase() !== target.toLocaleLowerCase()) return false;
+      if (current && target && current.toLowerCase() !== target.toLowerCase()) return false;
     }
     return true;
   }
@@ -69,7 +69,7 @@
   function episodeSegment(episode) {
     const raw = episode?.seasonNumber ?? episode?.season ?? episode?.cour ?? episode?.part;
     if (raw == null || raw === '') return '';
-    return value(raw).normalize('NFKC').toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+    return value(raw).normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
   }
 
   function sameCrossProviderEpisode(sourceEpisode, targetEpisode, sourceProvider, targetProvider) {

@@ -189,7 +189,7 @@
     return ids.length === 1 ? ids[0] : '';
   }
 
-  const titleKey = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+  const titleKey = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
   const KOREAN_TITLE_FIELDS = ['title_korean', 'title_ko', 'korean_title', 'titleKo'];
   function koreanDisplayTitle(item = {}) {
     return [...KOREAN_TITLE_FIELDS.map(field => item?.[field]), item.displayTitle, item.title]
@@ -644,7 +644,7 @@
     const seenTerms = new Set(), searchTerms = [];
     const initialOnly = Boolean(initialQueryKey(query));
     for (const value of [...(!initialOnly && query ? [query] : []), ...terms.filter(value => !initialQueryKey(value))]) {
-      const term = String(value || '').trim(), key = term.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, ' ');
+      const term = String(value || '').trim(), key = term.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ');
       if (!term || seenTerms.has(key)) continue;
       seenTerms.add(key); searchTerms.push(term);
     }
