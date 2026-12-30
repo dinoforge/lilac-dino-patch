@@ -467,15 +467,16 @@ test('Adult Catalog retry search caches title terms and invalidates in-place tit
 });
 
 test('retry queue visible-page selection toggles without clearing selections on other pages', () => {
-  const toggleVisible = extractFunction('toggleAdultCatalogRetryVisibleSelection', 'renderAdultCatalogRetryQueue');
+  const toggleVisible = extractFunction('toggleAdultCatalogRetryVisibleSelection', 'toggleAdultCatalogRetryFilteredSelection');
   const catalog = {
     metadataRetryItems: new Map([['page-a', {}], ['page-b', {}], ['other-page', {}]]),
     metadataRetryVisibleKeys: new Set(['page-a', 'page-b', 'stale-key']),
+    metadataRetryFilteredKeys: new Set(['page-a', 'page-b']),
     metadataRetrySelection: new Set(['other-page', 'page-a']),
     metadataRetrying: false, metadataRetryPage: 0, metadataRetryPageCount: 2, metadataRetryMatchCount: 3
   };
   const ids = ['adultCatalogRetrySelectionCount', 'adultCatalogMetadataRetrySelected', 'adultCatalogRetryClearSelection',
-    'adultCatalogRetrySelectVisible', 'adultCatalogRetryPrevious', 'adultCatalogRetryNext', 'adultCatalogRetryPaging',
+    'adultCatalogRetrySelectVisible', 'adultCatalogRetrySelectFiltered', 'adultCatalogRetryPrevious', 'adultCatalogRetryNext', 'adultCatalogRetryPaging',
     'adultCatalogRetryQueueSummary', 'adultCatalogRetryPageStatus'];
   const elements = new Map(ids.map(id => [id, { attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } }]));
   const updateControls = extractFunction('updateAdultCatalogRetrySelectionControls', 'toggleAdultCatalogRetryVisibleSelection', {
@@ -498,6 +499,38 @@ test('retry queue visible-page selection toggles without clearing selections on 
   const html = readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
   assert.match(html, /id="adultCatalogRetrySelectVisible"[^>]*aria-pressed="false"/,
     'the visible-page selection control exposes its initial toggle state');
+});
+
+test('retry queue selects only the filtered search results and preserves outside selections', () => {
+  const toggleFiltered = extractFunction('toggleAdultCatalogRetryFilteredSelection', 'renderAdultCatalogRetryQueue');
+  const catalog = {
+    metadataRetryItems: new Map([['match-a', {}], ['match-b', {}], ['other-search', {}]]),
+    metadataRetryFilteredKeys: new Set(['match-a', 'match-b', 'removed-entry']),
+    metadataRetryVisibleKeys: new Set(['match-a']),
+    metadataRetrySelection: new Set(['other-search', 'match-a']),
+    metadataRetrying: false, metadataRetryPage: 0, metadataRetryPageCount: 1, metadataRetryMatchCount: 2
+  };
+  const elements = new Map(['adultCatalogRetrySelectionCount', 'adultCatalogMetadataRetrySelected', 'adultCatalogRetryClearSelection',
+    'adultCatalogRetrySelectVisible', 'adultCatalogRetrySelectFiltered', 'adultCatalogRetryPrevious', 'adultCatalogRetryNext',
+    'adultCatalogRetryPaging', 'adultCatalogRetryQueueSummary', 'adultCatalogRetryPageStatus']
+    .map(id => [id, { attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } }]));
+  const updateControls = extractFunction('updateAdultCatalogRetrySelectionControls', 'toggleAdultCatalogRetryVisibleSelection', {
+    adultCatalog: catalog, $: selector => elements.get(selector.slice(1)) || null
+  });
+
+  assert.equal(toggleFiltered(catalog), true, 'a partially selected filter is completed');
+  assert.deepEqual([...catalog.metadataRetrySelection].sort(), ['match-a', 'match-b', 'other-search']);
+  updateControls();
+  assert.equal(elements.get('adultCatalogRetrySelectFiltered').textContent, '검색 결과 전체 선택 해제');
+  assert.equal(elements.get('adultCatalogRetrySelectFiltered').attributes['aria-pressed'], 'true');
+  assert.equal(toggleFiltered(catalog), false, 'a fully selected filtered result can be deselected');
+  assert.deepEqual([...catalog.metadataRetrySelection], ['other-search'], 'items outside the filter remain selected');
+  catalog.metadataRetryFilteredKeys = new Set(['removed-entry']);
+  assert.equal(toggleFiltered(catalog), null, 'removed queue entries are ignored');
+
+  const html = readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
+  assert.match(html, /id="adultCatalogRetrySelectFiltered"[^>]*aria-pressed="false"/,
+    'the search-result selection control exposes its initial toggle state');
 });
 
 test('adult catalog filter matches native and original titles retained in catalogue snapshots', () => {

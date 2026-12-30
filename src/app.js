@@ -297,7 +297,7 @@ function renderAdultCatalogCards(items) {
   renderAdultCatalogCards.currentRevision=currentRevision;
 }
 
-const adultCatalog={items:new Map(),renderRevision:0,classifications:new Map(),dynamicMetadata:new Map(),displayPage:0,displayPageCount:1,displayPageSize:80,displayFilter:'',metadataRetryItems:new Map(),metadataRetrySavedAt:new Map(),metadataRetrySelection:new Set(),metadataRetryVisibleKeys:new Set(),metadataRetryPage:0,metadataRetryPageCount:1,metadataRetryMatchCount:0,metadataRetryFilter:'',metadataDiagnostics:[],metadataRetryDiagnostics:[],metadataRetryQueueLoaded:false,metadataRetryPersistenceFailed:false,metadataRetryOmittedCount:0,metadataRetryOmittedUnrestored:false,metadataRetryExpiredCount:0,metadataCacheLoaded:false,metadataRetryTotal:0,metadataRetryCompleted:0,seen:new Set(),offset:0,scrollTop:0,loading:false,metadataRetrying:false,done:false,started:false,error:false,metadataUnavailable:false,request:0};
+const adultCatalog={items:new Map(),renderRevision:0,classifications:new Map(),dynamicMetadata:new Map(),displayPage:0,displayPageCount:1,displayPageSize:80,displayFilter:'',metadataRetryItems:new Map(),metadataRetrySavedAt:new Map(),metadataRetrySelection:new Set(),metadataRetryVisibleKeys:new Set(),metadataRetryFilteredKeys:new Set(),metadataRetryPage:0,metadataRetryPageCount:1,metadataRetryMatchCount:0,metadataRetryFilter:'',metadataDiagnostics:[],metadataRetryDiagnostics:[],metadataRetryQueueLoaded:false,metadataRetryPersistenceFailed:false,metadataRetryOmittedCount:0,metadataRetryOmittedUnrestored:false,metadataRetryExpiredCount:0,metadataCacheLoaded:false,metadataRetryTotal:0,metadataRetryCompleted:0,seen:new Set(),offset:0,scrollTop:0,loading:false,metadataRetrying:false,done:false,started:false,error:false,metadataUnavailable:false,request:0};
 function setAdultCatalogCardItem(catalog,workKey,item){catalog.items.set(workKey,item);catalog.renderRevision=(catalog.renderRevision||0)+1}
 function deleteAdultCatalogCardItem(catalog,workKey){if(catalog.items.delete(workKey))catalog.renderRevision=(catalog.renderRevision||0)+1}
 const adultCatalogOverrideKey='dinoAdultCatalogOverrides';
@@ -764,6 +764,15 @@ function updateAdultCatalogRetrySelectionControls() {
     selectVisible.setAttribute?.('aria-pressed',String(visibleSelected));
     selectVisible.title=visibleSelected?'현재 페이지 항목만 선택에서 해제합니다. 다른 페이지 선택은 유지됩니다.':'현재 페이지의 재확인 대기 항목을 선택합니다.';
   }
+  const filteredKeys=[...adultCatalog.metadataRetryFilteredKeys].filter(key=>adultCatalog.metadataRetryItems.has(key));
+  const filteredSelected=filteredKeys.length>0&&filteredKeys.every(key=>adultCatalog.metadataRetrySelection.has(key));
+  const selectFiltered=$('#adultCatalogRetrySelectFiltered');
+  if(selectFiltered){
+    selectFiltered.disabled=adultCatalog.metadataRetrying||filteredKeys.length===0;
+    selectFiltered.textContent=filteredSelected?'검색 결과 전체 선택 해제':'검색 결과 전체 선택';
+    selectFiltered.setAttribute?.('aria-pressed',String(filteredSelected));
+    selectFiltered.title=filteredSelected?'현재 검색 결과 항목만 선택에서 해제합니다. 현재 검색에 포함되지 않은 선택은 유지됩니다.':'현재 검색 결과의 모든 재확인 대기 항목을 선택합니다. 다른 검색 결과 선택은 유지됩니다.';
+  }
   const previous=$('#adultCatalogRetryPrevious');
   if(previous)previous.disabled=adultCatalog.metadataRetrying||adultCatalog.metadataRetryPage<=0;
   const next=$('#adultCatalogRetryNext');
@@ -794,6 +803,17 @@ function toggleAdultCatalogRetryVisibleSelection(catalog=adultCatalog) {
   return selectVisible;
 }
 
+function toggleAdultCatalogRetryFilteredSelection(catalog=adultCatalog) {
+  const keys=[...catalog.metadataRetryFilteredKeys].filter(key=>catalog.metadataRetryItems.has(key));
+  if(!keys.length)return null;
+  const selectFiltered=!keys.every(key=>catalog.metadataRetrySelection.has(key));
+  for(const key of keys){
+    if(selectFiltered)catalog.metadataRetrySelection.add(key);
+    else catalog.metadataRetrySelection.delete(key);
+  }
+  return selectFiltered;
+}
+
 function renderAdultCatalogRetryQueue(query='') {
   const panel=$('#adultCatalogRetryQueue');
   const count=$('#adultCatalogRetryQueueCount');
@@ -804,6 +824,7 @@ function renderAdultCatalogRetryQueue(query='') {
   const entries=filterAdultCatalogRetryEntries(queuedEntries,query);
   const pageSize=80,pageCount=Math.max(1,Math.ceil(entries.length/pageSize));
   adultCatalog.metadataRetryMatchCount=entries.length;
+  adultCatalog.metadataRetryFilteredKeys=new Set(entries.map(([key])=>key));
   adultCatalog.metadataRetryPageCount=pageCount;
   adultCatalog.metadataRetryPage=Math.max(0,Math.min(pageCount-1,Number.isInteger(adultCatalog.metadataRetryPage)?adultCatalog.metadataRetryPage:0));
   const start=adultCatalog.metadataRetryPage*pageSize;
@@ -1214,6 +1235,11 @@ $('#adultCatalogRetrySelectVisible').onclick=()=>{
   updateAdultCatalogRetrySelectionControls();
   renderAdultCatalogRetryQueue(normalizeSearchText($('#adultCatalogSearch').value));
 };
+$('#adultCatalogRetrySelectFiltered').onclick=()=>{
+  toggleAdultCatalogRetryFilteredSelection();
+  updateAdultCatalogRetrySelectionControls();
+  renderAdultCatalogRetryQueue(normalizeSearchText($('#adultCatalogSearch').value));
+};
 $('#adultCatalogRetryClearSelection').onclick=()=>{
   adultCatalog.metadataRetrySelection.clear();
   updateAdultCatalogRetrySelectionControls();
@@ -1548,19 +1574,32 @@ function episodeSubtitleIdentity(anime,ep){
   return {key:JSON.stringify([provider,workId,season,number,ref,format]),request:{provider,workId,season,number,ref,format,title,originalTitle,anime:{provider,id:workId,anilistId:Number(anime?.anilistId)||null,malId:Number(anime?.malId)||null,title, title_native:String(anime?.title_native||'').slice(0,200),title_original:String(anime?.title_original||'').slice(0,200)}}};
 }
 function episodeSubtitleStateText(snapshot){
-  if(!snapshot)return '한글 자막 미확인';
-  if(snapshot.status==='checking'||snapshot.status==='queued')return snapshot.status==='queued'?'자막 확인 대기 중':'한글 자막 확인 중';
-  if(snapshot.status==='error')return '자막 확인 실패';
-  const sources=snapshot.result?.sources||{},available=Object.entries(sources).filter(([,item])=>item?.status==='available').map(([source])=>({kairan:'Kairan',csora:'Csora',anissia:'Anissia'}[source]||source));
-  if(available.length)return `한글 자막 · ${available.join(', ')}`;
-  if(Object.values(sources).some(item=>item?.status==='error'))return '자막 확인 실패';
-  if(Object.values(sources).some(item=>item?.status==='unknown'))return '일부 공급원 확인 불가';
-  if(Object.keys(sources).length)return '등록된 한글 자막 없음';
-  return '한글 자막 미확인';
+  const outcome=episodeSubtitleStateKind(snapshot),sources=snapshot?.result?.sources||{};
+  if(outcome==='queued')return '자막 확인 대기 중';
+  if(outcome==='checking')return '한글 자막 확인 중';
+  if(outcome==='error')return '자막 확인 실패';
+  if(outcome==='unknown')return Object.values(sources).some(item=>item?.status==='unknown')?'일부 공급원 확인 불가':'한글 자막 미확인';
+  if(outcome==='unavailable')return '등록된 한글 자막 없음';
+  const available=Object.entries(sources).filter(([,item])=>item?.status==='available').map(([source])=>({kairan:'Kairan',csora:'Csora',anissia:'Anissia'}[source]||source));
+  return `한글 자막 · ${available.join(', ')}`;
+}
+function episodeSubtitleStateKind(snapshot){
+  if(!snapshot)return 'unknown';
+  if(snapshot.status==='queued'||snapshot.status==='checking')return snapshot.status;
+  if(snapshot.status==='error')return 'error';
+  if(snapshot.status!=='complete')return 'unknown';
+  const sources=Object.values(snapshot.result?.sources||{});
+  if(sources.some(item=>item?.status==='available'))return 'available';
+  if(sources.some(item=>item?.status==='error'))return 'error';
+  if(sources.some(item=>item?.status==='unknown')||sources.length===0)return 'unknown';
+  return 'unavailable';
+}
+function episodeSubtitleBulkProgressText({completed,total,available,unavailable,error,unknown}){
+  return `자막 확인 ${completed}/${total}개 · 발견 ${available} · 없음 ${unavailable} · 실패 ${error} · 미확인 ${unknown}`;
 }
 function renderEpisodeSubtitleState(row,snapshot){
   const state=row?.querySelector('.episode-subtitle-state'),button=row?.querySelector('.episode-subtitle-check');if(!state||!button)return;
-  state.textContent=episodeSubtitleStateText(snapshot);state.dataset.status=snapshot?.status||'unknown';
+  state.textContent=episodeSubtitleStateText(snapshot);state.dataset.status=snapshot?.status||'unknown';state.dataset.outcome=episodeSubtitleStateKind(snapshot);
   const sources=snapshot?.result?.sources||{};
   state.title=Object.entries(sources).map(([source,item])=>`${({kairan:'Kairan',csora:'Csora',anissia:'Anissia'}[source]||source)}: ${item?.status||'unknown'}${item?.reason?` (${item.reason})`:''}`).join(' · ')||state.textContent;
   button.textContent=snapshot?.status==='complete'?'다시':'확인';button.setAttribute('aria-label',`${row.dataset.episodeLabel||'회차'} 한글 자막 ${snapshot?.status==='complete'?'다시 확인':'확인'}`);
@@ -1578,14 +1617,52 @@ function mountEpisodeList(container,{heading,episodes,anime,resolveKind='provide
     const label=ep=>escapeHtml(String(ep?.name??ep?.number??''));
     const pager=pages>1?`<div class="episode-pager">${Array.from({length:pages},(_,i)=>`<button type="button" data-page="${i}" class="${i===page?'selected':''}">${label(ordered[i*pageSize])}–${label(ordered[Math.min(ordered.length,(i+1)*pageSize)-1])}</button>`).join('')}</div>`:'';
     const currentPage=ordered.slice(page*pageSize,(page+1)*pageSize),rows=currentPage.map(ep=>episodeRichRow(ep,episodes.indexOf(ep),anime)).join('');
-    section.innerHTML=`<div class="episode-block-head"><h3>${escapeHtml(heading)} <small>${episodes.length}화</small></h3><div class="episode-tools"><button type="button" class="episode-sort">${newestFirst?'최신화순':'오래된화순'}</button><button type="button" class="check-visible-subtitles">보이는 회차 자막 확인</button><button type="button" class="batch-download">${downloadIcon('offline')}<span>전체 저장</span></button></div></div><p class="episode-availability-progress" role="status" aria-live="polite"></p>${pager}<div class="episode-list rich">${rows}</div>`;
+    section.innerHTML=`<div class="episode-block-head"><h3>${escapeHtml(heading)} <small>${episodes.length}화</small></h3><div class="episode-tools"><button type="button" class="episode-sort">${newestFirst?'최신화순':'오래된화순'}</button><button type="button" class="check-visible-subtitles">보이는 회차 자막 확인</button><button type="button" class="batch-download">${downloadIcon('offline')}<span>전체 저장</span></button></div></div><p class="episode-availability-progress" role="status" aria-live="polite" aria-atomic="true" aria-busy="false"></p>${pager}<div class="episode-list rich">${rows}</div>`;
     const update=(key,snapshot)=>{for(const row of section.querySelectorAll('.episode-row.rich'))if(row.dataset.availabilityKey===key)renderEpisodeSubtitleState(row,snapshot)};
     for(const row of section.querySelectorAll('.episode-row.rich')){const snapshot=episodeSubtitleAvailability?.get(row.dataset.availabilityKey);if(snapshot)renderEpisodeSubtitleState(row,snapshot)}
     section.querySelector('.episode-sort').onclick=()=>{newestFirst=!newestFirst;localStorage.setItem(sortKey,String(newestFirst));page=0;render()};
     section.querySelectorAll('[data-page]').forEach(button=>button.onclick=()=>{page=Number(button.dataset.page);render()});
     section.querySelectorAll('.episode-btn').forEach(button=>button.onclick=()=>{const ep=episodes[Number(button.dataset.index)];if(ep.playable===false){toast('Re:Anime에서 재생할 수 없는 회차입니다.');return}onPlay(ep)});
-    section.querySelectorAll('.episode-subtitle-check').forEach(button=>button.onclick=()=>{const ep=episodes[Number(button.dataset.subtitleIndex)],identity=episodeSubtitleIdentity(anime,ep),row=button.closest('.episode-row');if(!row||!episodeSubtitleAvailability)return;const snapshot=episodeSubtitleAvailability.get(identity.key);renderEpisodeSubtitleState(row,snapshot||{status:'queued'});episodeSubtitleAvailability.check(identity,{owner:activeOwner,priority:10,refresh:snapshot?.status==='complete',onUpdate:(value,key)=>update(key,value)}).catch(()=>{});});
-    section.querySelector('.check-visible-subtitles').onclick=async event=>{const button=event.currentTarget,progress=section.querySelector('.episode-availability-progress'),clip=$('#detailContent').getBoundingClientRect(),visible=[...section.querySelectorAll('.episode-row.rich')].filter(row=>{const rect=row.getBoundingClientRect();return rect.height>0&&rect.bottom>clip.top&&rect.top<clip.bottom&&!row.classList.contains('unavailable')});if(!visible.length){progress.textContent='화면에 확인할 수 있는 회차가 없습니다.';return}button.disabled=true;let complete=0;progress.textContent=`보이는 회차 ${visible.length}개 자막 확인을 준비합니다.`;await Promise.all(visible.map(async row=>{const index=Number(row.querySelector('.episode-btn')?.dataset.index),ep=episodes[index],identity=episodeSubtitleIdentity(anime,ep);const cached=episodeSubtitleAvailability.get(identity.key);if(cached?.status==='complete'){complete++;progress.textContent=`${complete}/${visible.length}개 회차 확인 완료`;return}renderEpisodeSubtitleState(row,{status:'queued'});await episodeSubtitleAvailability.check(identity,{owner:activeOwner,priority:0,onUpdate:(value,key)=>update(key,value)});complete++;progress.textContent=`${complete}/${visible.length}개 회차 확인 완료`}));button.disabled=false;if(!progress.textContent.includes('취소'))progress.textContent=`보이는 회차 ${visible.length}개 확인 완료`;};
+    section.querySelectorAll('.episode-subtitle-check').forEach(button=>button.onclick=()=>{
+      const ep=episodes[Number(button.dataset.subtitleIndex)],identity=episodeSubtitleIdentity(anime,ep),row=button.closest('.episode-row');
+      if(!row||!episodeSubtitleAvailability)return;
+      const snapshot=episodeSubtitleAvailability.get(identity.key);
+      renderEpisodeSubtitleState(row,snapshot||{status:'queued'});
+      episodeSubtitleAvailability.check(identity,{owner:activeOwner,priority:10,refresh:snapshot?.status==='complete',onUpdate:(value,key)=>update(key,value)})
+        .catch(()=>renderEpisodeSubtitleState(row,{status:'error'}));
+    });
+    section.querySelector('.check-visible-subtitles').onclick=async event=>{
+      const button=event.currentTarget,progress=section.querySelector('.episode-availability-progress'),clip=$('#detailContent').getBoundingClientRect();
+      const visible=[...section.querySelectorAll('.episode-row.rich')].filter(row=>{const rect=row.getBoundingClientRect();return rect.height>0&&rect.bottom>clip.top&&rect.top<clip.bottom&&!row.classList.contains('unavailable')});
+      if(!visible.length){progress.textContent='화면에 확인할 수 있는 회차가 없습니다.';return}
+      button.disabled=true;
+      progress.setAttribute('aria-busy','true');
+      const counts={completed:0,available:0,unavailable:0,error:0,unknown:0},updateProgress=()=>{
+        if(section.querySelector('.episode-availability-progress')===progress)progress.textContent=episodeSubtitleBulkProgressText({...counts,total:visible.length});
+      };
+      updateProgress();
+      try{
+        await Promise.all(visible.map(async row=>{
+          const index=Number(row.querySelector('.episode-btn')?.dataset.index),ep=episodes[index];
+          if(!ep)return;
+          const identity=episodeSubtitleIdentity(anime,ep),cached=episodeSubtitleAvailability.get(identity.key);
+          let snapshot=cached?.status==='complete'?cached:null;
+          if(!snapshot){
+            renderEpisodeSubtitleState(row,{status:'queued'});
+            try{snapshot=await episodeSubtitleAvailability.check(identity,{owner:activeOwner,priority:0,onUpdate:(value,key)=>update(key,value)})}
+            catch{snapshot={status:'error'};renderEpisodeSubtitleState(row,snapshot)}
+          }
+          const outcome=episodeSubtitleStateKind(snapshot);
+          counts[outcome in counts?outcome:'unknown']++;
+          counts.completed++;
+          updateProgress();
+        }));
+      }finally{
+        if(section.querySelector('.check-visible-subtitles')===button)button.disabled=false;
+        if(section.querySelector('.episode-availability-progress')===progress)progress.setAttribute('aria-busy','false');
+        updateProgress();
+      }
+    };
     section.querySelectorAll('[data-download-index]').forEach(button=>button.onclick=()=>handleEpisodeDownload(anime,episodes[Number(button.dataset.downloadIndex)],resolveKind));
     section.querySelector('.batch-download').onclick=async()=>{const targets=episodes.filter(ep=>ep.playable!==false&&!jobByRef(episodeRef(ep)));for(const ep of targets)await queueEpisodeDownload(anime,ep,resolveKind);toast(`${targets.length}개 회차를 순서대로 저장합니다.`)};
     refreshEpisodeDownloadButtons();

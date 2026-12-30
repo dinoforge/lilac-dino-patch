@@ -165,6 +165,59 @@ test('renderer subtitle checks keep provider, season, episode ref, and sub/dub i
   assert.equal(base.request.originalTitle, '作品');
 });
 
+test('episode subtitle status distinguishes found, none, unresolved, and failed results', () => {
+  const start = appSource.indexOf('function episodeSubtitleStateKind(');
+  const end = appSource.indexOf('\nfunction episodeSubtitleBulkProgressText', start);
+  assert.ok(start >= 0 && end > start, 'episode subtitle outcome mapping exists');
+  const context = vm.createContext({});
+  vm.runInContext(`${appSource.slice(start, end)}\nthis.classify=episodeSubtitleStateKind;`, context);
+  const classify = context.classify;
+
+  assert.equal(classify(null), 'unknown');
+  assert.equal(classify({ status: 'queued' }), 'queued');
+  assert.equal(classify({ status: 'checking' }), 'checking');
+  assert.equal(classify({ status: 'error' }), 'error');
+  assert.equal(classify({ status: 'complete', result: { sources: { kairan: { status: 'available' }, csora: { status: 'error' } } } }), 'available',
+    'a confirmed subtitle stays visible even when another source fails');
+  assert.equal(classify({ status: 'complete', result: { sources: { kairan: { status: 'unavailable' }, csora: { status: 'unavailable' } } } }), 'unavailable');
+  assert.equal(classify({ status: 'complete', result: { sources: { anissia: { status: 'unknown', reason: 'identity-unresolved' } } } }), 'unknown');
+  assert.equal(classify({ status: 'complete', result: { sources: {} } }), 'unknown', 'empty results are never shown as a confirmed miss');
+});
+
+test('episode subtitle rows expose the meaningful outcome and bulk progress counts every result category', () => {
+  const kindStart = appSource.indexOf('function episodeSubtitleStateKind(');
+  const kindEnd = appSource.indexOf('\nfunction episodeSubtitleBulkProgressText', kindStart);
+  const textStart = appSource.indexOf('function episodeSubtitleStateText(');
+  const textEnd = appSource.indexOf('\nfunction episodeSubtitleStateKind', textStart);
+  const renderStart = appSource.indexOf('function renderEpisodeSubtitleState(');
+  const renderEnd = appSource.indexOf('\nfunction episodeRichRow', renderStart);
+  const progressStart = kindEnd + 1;
+  const progressEnd = appSource.indexOf('\nfunction renderEpisodeSubtitleState', progressStart);
+  assert.ok(kindStart >= 0 && kindEnd > kindStart && textEnd > textStart && renderEnd > renderStart,
+    'episode subtitle renderer helpers exist');
+  const state = { textContent: '', dataset: {}, title: '', setAttribute(name, value) { this[name] = value; } };
+  const button = { textContent: '', disabled: false, setAttribute(name, value) { this[name] = value; } };
+  const row = { dataset: { episodeLabel: '1화' }, querySelector(selector) { return selector === '.episode-subtitle-state' ? state : button; } };
+  const context = vm.createContext({ episodeSubtitleStateKind: vm.runInNewContext(`(${appSource.slice(kindStart, kindEnd).trim()})`),
+    episodeSubtitleStateText: vm.runInNewContext(`(${appSource.slice(textStart, textEnd).trim()})`, { episodeSubtitleStateKind: vm.runInNewContext(`(${appSource.slice(kindStart, kindEnd).trim()})`) }) });
+  vm.runInContext(`${appSource.slice(renderStart, renderEnd)}\n${appSource.slice(progressStart, progressEnd)}\nthis.render=renderEpisodeSubtitleState;this.progress=episodeSubtitleBulkProgressText;`, context);
+
+  context.render(row, { status: 'complete', result: { sources: { kairan: { status: 'available' } } } });
+  assert.equal(state.dataset.status, 'complete', 'existing completed-state styling remains compatible');
+  assert.equal(state.dataset.outcome, 'available');
+  assert.equal(state.textContent, '한글 자막 · Kairan');
+  context.render(row, { status: 'complete', result: { sources: { kairan: { status: 'unavailable' } } } });
+  assert.equal(state.dataset.status, 'complete');
+  assert.equal(state.dataset.outcome, 'unavailable');
+  assert.equal(state.textContent, '등록된 한글 자막 없음');
+  assert.equal(context.progress({ completed: 7, total: 10, available: 3, unavailable: 2, error: 1, unknown: 1 }),
+    '자막 확인 7/10개 · 발견 3 · 없음 2 · 실패 1 · 미확인 1');
+  assert.match(appSource, /\.catch\(\(\)=>renderEpisodeSubtitleState\(row,\{status:'error'\}\)\)/,
+    'a rejected direct check leaves a visible retryable error instead of a stuck queued state');
+  assert.match(appSource, /role="status" aria-live="polite" aria-atomic="true" aria-busy="false"/,
+    'bulk progress is announced as one status update while checks are active');
+});
+
 test('the Electron availability IPC forwards owner cancellation to the active provider lookup', async () => {
   const start = mainSource.indexOf('const episodeSubtitleAvailabilityControllers=new Map();');
   const end = mainSource.indexOf("ipcMain.handle('subtitle:style-ass'", start);

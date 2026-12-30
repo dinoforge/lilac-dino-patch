@@ -1420,3 +1420,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **집중 검사 — PASS:** 소스 Node 세트 111건(109 pass, 0 fail, 2 skip; skip는 ASAR 지정이 필요한 두 검사). 최신 Patch 01+02 개발 ASAR에서 106/106 pass, skip 0. Patch 03 후보 runtime 회귀 5/5, Patch 01+02 ASAR 호스트 계약 18/18. 변경 JS `node --check`, Patch 03 runtime manifest SHA 일치, `git diff --check` 통과. MSVC 개발 CLI 빌드는 기존 공용 Cargo target과 `CARGO_INCREMENTAL=0`로 완료; dead-code 경고 220개가 출력되어 숨기지 않았다.
 - **실제 실행 — NOT_TESTED:** 실제 LilacAnime GUI, 실시간 공급원/AniList, 영상 재생, 격리 설치·전환·복원 및 관리자/Updater 조작은 이 변경에서 검증하지 않았다. 생성 프리뷰는 설치 가능 상태가 아니다.
 - **보호 — PASS:** 실제 설치본, 사용자 프로필, v0.2.3 산출물은 건드리지 않았다. 기존 무관한 7개 변경은 보존했다.
+
+## 2026-12-30 v0.2.4 Adult Catalog 선택·자막 상태 UX
+
+- **Patch 02 — PASS (소스):** 재확인 대기열에 검색 결과 전체 선택/해제를 연결했다. 현재 페이지 선택과 구분되고, 다른 검색 결과의 기존 선택은 유지하며 사라진 항목 key는 무시한다.
+- **자막 UI — PASS (소스):** 회차 자막 결과에서 발견·없음·미확인·실패를 별도 outcome으로 기록하고, 보이는 회차 일괄 확인 진행률에 각 결과 수를 표시한다. 조회 Promise 거부 시 회차 버튼이 대기 상태에 고착되지 않고 실패/재시도 상태로 돌아온다. 기존 CSS가 기대하는 `data-status=complete` 계약과 제한 동시성·캐시 동작은 유지했다.
+- **집중 검사 — PASS:** Adult Catalog, 자막 가용성 및 beta8 source-feature Node 테스트 74건 중 73 pass, 0 fail, 1 skip. 세 변경 JS 파일 구문 검사 및 `git diff --check` 통과.
+- **Patch 01 — 유지:** 검색 순위 코드를 검토했으며 이번 범위에서 새 근거가 확인되지 않아 임의 가중치 변경은 하지 않았다.
+- **실행·패키지 — NOT_TESTED:** 실제 LilacAnime 화면/스크린리더와 변경 후 생성 ASAR는 확인하지 않았다. 합성 테스트 성공을 실제 UI 결과로 간주하지 않는다.
+- **Git 범위:** 제품 변경 4개(`src/app.js`, `src/index.html`, 두 Node 테스트)만 이번 커밋 대상으로 분리한다. 기존 무관한 로컬 변경 7개는 보존한다.
