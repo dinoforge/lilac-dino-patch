@@ -1581,3 +1581,10 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **검사:** `scripts/dino-release-preflight.cjs` 통과(내장 모듈 7개 hash/JS 구문/사전검사 254 pass, 1 skip, 0 fail). Patch 03 후보 관련 Node 검사 37/37 통과. `transaction::versionless_tests::requested_patch03_modules_apply_and_restore_on_pinned_v0568_through_shared_transaction`, Manager 상태 테스트와 production registry 테스트가 각각 1/1 통과했다. Rust는 공용 target/MSVC, `CARGO_INCREMENTAL=0`; 기존 Cargo 경고 128개는 별도 정리하지 않았다.
 - **미검증:** 실제 관리자 GUI 조작, 실제 LilacAnime renderer·검색·자막·재생, 외부 공급원은 미검증이다. 조합별 계획 검사 결과는 실제 Electron 동작을 뜻하지 않는다. 외부 파일 링크/reparse-point 실행 환경도 이번에 재검사하지 않았다.
 - **Git/보호:** 원본 설치·프로필·v0.2.3 산출물은 변경하지 않았다. unrelated build script 2개와 새 workflow·companion·verification·vendor script·legacy Cargo.lock은 계속 보존한다.
+
+## 2026-12-30 Patch 01 검색 취소 상태 보존
+
+- **제품 변경:** `mergeSearchResults`가 기본 검색 이후 취소된 제목 변형 요청을 합칠 때 `cancelled` 상태를 잃고 공급원을 `ready`로 보고하던 문제를 수정했다. 기존 결과가 있으면 `partial`, 그 공급원에 성공 결과가 없으면 `cancelled`로 보존한다. 먼저 받은 정상 검색 결과는 유지한다.
+- **검사:** 통합 검색 상태 병합의 관련 회귀 2/2 통과. `src/integrated-search.js`, 검사 파일 `node --check` 및 `git diff --check` 통과.
+- **제품 검증 범위:** Patch 01 source 경로 수정이다. 새 ASAR 생성과 실제 LilacAnime 검색 UI는 이번 변경에서 실행하지 않았다.
+- **Git/보호:** Patch 03 연결 커밋 `337c59c009a97c6cf242caae909bb422a3f928cc`가 `origin/main`과 일치한다. 이전 unrelated 변경 7개는 보존한다.

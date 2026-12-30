@@ -954,6 +954,26 @@ test('merged query and title-variant runs deduplicate provider items and preserv
   assert.deepEqual(merged.statuses.map(status => status.failureKinds), [['timeout'], ['http-429', 'network']]);
 });
 
+test('merged title-variant cancellation remains visible as partial or cancelled provider state', () => {
+  const merged = mergeSearchResults(
+    { items: [item('reanime', 'retained')], statuses: [
+      { provider: 'reanime', state: 'ready', attempts: 1, successes: 1, failures: 0, pages: 1 },
+      { provider: 'miruro', state: 'skipped', attempts: 0, successes: 0, failures: 0 }
+    ] },
+    { items: [], statuses: [
+      { provider: 'reanime', state: 'partial', attempts: 1, successes: 0, failures: 0, failureKinds: ['cancelled'] },
+      { provider: 'miruro', state: 'cancelled', attempts: 0, successes: 0, failures: 0, failureKinds: ['cancelled'] }
+    ] }
+  );
+
+  assert.deepEqual(merged.statuses.map(status => [status.provider, status.state]), [
+    ['reanime', 'partial'], ['miruro', 'cancelled']
+  ]);
+  assert.deepEqual(merged.statuses.map(status => status.failureKinds), [['cancelled'], ['cancelled']]);
+  assert.deepEqual(merged.items.map(result => result.mal_id), ['reanime:retained'],
+    'cancelling later title variants does not discard the already successful provider result');
+});
+
 test('detail source picker identifies the active raw provider item without inventing providers', () => {
   if (!rendererOwnsIntegratedSearch) {
     assertBridgeDetailPickerContract();

@@ -864,7 +864,7 @@
 
   function mergeSearchResults(...runs) {
     const providers = [...new Set(runs.flatMap(run => (run?.statuses || []).map(status => status.provider)))];
-    const records = new Map(providers.map(provider => [provider, { items: new Map(), attempts: 0, successes: 0, failures: 0, pages: 0, limited: false, failureKinds: new Set(), queries: [] }]));
+    const records = new Map(providers.map(provider => [provider, { items: new Map(), attempts: 0, successes: 0, failures: 0, pages: 0, limited: false, cancelled: false, failureKinds: new Set(), queries: [] }]));
     for (const run of runs) {
       for (const status of run?.statuses || []) {
         const record = records.get(status.provider);
@@ -874,6 +874,8 @@
         record.failures += Number(status.failures) || 0;
         record.pages += Number(status.pages) || 0;
         record.limited ||= Boolean(status.pageLimitReached);
+        record.cancelled ||= status.state === 'cancelled'
+          || (Array.isArray(status.failureKinds) && status.failureKinds.includes('cancelled'));
         for (const kind of Array.isArray(status.failureKinds) ? status.failureKinds : []) {
           if (typeof kind === 'string' && (/^(?:cancelled|timeout|network|parse|provider-error)$/.test(kind) || /^http-[1-5]\d{2}$/.test(kind)))
             record.failureKinds.add(kind);
@@ -891,7 +893,9 @@
       const record = records.get(provider);
       return {
         provider,
-        state: record.successes === 0 ? record.failures ? 'failed' : 'skipped' : record.failures ? 'partial' : 'ready',
+        state: record.cancelled
+          ? (record.successes || record.failures ? 'partial' : 'cancelled')
+          : record.successes === 0 ? record.failures ? 'failed' : 'skipped' : record.failures ? 'partial' : 'ready',
         attempts: record.attempts,
         successes: record.successes,
         failures: record.failures,
