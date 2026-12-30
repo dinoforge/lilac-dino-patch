@@ -129,6 +129,24 @@ pub struct ModuleArtifact {
     pub files: BTreeMap<String, Vec<u8>>,
 }
 
+/// A module-owned regular resource beneath the supported unpacked-resource
+/// root. The transaction layer validates paths, source hashes, backups and
+/// recovery before any bytes are installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExternalResourceAction {
+    Add,
+    Replace,
+    Remove,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalResourceMutation {
+    pub relative_path: String,
+    pub action: ExternalResourceAction,
+    pub expected_original_sha256: Option<String>,
+    pub replacement: Option<Vec<u8>>,
+}
+
 impl ModuleArtifact {
     pub fn sha256(&self) -> String {
         format!("{:X}", Sha256::digest(self.canonical_bytes()))
@@ -269,6 +287,12 @@ pub trait PatchModule: Send + Sync {
     fn composable_file_scope(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Optional regular files managed in the same transaction as the
+    /// module's ASAR changes. The transaction layer validates the supported
+    /// root and checks the declaration against any previously applied plan.
+    fn external_resource_mutations(&self) -> Vec<ExternalResourceMutation> {
+        Vec::new()
+    }
     /// Inspects the official source before planning. A default module does not
     /// infer a defect from an unknown structure.
     fn inspect_source(&self, _source: &ModuleArtifact) -> ModuleEvidence {
@@ -395,6 +419,23 @@ impl<'a> ModuleRegistry<'a> {
 
     pub fn registered_ids(&self) -> BTreeSet<String> {
         self.modules.keys().cloned().collect()
+    }
+
+    /// Collects external resource declarations only from modules that survived
+    /// dependency expansion and official-solution exclusion in `prepare`.
+    pub fn external_resource_mutations_for(
+        &self,
+        active_module_ids: &[String],
+    ) -> Result<Vec<ExternalResourceMutation>, ModuleError> {
+        let mut mutations = Vec::new();
+        for id in active_module_ids {
+            let module = self
+                .modules
+                .get(id)
+                .ok_or_else(|| ModuleError::UnknownModule(id.clone()))?;
+            mutations.extend(module.external_resource_mutations());
+        }
+        Ok(mutations)
     }
 
     /// Returns the exact ASAR paths that must be loaded from the official

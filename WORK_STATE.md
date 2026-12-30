@@ -1564,3 +1564,11 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **집중 검사 — PASS:** Adult Catalog `node --test` 48건(47 pass, 1 기존 ASAR 입력 의존 skip, 0 fail), 이어보기/기록 후보 `node --test` 8/8, 변경 검사 파일 `node --check`, 요청 파일 `git diff --check` 통과. Rust focused test는 실행 시작 전 공용 target `.cargo-build-lock` open `Access denied (os error 5)`로 BLOCKED이며 잠금/ACL/target 우회는 하지 않았다. Rust 변경은 compile 미확인이다.
 - **패키지/실화면 — NOT_TESTED:** 이번 변경을 포함한 ASAR 생성·설치·복원 및 실제 Electron 화면은 검증하지 않았다. Patch 01/02 알고리즘은 새 결함 근거가 없어 변경하지 않았다.
 - **Git/보호:** 요청 변경만 게시 범위로 분리한다. 기존 unrelated 파일 7개, 실제 설치본·사용자 프로필·v0.2.3 산출물은 보존한다.
+
+## 2026-12-30 ASAR + unpacked 리소스 공통 트랜잭션
+
+- **Patch 03 엔진 — PARTIAL (소스 통합):** `PatchModule::external_resource_mutations()`와 registry 수집 경로를 추가했다. 준비 단계에서 공식 해결로 제외되지 않은 실제 활성 모듈의 선언만 `GeneratedPatchPlan`에 모으고, manager의 기존 적용 경로에서 `resources/app.asar.unpacked` 일반 파일 Add/Replace/Remove를 ASAR와 같은 pending journal·백업·복구 트랜잭션으로 실행한다. 이전 external ledger의 결과 SHA와 현재 파일을 대조하므로 사용자 변경은 전환·제거 중 덮어쓰지 않는다. 파일별 24 MiB, 거래 합계 64 MiB, 최대 128개 제한 및 기존 폴더만 허용 정책을 유지한다.
+- **복구 검사 — PASS:** `mixed_asar_external_resources_recover_apply_and_restore_without_overwriting_user_edits` 1/1. 실제 active module 선언이 계획에 들어오는지, 파일 하나 변경 직후 중단, 외부 파일 적용 후 중단, ASAR 교체 후 중단, 복구, 다른 Patch 03 모듈로 전환해 이전 모듈 리소스 원복, 사용자 수정 보호, 전체 원본 ASAR·리소스·프로필 sentinel 복원을 확인했다. `external_resource_plan_hashes_add_replace_remove_and_preserves_asar_ledger_scope` 및 `external_resource_plan_rejects_traversal_aliases_collisions_and_stale_sources` 각 1/1.
+- **범위/제한 — PARTIAL:** 지원 root는 기존 `resources/app.asar.unpacked`뿐이고 부모 디렉터리는 미리 있어야 한다. 네이티브 모듈·DLL·사용자 데이터 이전은 지원하지 않는다. Windows 디렉터리 링크 생성은 이 실행에서 검사하지 않았다. 테스트용 registry에서 공통 경로를 검증했으며 운영 Patch 03 registry는 계속 비어 있다. 모듈 등록·공식 앱 적용 가능 판정·일반 설치 승격은 하지 않았다.
+- **검사/화면 — NOT_TESTED:** 변경 뒤 native manager test target 컴파일 및 집중 회귀는 통과했다. 전체 test suite, 최신 ASAR 생성, 실제 설치 적용, LilacAnime/Manager GUI 및 Electron 화면은 확인하지 않았다. 테스트 빌드는 기존 경고 128개를 출력했다.
+- **Git/보호:** `git diff --check` 통과. 실제 설치본·사용자 프로필·v0.2.3 산출물은 건드리지 않았다. unrelated build script 2개와 workflow·companion·verification·vendor script·legacy Cargo.lock 5개를 그대로 보존한다.

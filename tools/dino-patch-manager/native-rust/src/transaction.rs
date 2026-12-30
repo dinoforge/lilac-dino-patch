@@ -5,7 +5,8 @@
 use crate::asar::{self, Archive};
 use crate::patch_set::{self, PatchId, PatchRevision, PatchSelection, PatchSet};
 use crate::patch03_registry::{
-    self, ModuleArtifact, ModuleEvidence, ModuleLedger, ModuleRegistry,
+    self, ExternalResourceAction, ExternalResourceMutation, ModuleArtifact, ModuleEvidence,
+    ModuleLedger, ModuleRegistry,
 };
 use crate::{fail, Result};
 use chrono::Utc;
@@ -30,10 +31,32 @@ const SQLITE_MAIN: &[u8] = include_bytes!("../../../../patches/patch03/dino-work
 const PATCH_VERSION: &str = "1.0.0";
 #[cfg(test)]
 static FAIL_NEXT_AFTER_ASAR_SWAP: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static FAIL_NEXT_AFTER_EXTERNAL_RECONCILE: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static FAIL_NEXT_AFTER_EXTERNAL_FILE_MUTATION: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
 fn inject_failure_after_next_asar_swap() {
     FAIL_NEXT_AFTER_ASAR_SWAP.store(true, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+fn inject_failure_after_next_external_reconcile() {
+    FAIL_NEXT_AFTER_EXTERNAL_RECONCILE.store(true, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+fn inject_failure_after_next_external_file_mutation() {
+    FAIL_NEXT_AFTER_EXTERNAL_FILE_MUTATION.store(true, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+fn fail_after_external_file_mutation_if_requested() -> Result<()> {
+    if FAIL_NEXT_AFTER_EXTERNAL_FILE_MUTATION.swap(false, Ordering::SeqCst) {
+        return Err(fail("검사 전용 외부 파일 부분 변경 직후 작업 중단 주입"));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -88,6 +111,7 @@ struct GeneratedPatchPlan {
     source_module_ledger: Option<Value>,
     module_file_paths: BTreeSet<String>,
     excluded_module_ids: Vec<String>,
+    external_mutations: Vec<ExternalResourceMutation>,
     /// Planned unpacked resources remain separate from the installed-ASAR
     /// ledger until the mixed-file journal and recovery path can commit them
     /// atomically. Normal installed transactions leave this empty.
@@ -96,13 +120,6 @@ struct GeneratedPatchPlan {
 
 const EXTERNAL_RESOURCE_ROOT: &str = "resources/app.asar.unpacked";
 const MAX_EXTERNAL_RESOURCE_BYTES: usize = 24 * 1024 * 1024;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ExternalResourceAction {
-    Add,
-    Replace,
-    Remove,
-}
 
 impl ExternalResourceAction {
     fn code(self) -> &'static str {
@@ -117,14 +134,6 @@ impl ExternalResourceAction {
 /// A request is relative to app.asar.unpacked. Add requires an absent target;
 /// replace/remove require an exact source SHA so a changed upstream file is
 /// rejected before any transaction can stage it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ExternalResourceMutation {
-    relative_path: String,
-    action: ExternalResourceAction,
-    expected_original_sha256: Option<String>,
-    replacement: Option<Vec<u8>>,
-}
-
 /// Persistable per-file facts. This is intentionally a sibling of the legacy
 /// Patch 03 ASAR module ledger: it does not reinterpret or rewrite that schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -510,8 +519,9 @@ fn dynamic_record_composition(state: &Value) -> Result<PatchSet> {
     if !is_dynamic_record(state) || state["patchVersion"] != PATCH_VERSION {
         return Err(fail("구조 검증 상태 기록의 엔진 버전을 확인할 수 없습니다."));
     }
-    let version = state["version"].as_str().filter(|value| !value.is_empty() && value.len() <= 48)
-        .ok_or_else(|| fail("구조 검증 상태 기록의 앱 버전이 올바르지 않습니다."))?;
+    if state["version"].as_str().is_none_or(|value| value.is_empty() || value.len() > 48) {
+        return Err(fail("구조 검증 상태 기록의 앱 버전이 올바르지 않습니다."));
+    }
     let set = PatchSet::parse_id(state["compositionId"].as_str()
         .ok_or_else(|| fail("구조 검증 상태 기록의 조합이 없습니다."))?).map_err(fail)?;
     let original = state["originalSha256"].as_str().ok_or_else(|| fail("구조 검증 원본 SHA-256이 없습니다."))?;
@@ -552,19 +562,38 @@ fn dynamic_record_composition(state: &Value) -> Result<PatchSet> {
     if removed.iter().any(|path| !files.contains_key(path)) {
         return Err(fail("구조 검증 삭제 파일과 변경 지문 목록이 일치하지 않습니다."));
     }
-    let source_module_ledger = source_module_ledger_from_state(state)?;
     if module_ledger.as_ref().is_some_and(|ledger|
         officially_solved.iter().any(|id| ledger.records.contains_key(id))) {
         return Err(fail("실행 중인 요청 모듈과 공식 해결 모듈 기록이 겹칩니다."));
     }
-    let expected_id = structural_revision_id(
-        set, version, original, &files, module_ledger.as_ref(), source_module_ledger.as_ref(),
-        &officially_solved,
-    );
+    let expected_id = dynamic_revision_id_from_state(state)?;
     if state["revisionId"].as_str() != Some(expected_id.as_str()) {
         return Err(fail("구조 검증 개정판 ID와 원본·변경 파일 지문이 일치하지 않습니다."));
     }
     Ok(set)
+}
+
+fn dynamic_revision_id_from_state(state: &Value) -> Result<String> {
+    let version = state["version"].as_str().ok_or_else(|| fail("구조 검증 상태 기록의 앱 버전이 없습니다."))?;
+    let original = state["originalSha256"].as_str().ok_or_else(|| fail("구조 검증 원본 SHA-256이 없습니다."))?;
+    let set = PatchSet::parse_id(state["compositionId"].as_str()
+        .ok_or_else(|| fail("구조 검증 상태 기록의 조합이 없습니다."))?).map_err(fail)?;
+    let files = dynamic_changed_file_hashes(state)?;
+    let modules = module_ledger_from_state(state)?;
+    let source_modules = source_module_ledger_from_state(state)?;
+    let solved = dynamic_officially_solved_modules(state)?;
+    let base = structural_revision_id(
+        set, version, original, &files, modules.as_ref(), source_modules.as_ref(), &solved,
+    );
+    let external = external_plan_from_state(Some(state))?;
+    Ok(if external.entries.is_empty() { base } else { mixed_plan_revision_id(&base, &external) })
+}
+
+fn refresh_dynamic_revision_id(state: &mut Value) -> Result<()> {
+    if is_dynamic_record(state) {
+        state["revisionId"] = json!(dynamic_revision_id_from_state(state)?);
+    }
+    Ok(())
 }
 
 fn recorded_composition(state: &Value) -> Result<Option<PatchSet>> {
@@ -730,6 +759,14 @@ fn external_resource_target(root: &Path, relative_path: &str) -> Result<(PathBuf
     Ok((target, exists))
 }
 
+fn external_resource_sha256(path: &Path) -> Result<String> {
+    let metadata = asar::file_only(path)?;
+    if metadata.len() > MAX_EXTERNAL_RESOURCE_BYTES as u64 {
+        return Err(fail("외부 리소스가 파일 크기 제한을 초과했습니다."));
+    }
+    sha(path)
+}
+
 fn external_backup_relative_path(relative_path: &str, original_sha256: &str) -> String {
     let path_hash = format!("{:X}", Sha256::digest(relative_path.as_bytes()));
     format!("external-files/{}-{}.bak", &path_hash[..24], original_sha256)
@@ -739,10 +776,22 @@ fn prepare_external_resource_plan(
     root: &Path,
     mutations: &[ExternalResourceMutation],
 ) -> Result<ExternalResourcePlan> {
+    prepare_external_resource_plan_with_previous(root, mutations, None)
+}
+
+fn prepare_external_resource_plan_with_previous(
+    root: &Path,
+    mutations: &[ExternalResourceMutation],
+    previous_state: Option<&Value>,
+) -> Result<ExternalResourcePlan> {
     let mut plan = ExternalResourcePlan {
         root_relative_path: EXTERNAL_RESOURCE_ROOT.into(),
         ..ExternalResourcePlan::default()
     };
+    let previous = external_plan_from_state(previous_state)?;
+    let previous_by_path = previous.entries.iter()
+        .map(|entry| (entry.relative_path.as_str(), entry))
+        .collect::<BTreeMap<_, _>>();
     let mut seen_paths = BTreeSet::new();
     for mutation in mutations {
         let components = validate_external_relative_path(&mutation.relative_path)?;
@@ -752,18 +801,27 @@ fn prepare_external_resource_plan(
             return Err(fail(format!("외부 리소스 대상이 중복되거나 대소문자만 다릅니다: {relative_path}")));
         }
         let (target, exists) = external_resource_target(root, &relative_path)?;
-        let original_sha256 = if exists {
+        let current_sha256 = if exists {
             let metadata = asar::file_only(&target)?;
             if metadata.len() > MAX_EXTERNAL_RESOURCE_BYTES as u64 {
                 return Err(fail(format!("외부 리소스가 계획 크기 제한을 초과했습니다: {relative_path}")));
             }
-            Some(sha(&target)?)
+            Some(external_resource_sha256(&target)?)
         } else {
             None
         };
+        let previous_entry = previous_by_path.get(relative_path.as_str()).copied();
+        if let Some(previous_entry) = previous_entry {
+            if current_sha256.as_deref() != previous_entry.result_sha256.as_deref() {
+                return Err(fail(format!("외부 리소스가 이전 적용 ledger와 달라 모듈 전환을 거부했습니다: {relative_path}")));
+            }
+        }
+        let original_sha256 = previous_entry
+            .map(|entry| entry.original_sha256.clone())
+            .unwrap_or(current_sha256);
         match mutation.action {
             ExternalResourceAction::Add => {
-                if mutation.expected_original_sha256.is_some() || exists || mutation.replacement.is_none() {
+                if mutation.expected_original_sha256.is_some() || original_sha256.is_some() || mutation.replacement.is_none() {
                     return Err(fail(format!("새 외부 리소스의 원본 상태가 추가 조건과 다릅니다: {relative_path}")));
                 }
             }
@@ -771,7 +829,7 @@ fn prepare_external_resource_plan(
                 let expected = mutation.expected_original_sha256.as_deref()
                     .filter(|value| valid_sha256(value))
                     .ok_or_else(|| fail(format!("외부 리소스 원본 SHA-256이 없거나 잘못됐습니다: {relative_path}")))?;
-                if !exists || original_sha256.as_deref().is_none_or(|actual| !actual.eq_ignore_ascii_case(expected)) {
+                if original_sha256.as_deref().is_none_or(|actual| !actual.eq_ignore_ascii_case(expected)) {
                     return Err(fail(format!("외부 리소스 원본이 예상 SHA-256과 다릅니다: {relative_path}")));
                 }
                 if (mutation.action == ExternalResourceAction::Replace) != mutation.replacement.is_some() {
@@ -825,12 +883,656 @@ fn attach_external_resource_plan(
     if resources.entries.is_empty() {
         return Ok(());
     }
+    plan.revision_id = mixed_plan_revision_id(&plan.revision_id, &resources);
+    plan.external_resources = resources;
+    Ok(())
+}
+
+fn attach_registered_external_resources(
+    root: &Path,
+    previous_state: Option<&Value>,
+    plan: &mut GeneratedPatchPlan,
+) -> Result<()> {
+    let resources = prepare_external_resource_plan_with_previous(
+        root,
+        &plan.external_mutations,
+        previous_state,
+    )?;
+    attach_external_resource_plan(plan, resources)
+}
+
+fn mixed_plan_revision_id(base_revision_id: &str, resources: &ExternalResourcePlan) -> String {
     let mut revision = Sha256::new();
     revision.update(b"dino-patch03-mixed-plan-v1\0");
-    revision.update(plan.revision_id.as_bytes());
+    revision.update(base_revision_id.as_bytes());
     revision.update(resources.plan_sha256.as_bytes());
-    plan.revision_id = format!("{:X}", revision.finalize());
-    plan.external_resources = resources;
+    format!("{:X}", revision.finalize())
+}
+
+fn attach_state_external_resources(plan: &mut GeneratedPatchPlan, state: &Value) -> Result<()> {
+    let resources = external_plan_from_state(Some(state))?;
+    if !resources.entries.is_empty() { attach_external_resource_plan(plan, resources)?; }
+    Ok(())
+}
+
+const EXTERNAL_TRANSACTION_NAMESPACE: &str = "dino-patch03-external-transaction-v1";
+const MAX_EXTERNAL_TRANSACTION_FILES: usize = 128;
+const MAX_EXTERNAL_TRANSACTION_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExternalTransactionFile {
+    relative_path: String,
+    before_sha256: Option<String>,
+    after_sha256: Option<String>,
+    before_stage: Option<String>,
+    after_stage: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExternalTransactionJournal {
+    transaction_id: String,
+    before_plan: ExternalResourcePlan,
+    after_plan: ExternalResourcePlan,
+    files: Vec<ExternalTransactionFile>,
+}
+
+#[derive(Clone, Debug)]
+enum ExternalStageSource {
+    File(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+#[derive(Clone, Debug)]
+struct PreparedExternalTransaction {
+    journal: ExternalTransactionJournal,
+    before_sources: BTreeMap<String, PathBuf>,
+    after_sources: BTreeMap<String, ExternalStageSource>,
+    backup_sources: BTreeMap<String, (PathBuf, String)>,
+}
+
+impl ExternalTransactionJournal {
+    fn to_json(&self) -> Value {
+        json!({
+            "namespace": EXTERNAL_TRANSACTION_NAMESPACE,
+            "schemaVersion": 1,
+            "transactionId": self.transaction_id,
+            "rootRelativePath": EXTERNAL_RESOURCE_ROOT,
+            "beforePlan": self.before_plan.ledger_json(),
+            "afterPlan": self.after_plan.ledger_json(),
+            "files": self.files.iter().map(|file| json!({
+                "path": file.relative_path,
+                "beforeSha256": file.before_sha256,
+                "afterSha256": file.after_sha256,
+                "beforeStage": file.before_stage,
+                "afterStage": file.after_stage,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    fn from_json(value: &Value) -> Result<Self> {
+        if value["namespace"].as_str() != Some(EXTERNAL_TRANSACTION_NAMESPACE)
+            || value["schemaVersion"].as_u64() != Some(1)
+            || value["rootRelativePath"].as_str() != Some(EXTERNAL_RESOURCE_ROOT)
+        {
+            return Err(fail("외부 리소스 저널 표식이나 버전이 올바르지 않습니다."));
+        }
+        let transaction_id = value["transactionId"].as_str().unwrap_or_default();
+        if transaction_id.len() != 24
+            || !transaction_id.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_lowercase())
+        {
+            return Err(fail("외부 리소스 거래 ID 형식이 올바르지 않습니다."));
+        }
+        let before_plan = external_plan_from_ledger(value.get("beforePlan"))?;
+        let after_plan = external_plan_from_ledger(value.get("afterPlan"))?;
+        let rows = value["files"].as_array().ok_or_else(|| fail("외부 리소스 저널 파일 목록이 없습니다."))?;
+        if rows.len() > MAX_EXTERNAL_TRANSACTION_FILES {
+            return Err(fail("외부 리소스 저널 파일 수가 제한을 초과했습니다."));
+        }
+        let mut files = Vec::with_capacity(rows.len());
+        let mut seen = BTreeSet::new();
+        for row in rows {
+            let path = row["path"].as_str().ok_or_else(|| fail("외부 리소스 저널 경로가 없습니다."))?;
+            if validate_external_relative_path(path)?.join("/") != path || !seen.insert(path.to_lowercase()) {
+                return Err(fail("외부 리소스 저널 경로가 중복되거나 정규화되지 않았습니다."));
+            }
+            let before = optional_external_sha(&row["beforeSha256"])?;
+            let after = optional_external_sha(&row["afterSha256"])?;
+            if before.is_none() && after.is_none() {
+                return Err(fail("변경 전후 모두 없는 외부 파일 항목입니다."));
+            }
+            let before_stage = external_journal_stage(&row["beforeStage"], before.is_some(), transaction_id, path, "before")?;
+            let after_stage = external_journal_stage(&row["afterStage"], after.is_some(), transaction_id, path, "after")?;
+            files.push(ExternalTransactionFile {
+                relative_path: path.into(),
+                before_sha256: before,
+                after_sha256: after,
+                before_stage,
+                after_stage,
+            });
+        }
+        files.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+        let journal = Self { transaction_id: transaction_id.into(), before_plan, after_plan, files };
+        journal.validate_consistency()?;
+        Ok(journal)
+    }
+
+    fn validate_consistency(&self) -> Result<()> {
+        if self.files.len() > MAX_EXTERNAL_TRANSACTION_FILES {
+            return Err(fail("외부 리소스 저널 파일 수가 제한을 초과했습니다."));
+        }
+        let before = self.before_plan.entries.iter().map(|entry| (entry.relative_path.as_str(), entry)).collect::<BTreeMap<_, _>>();
+        let after = self.after_plan.entries.iter().map(|entry| (entry.relative_path.as_str(), entry)).collect::<BTreeMap<_, _>>();
+        let expected_paths = before.keys().chain(after.keys()).map(|path| (*path).to_owned()).collect::<BTreeSet<_>>();
+        let actual_paths = self.files.iter().map(|file| file.relative_path.clone()).collect::<BTreeSet<_>>();
+        if expected_paths != actual_paths { return Err(fail("외부 리소스 저널 파일 범위가 이전·대상 ledger와 다릅니다.")); }
+        for file in &self.files {
+            let old = before.get(file.relative_path.as_str()).copied();
+            let new = after.get(file.relative_path.as_str()).copied();
+            let expected_before = match old {
+                Some(entry) => entry.result_sha256.as_deref(),
+                None => new.and_then(|entry| entry.original_sha256.as_deref()),
+            };
+            let expected_after = match new {
+                Some(entry) => entry.result_sha256.as_deref(),
+                None => old.and_then(|entry| entry.original_sha256.as_deref()),
+            };
+            if file.before_sha256.as_deref() != expected_before || file.after_sha256.as_deref() != expected_after {
+                return Err(fail("외부 리소스 저널 해시가 이전·대상 ledger와 다릅니다."));
+            }
+            if let (Some(old), Some(new)) = (old, new) {
+                if old.original_sha256 != new.original_sha256 {
+                    return Err(fail("외부 리소스 전환에서 원본 기준 SHA-256이 달라졌습니다."));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn optional_external_sha(value: &Value) -> Result<Option<String>> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(text) if valid_sha256(text.as_str()) && text.as_str() == text.to_ascii_uppercase() => Ok(Some(text.clone())),
+        _ => Err(fail("외부 리소스 SHA-256 형식이 올바르지 않습니다.")),
+    }
+}
+
+fn external_plan_digest(entries: &[ExternalResourceLedgerEntry]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"dino-patch03-external-resource-plan-v1\0");
+    digest.update(EXTERNAL_RESOURCE_ROOT.as_bytes());
+    for entry in entries {
+        digest.update(entry.relative_path.as_bytes());
+        digest.update([0]);
+        digest.update(entry.action.code().as_bytes());
+        digest.update([0]);
+        digest.update(entry.original_sha256.as_deref().unwrap_or("-").as_bytes());
+        digest.update([0]);
+        digest.update(entry.result_sha256.as_deref().unwrap_or("-").as_bytes());
+        digest.update([0xFF]);
+    }
+    format!("{:X}", digest.finalize())
+}
+
+fn empty_external_plan() -> ExternalResourcePlan {
+    ExternalResourcePlan {
+        root_relative_path: EXTERNAL_RESOURCE_ROOT.into(),
+        entries: Vec::new(),
+        replacements: BTreeMap::new(),
+        plan_sha256: external_plan_digest(&[]),
+    }
+}
+
+fn external_plan_from_ledger(value: Option<&Value>) -> Result<ExternalResourcePlan> {
+    let Some(value) = value else { return Ok(empty_external_plan()); };
+    if value.is_null() { return Ok(empty_external_plan()); }
+    if value["namespace"].as_str() != Some("dino-patch03-external-resources-v1")
+        || value["schemaVersion"].as_u64() != Some(1)
+        || value["rootRelativePath"].as_str() != Some(EXTERNAL_RESOURCE_ROOT)
+    {
+        return Err(fail("저장된 외부 리소스 ledger 표식이 올바르지 않습니다."));
+    }
+    let rows = value["files"].as_array().ok_or_else(|| fail("외부 리소스 ledger 파일 목록이 없습니다."))?;
+    if rows.len() > MAX_EXTERNAL_TRANSACTION_FILES { return Err(fail("외부 리소스 ledger 파일 수가 제한을 초과했습니다.")); }
+    let mut plan = empty_external_plan();
+    let mut seen = BTreeSet::new();
+    for row in rows {
+        let path = row["path"].as_str().ok_or_else(|| fail("외부 리소스 ledger 경로가 없습니다."))?;
+        if validate_external_relative_path(path)?.join("/") != path || !seen.insert(path.to_lowercase()) {
+            return Err(fail("외부 리소스 ledger 경로가 중복되거나 정규화되지 않았습니다."));
+        }
+        let action = match row["action"].as_str() {
+            Some("ADD") => ExternalResourceAction::Add,
+            Some("REPLACE") => ExternalResourceAction::Replace,
+            Some("REMOVE") => ExternalResourceAction::Remove,
+            _ => return Err(fail("외부 리소스 ledger 작업 형식이 올바르지 않습니다.")),
+        };
+        let original = optional_external_sha(&row["originalSha256"])?;
+        let result = optional_external_sha(&row["resultSha256"])?;
+        let backup = row["backupRelativePath"].as_str().map(str::to_owned);
+        match action {
+            ExternalResourceAction::Add if original.is_none() && result.is_some() && backup.is_none() => {}
+            ExternalResourceAction::Replace if original.is_some() && result.is_some() => {}
+            ExternalResourceAction::Remove if original.is_some() && result.is_none() => {}
+            _ => return Err(fail("외부 리소스 ledger 작업과 해시 상태가 맞지 않습니다.")),
+        }
+        if let Some(original_sha) = original.as_deref() {
+            if backup.as_deref() != Some(external_backup_relative_path(path, original_sha).as_str()) {
+                return Err(fail("외부 리소스 ledger 백업 경로가 원본 해시와 다릅니다."));
+            }
+        }
+        plan.entries.push(ExternalResourceLedgerEntry {
+            relative_path: path.into(), action, original_sha256: original,
+            result_sha256: result, backup_relative_path: backup,
+        });
+    }
+    plan.entries.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    plan.plan_sha256 = external_plan_digest(&plan.entries);
+    if value["planSha256"].as_str() != Some(plan.plan_sha256.as_str()) {
+        return Err(fail("외부 리소스 ledger 계획 지문이 일치하지 않습니다."));
+    }
+    Ok(plan)
+}
+
+fn external_plan_from_state(state: Option<&Value>) -> Result<ExternalResourcePlan> {
+    external_plan_from_ledger(state.and_then(|value| value.get("externalResources")))
+}
+
+fn external_stage_relative_path(transaction_id: &str, relative_path: &str, side: &str) -> String {
+    let path_hash = format!("{:X}", Sha256::digest(relative_path.as_bytes()));
+    format!("external-stages/{transaction_id}-{}-{side}.stage", &path_hash[..24])
+}
+
+fn external_journal_stage(value: &Value, required: bool, transaction_id: &str, relative_path: &str, side: &str) -> Result<Option<String>> {
+    let expected = required.then(|| external_stage_relative_path(transaction_id, relative_path, side));
+    let actual = match value {
+        Value::Null => None,
+        Value::String(text) => Some(text.as_str()),
+        _ => return Err(fail("외부 리소스 journal stage 경로 형식이 올바르지 않습니다.")),
+    };
+    if actual != expected.as_deref() {
+        return Err(fail("외부 리소스 journal stage 경로가 transaction ID와 다릅니다."));
+    }
+    Ok(expected)
+}
+
+fn external_state_file(data_root: &Path, relative_path: &str, create_parent: bool) -> Result<PathBuf> {
+    let components = validate_external_relative_path(relative_path)?;
+    let canonical_root = fs::canonicalize(data_root)?;
+    let mut target = canonical_root.clone();
+    for (index, component) in components.iter().enumerate() {
+        target.push(*component);
+        let final_component = index + 1 == components.len();
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) if metadata_is_reparse(&metadata) => return Err(fail("외부 리소스 상태 경로에 링크 또는 reparse point가 있습니다.")),
+            Ok(metadata) if final_component && metadata.is_file() => {}
+            Ok(metadata) if !final_component && metadata.is_dir() => {}
+            Ok(_) => return Err(fail("외부 리소스 상태 경로의 파일 유형이 올바르지 않습니다.")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && final_component => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && create_parent => {
+                fs::create_dir(&target)?;
+                asar::dir_only(&target)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(fail("외부 리소스 상태 부모 폴더가 없습니다.")),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let parent = target.parent().ok_or_else(|| fail("외부 리소스 상태 파일 부모가 없습니다."))?;
+    if !fs::canonicalize(parent)?.starts_with(&canonical_root) {
+        return Err(fail("외부 리소스 상태 경로가 관리 폴더 밖을 가리킵니다."));
+    }
+    Ok(target)
+}
+
+fn existing_external_state_file(data_root: &Path, relative_path: &str) -> Result<Option<PathBuf>> {
+    let components = validate_external_relative_path(relative_path)?;
+    let canonical_root = fs::canonicalize(data_root)?;
+    let mut target = canonical_root.clone();
+    for (index, component) in components.iter().enumerate() {
+        target.push(*component);
+        let final_component = index + 1 == components.len();
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) if metadata_is_reparse(&metadata) => return Err(fail("외부 리소스 상태 경로에 링크 또는 reparse point가 있습니다.")),
+            Ok(metadata) if final_component && metadata.is_file() => {}
+            Ok(metadata) if !final_component && metadata.is_dir() => {}
+            Ok(_) => return Err(fail("외부 리소스 상태 경로의 파일 유형이 올바르지 않습니다.")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let parent = target.parent().ok_or_else(|| fail("외부 리소스 상태 파일 부모가 없습니다."))?;
+    if !fs::canonicalize(parent)?.starts_with(&canonical_root) {
+        return Err(fail("외부 리소스 상태 경로가 관리 폴더 밖을 가리킵니다."));
+    }
+    Ok(Some(target))
+}
+
+fn prepare_external_transaction(
+    root: &Path,
+    data_root: &Path,
+    previous_state: Option<&Value>,
+    target_plan: &ExternalResourcePlan,
+) -> Result<PreparedExternalTransaction> {
+    let before_plan = external_plan_from_state(previous_state)?;
+    let after_plan = if target_plan.entries.is_empty() { empty_external_plan() } else { target_plan.clone() };
+    if !after_plan.entries.is_empty() && (after_plan.root_relative_path != EXTERNAL_RESOURCE_ROOT
+        || external_plan_digest(&after_plan.entries) != after_plan.plan_sha256) {
+        return Err(fail("대상 외부 리소스 계획이 검증된 root 또는 지문과 다릅니다."));
+    }
+    let old = before_plan.entries.iter().map(|entry| (entry.relative_path.as_str(), entry)).collect::<BTreeMap<_, _>>();
+    let new = after_plan.entries.iter().map(|entry| (entry.relative_path.as_str(), entry)).collect::<BTreeMap<_, _>>();
+    let paths = old.keys().chain(new.keys()).map(|path| (*path).to_owned()).collect::<BTreeSet<_>>();
+    if paths.len() > MAX_EXTERNAL_TRANSACTION_FILES { return Err(fail("외부 리소스 거래 파일 수가 제한을 초과했습니다.")); }
+    let now = Utc::now().timestamp_nanos_opt().unwrap_or_default().to_string();
+    let seed = format!("{now}:{}:{}", before_plan.plan_sha256, after_plan.plan_sha256);
+    let transaction_id = format!("{:X}", Sha256::digest(seed.as_bytes()))[..24].to_owned();
+    let mut files = Vec::with_capacity(paths.len());
+    let mut before_sources = BTreeMap::new();
+    let mut after_sources = BTreeMap::new();
+    let mut backup_sources = BTreeMap::new();
+    let mut total_bytes = 0u64;
+    for path in paths {
+        let (target, exists) = external_resource_target(root, &path)?;
+        let current_sha = if exists { Some(external_resource_sha256(&target)?) } else { None };
+        let old_entry = old.get(path.as_str()).copied();
+        let new_entry = new.get(path.as_str()).copied();
+        let expected_before = match old_entry {
+            Some(entry) => entry.result_sha256.as_deref(),
+            None => new_entry.and_then(|entry| entry.original_sha256.as_deref()),
+        };
+        let expected_after = match new_entry {
+            Some(entry) => entry.result_sha256.as_deref(),
+            None => old_entry.and_then(|entry| entry.original_sha256.as_deref()),
+        };
+        if current_sha.as_deref() != expected_before {
+            return Err(fail(format!("외부 리소스가 현재 ledger 또는 새 계획과 달라 전환을 거부했습니다: {path}")));
+        }
+        if let (Some(old_entry), Some(new_entry)) = (old_entry, new_entry) {
+            if old_entry.original_sha256 != new_entry.original_sha256 {
+                return Err(fail(format!("외부 리소스 전환의 원본 기준이 달라졌습니다: {path}")));
+            }
+        }
+
+        let mut after_source = None;
+        if let Some(entry) = new_entry {
+            if let Some(original_sha) = entry.original_sha256.as_deref() {
+                let backup_relative = entry.backup_relative_path.as_deref()
+                    .ok_or_else(|| fail(format!("외부 리소스 원본 백업 경로가 없습니다: {path}")))?;
+                let backup = external_state_file(data_root, backup_relative, true)?;
+                if old_entry.is_some() {
+                    if !entry_exists(&backup)? || external_resource_sha256(&backup)? != original_sha {
+                        return Err(fail(format!("기존 외부 리소스 원본 백업을 검증하지 못했습니다: {path}")));
+                    }
+                } else {
+                    backup_sources.insert(backup_relative.into(), (target.clone(), original_sha.into()));
+                }
+            }
+            if let Some(result_sha) = entry.result_sha256.as_deref() {
+                let bytes = after_plan.replacements.get(&path)
+                    .ok_or_else(|| fail(format!("새 외부 리소스 결과 바이트가 계획에 없습니다: {path}")))?;
+                if format!("{:X}", Sha256::digest(bytes)) != result_sha {
+                    return Err(fail(format!("외부 리소스 결과 SHA-256이 계획과 다릅니다: {path}")));
+                }
+                total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                after_source = Some(ExternalStageSource::Bytes(bytes.clone()));
+            }
+        } else if let Some(entry) = old_entry {
+            if let (Some(original_sha), Some(backup_relative)) = (entry.original_sha256.as_deref(), entry.backup_relative_path.as_deref()) {
+                let backup = existing_external_state_file(data_root, backup_relative)?
+                    .ok_or_else(|| fail(format!("외부 리소스 원본 백업이 없습니다: {path}")))?;
+                if external_resource_sha256(&backup)? != original_sha {
+                    return Err(fail(format!("외부 리소스 이전 원본 백업 SHA-256이 다릅니다: {path}")));
+                }
+                total_bytes = total_bytes.saturating_add(fs::metadata(&backup)?.len());
+                after_source = Some(ExternalStageSource::File(backup));
+            }
+        }
+        if exists {
+            total_bytes = total_bytes.saturating_add(fs::metadata(&target)?.len());
+            before_sources.insert(path.clone(), target);
+        }
+        if total_bytes > MAX_EXTERNAL_TRANSACTION_BYTES {
+            return Err(fail("외부 리소스 거래 전체 크기가 제한을 초과했습니다."));
+        }
+        if let Some(source) = after_source { after_sources.insert(path.clone(), source); }
+        files.push(ExternalTransactionFile {
+            relative_path: path.clone(),
+            before_sha256: current_sha,
+            after_sha256: expected_after.map(str::to_owned),
+            before_stage: expected_before.map(|_| external_stage_relative_path(&transaction_id, &path, "before")),
+            after_stage: expected_after.map(|_| external_stage_relative_path(&transaction_id, &path, "after")),
+        });
+    }
+    let journal = ExternalTransactionJournal { transaction_id, before_plan, after_plan, files };
+    journal.validate_consistency()?;
+    Ok(PreparedExternalTransaction { journal, before_sources, after_sources, backup_sources })
+}
+
+fn materialize_external_transaction(root: &Path, data_root: &Path, prepared: &PreparedExternalTransaction) -> Result<()> {
+    for (relative, (source, expected)) in &prepared.backup_sources {
+        let backup = external_state_file(data_root, relative, true)?;
+        if entry_exists(&backup)? {
+            if external_resource_sha256(&backup)? != *expected { return Err(fail("기존 외부 파일 백업이 다른 SHA-256을 가집니다.")); }
+        } else {
+            if external_resource_sha256(source)? != *expected { return Err(fail("외부 파일 백업 직전 원본 SHA-256이 바뀌었습니다.")); }
+            copy_new(source, &backup)?;
+            if external_resource_sha256(&backup)? != *expected { return Err(fail("외부 파일 백업 직후 SHA-256이 다릅니다.")); }
+        }
+    }
+    for file in &prepared.journal.files {
+        let (target, exists) = external_resource_target(root, &file.relative_path)?;
+        let current_sha = if exists { Some(external_resource_sha256(&target)?) } else { None };
+        if current_sha != file.before_sha256 { return Err(fail(format!("외부 파일 stage 준비 직전 원본이 바뀌었습니다: {}", file.relative_path))); }
+        if let (Some(stage), Some(expected)) = (file.before_stage.as_deref(), file.before_sha256.as_deref()) {
+            let source = prepared.before_sources.get(&file.relative_path).ok_or_else(|| fail("외부 파일 변경 전 snapshot source가 없습니다."))?;
+            let destination = external_state_file(data_root, stage, true)?;
+            if entry_exists(&destination)? {
+                if external_resource_sha256(&destination)? != expected { return Err(fail("외부 파일 변경 전 stage SHA-256 충돌입니다.")); }
+            } else {
+                if external_resource_sha256(source)? != expected { return Err(fail("외부 파일 변경 전 source SHA-256이 바뀌었습니다.")); }
+                copy_new(source, &destination)?;
+            }
+        }
+        if let (Some(stage), Some(expected)) = (file.after_stage.as_deref(), file.after_sha256.as_deref()) {
+            let destination = external_state_file(data_root, stage, true)?;
+            if entry_exists(&destination)? {
+                if external_resource_sha256(&destination)? != expected { return Err(fail("외부 파일 변경 후 stage SHA-256 충돌입니다.")); }
+                continue;
+            }
+            match prepared.after_sources.get(&file.relative_path).ok_or_else(|| fail("외부 파일 변경 후 snapshot source가 없습니다."))? {
+                ExternalStageSource::File(source) => copy_new(source, &destination)?,
+                ExternalStageSource::Bytes(bytes) => {
+                    if bytes.len() > MAX_EXTERNAL_RESOURCE_BYTES { return Err(fail("외부 파일 stage가 파일 크기 제한을 초과했습니다.")); }
+                    let mut output = OpenOptions::new().write(true).create_new(true).open(&destination)
+                        .map_err(|error| fail(format!("외부 파일 stage를 새 파일로 만들지 못했습니다: {error}")))?;
+                    output.write_all(bytes)?;
+                    output.sync_all()?;
+                    drop(output);
+                }
+            }
+            if external_resource_sha256(&destination)? != expected { return Err(fail("외부 파일 변경 후 stage SHA-256 검증에 실패했습니다.")); }
+        }
+    }
+    Ok(())
+}
+
+fn external_local_stage_path(root: &Path, relative_path: &str, transaction_id: &str, side: &str) -> Result<PathBuf> {
+    let (target, _) = external_resource_target(root, relative_path)?;
+    let path_hash = format!("{:X}", Sha256::digest(relative_path.as_bytes()));
+    let stage = target.with_file_name(format!(".dino-patch03-{transaction_id}-{}-{side}", &path_hash[..16]));
+    let parent = stage.parent().ok_or_else(|| fail("외부 리소스 임시 파일 부모가 없습니다."))?;
+    let canonical_unpacked = fs::canonicalize(root.join("resources").join("app.asar.unpacked"))?;
+    if !fs::canonicalize(parent)?.starts_with(canonical_unpacked) {
+        return Err(fail("외부 리소스 임시 파일이 app.asar.unpacked 밖으로 나갑니다."));
+    }
+    if let Ok(metadata) = fs::symlink_metadata(&stage) {
+        if metadata_is_reparse(&metadata) || !metadata.is_file() {
+            return Err(fail("외부 리소스 임시 경로가 일반 파일이 아닙니다."));
+        }
+    }
+    Ok(stage)
+}
+
+fn validate_external_transaction(root: &Path, data_root: &Path, journal: &ExternalTransactionJournal) -> Result<()> {
+    journal.validate_consistency()?;
+    for file in &journal.files {
+        let (target, exists) = external_resource_target(root, &file.relative_path)?;
+        let current_sha = if exists { Some(external_resource_sha256(&target)?) } else { None };
+        if current_sha != file.before_sha256 && current_sha != file.after_sha256 {
+            return Err(fail(format!("외부 파일이 pending 저널의 전·후 SHA와 다릅니다: {}", file.relative_path)));
+        }
+        for (relative, expected) in [
+            (file.before_stage.as_deref(), file.before_sha256.as_deref()),
+            (file.after_stage.as_deref(), file.after_sha256.as_deref()),
+        ] {
+            if let (Some(relative), Some(expected)) = (relative, expected) {
+                if let Some(stage) = existing_external_state_file(data_root, relative)? {
+                    if external_resource_sha256(&stage)? != expected { return Err(fail(format!("외부 파일 journal stage 지문이 다릅니다: {}", file.relative_path))); }
+                }
+            }
+        }
+        let local_old = external_local_stage_path(root, &file.relative_path, &journal.transaction_id, "old")?;
+        let local_new = external_local_stage_path(root, &file.relative_path, &journal.transaction_id, "new")?;
+        let old_sha = if entry_exists(&local_old)? { Some(external_resource_sha256(&local_old)?) } else { None };
+        let new_sha = if entry_exists(&local_new)? { Some(external_resource_sha256(&local_new)?) } else { None };
+        for digest in [old_sha.as_deref(), new_sha.as_deref()].into_iter().flatten() {
+            if Some(digest) != file.before_sha256.as_deref() && Some(digest) != file.after_sha256.as_deref() {
+                return Err(fail(format!("외부 파일의 로컬 복구 stage가 저널 지문과 다릅니다: {}", file.relative_path)));
+            }
+        }
+        if current_sha.is_none() && file.before_sha256.is_some() && file.after_sha256.is_some()
+            && old_sha.is_none() && new_sha.is_none() {
+            return Err(fail(format!("교체 중 사라진 외부 파일의 복구 stage가 없습니다: {}", file.relative_path)));
+        }
+    }
+    Ok(())
+}
+
+fn reconcile_external_transaction(root: &Path, data_root: &Path, journal: &ExternalTransactionJournal, want_after: bool) -> Result<()> {
+    validate_external_transaction(root, data_root, journal)?;
+    // Resolve every required source before changing any target so an incomplete
+    // journal cannot leave a second partial state during recovery.
+    let mut desired_sources = BTreeMap::<String, Option<PathBuf>>::new();
+    for file in &journal.files {
+        let desired = if want_after { file.after_sha256.as_deref() } else { file.before_sha256.as_deref() };
+        let alternate = if want_after { file.before_sha256.as_deref() } else { file.after_sha256.as_deref() };
+        let (target, exists) = external_resource_target(root, &file.relative_path)?;
+        let current = if exists { Some(external_resource_sha256(&target)?) } else { None };
+        if current.as_deref() == desired { desired_sources.insert(file.relative_path.clone(), None); continue; }
+        if current.as_deref().is_some_and(|value| Some(value) != alternate) {
+            return Err(fail(format!("복구 중 외부 파일이 저널 값과 달라졌습니다: {}", file.relative_path)));
+        }
+        if desired.is_none() { desired_sources.insert(file.relative_path.clone(), None); continue; }
+        let wanted = desired.unwrap_or_default();
+        let local_old = external_local_stage_path(root, &file.relative_path, &journal.transaction_id, "old")?;
+        if entry_exists(&local_old)? && external_resource_sha256(&local_old)? == wanted {
+            desired_sources.insert(file.relative_path.clone(), Some(local_old));
+            continue;
+        }
+        let local_new = external_local_stage_path(root, &file.relative_path, &journal.transaction_id, "new")?;
+        if entry_exists(&local_new)? && external_resource_sha256(&local_new)? == wanted {
+            desired_sources.insert(file.relative_path.clone(), Some(local_new));
+            continue;
+        }
+        let stage_relative = if want_after { file.after_stage.as_deref() } else { file.before_stage.as_deref() }
+            .ok_or_else(|| fail("외부 파일 복구 stage가 저널에 없습니다."))?;
+        let stage = existing_external_state_file(data_root, stage_relative)?
+            .ok_or_else(|| fail(format!("외부 파일 복구 stage가 없습니다: {}", file.relative_path)))?;
+        if external_resource_sha256(&stage)? != wanted { return Err(fail(format!("외부 파일 복구 stage SHA-256이 다릅니다: {}", file.relative_path))); }
+        desired_sources.insert(file.relative_path.clone(), Some(stage));
+    }
+
+    for file in &journal.files {
+        let desired = if want_after { file.after_sha256.as_deref() } else { file.before_sha256.as_deref() };
+        let alternate = if want_after { file.before_sha256.as_deref() } else { file.after_sha256.as_deref() };
+        let (target, exists) = external_resource_target(root, &file.relative_path)?;
+        let current = if exists { Some(external_resource_sha256(&target)?) } else { None };
+        if current.as_deref() == desired { continue; }
+        if current.as_deref().is_some_and(|value| Some(value) != alternate) {
+            return Err(fail(format!("외부 파일이 적용 직전에 변경됐습니다: {}", file.relative_path)));
+        }
+        let local_old = external_local_stage_path(root, &file.relative_path, &journal.transaction_id, "old")?;
+        let local_new = external_local_stage_path(root, &file.relative_path, &journal.transaction_id, "new")?;
+        if exists {
+            if entry_exists(&local_old)? {
+                let old_sha = external_resource_sha256(&local_old)?;
+                if Some(old_sha.as_str()) != current.as_deref() && Some(old_sha.as_str()) != desired {
+                    return Err(fail("외부 파일 기존 복구 stage가 전·후 상태와 다릅니다."));
+                }
+                fs::remove_file(&target)?;
+            } else {
+                fs::hard_link(&target, &local_old)
+                    .map_err(|error| fail(format!("외부 파일의 복구용 no-clobber snapshot을 만들지 못했습니다: {error}")))?;
+                if external_resource_sha256(&local_old)? != current.as_deref().unwrap_or_default() {
+                    return Err(fail("외부 파일을 이동한 뒤 SHA-256이 달라졌습니다."));
+                }
+                if external_resource_sha256(&target)? != current.as_deref().unwrap_or_default() {
+                    return Err(fail("외부 파일을 snapshot한 뒤 원본 SHA-256이 바뀌었습니다."));
+                }
+                fs::remove_file(&target)?;
+            }
+        }
+        if desired.is_none() {
+            #[cfg(test)]
+            fail_after_external_file_mutation_if_requested()?;
+            continue;
+        }
+        let source = desired_sources.get(&file.relative_path).and_then(Option::as_ref)
+            .ok_or_else(|| fail("외부 파일 복구 source가 준비되지 않았습니다."))?;
+        let publish_source = if source == &local_old {
+            local_old.clone()
+        } else {
+            if entry_exists(&local_new)? {
+                if external_resource_sha256(&local_new)? != desired.unwrap_or_default() { return Err(fail("외부 파일 새 임시 stage가 다른 SHA-256을 가집니다.")); }
+            } else {
+                copy_new(source, &local_new)?;
+            }
+            local_new.clone()
+        };
+        let (_, target_exists) = external_resource_target(root, &file.relative_path)?;
+        if target_exists { return Err(fail(format!("외부 파일 게시 직전에 대상이 다시 나타났습니다: {}", file.relative_path))); }
+        fs::hard_link(&publish_source, &target)
+            .map_err(|error| fail(format!("검증된 외부 파일을 대상에 게시하지 못했습니다: {error}")))?;
+        if external_resource_sha256(&target)? != desired.unwrap_or_default() { return Err(fail("외부 파일 게시 후 SHA-256 검증에 실패했습니다.")); }
+        if publish_source == local_new { fs::remove_file(&local_new)?; }
+        #[cfg(test)]
+        fail_after_external_file_mutation_if_requested()?;
+    }
+    Ok(())
+}
+
+fn cleanup_external_transaction(root: &Path, data_root: &Path, journal: &ExternalTransactionJournal, committed_after: bool) -> Result<()> {
+    validate_external_transaction(root, data_root, journal)?;
+    for file in &journal.files {
+        let expected = if committed_after { file.after_sha256.as_deref() } else { file.before_sha256.as_deref() };
+        let (target, exists) = external_resource_target(root, &file.relative_path)?;
+        let actual = if exists { Some(external_resource_sha256(&target)?) } else { None };
+        if actual.as_deref() != expected { return Err(fail("외부 리소스 정리 전에 대상 결과를 검증하지 못했습니다.")); }
+    }
+    for file in &journal.files {
+        for (relative, expected) in [
+            (file.before_stage.as_deref(), file.before_sha256.as_deref()),
+            (file.after_stage.as_deref(), file.after_sha256.as_deref()),
+        ] {
+            if let (Some(relative), Some(expected)) = (relative, expected) {
+                if let Some(path) = existing_external_state_file(data_root, relative)? {
+                    if external_resource_sha256(&path)? != expected { return Err(fail("외부 리소스 stage 정리 중 SHA-256이 다릅니다.")); }
+                    fs::remove_file(path)?;
+                }
+            }
+        }
+        for side in ["old", "new"] {
+            let path = external_local_stage_path(root, &file.relative_path, &journal.transaction_id, side)?;
+            if entry_exists(&path)? {
+                let digest = external_resource_sha256(&path)?;
+                if Some(digest.as_str()) != file.before_sha256.as_deref() && Some(digest.as_str()) != file.after_sha256.as_deref() {
+                    return Err(fail("외부 리소스 임시 파일 정리 중 미확인 변경이 발견됐습니다."));
+                }
+                fs::remove_file(path)?;
+            }
+        }
+    }
+    let _ = committed_after;
     Ok(())
 }
 
@@ -1182,6 +1884,7 @@ fn compose_verified_selection_with_modules(
     let mut module_ledger = None;
     let source_module_ledger = previous_ledger.and_then(ModuleLedger::to_json);
     let mut excluded_module_ids = Vec::new();
+    let mut external_mutations = Vec::new();
     let mut removals = BTreeSet::new();
     if !scope.is_empty() {
         let mut files = BTreeMap::new();
@@ -1196,6 +1899,8 @@ fn compose_verified_selection_with_modules(
         let prepared = registry.prepare(
             &source_artifact, module_selection, evidence, previous_ledger,
         ).map_err(|error| fail(error.to_string()))?;
+        external_mutations = registry.external_resource_mutations_for(&prepared.ordered_ids)
+            .map_err(|error| fail(error.to_string()))?;
         excluded_module_ids = prepared.excluded_ids;
         let touched: BTreeSet<String> = scope.iter().cloned().collect();
         for path in touched {
@@ -1244,6 +1949,7 @@ fn compose_verified_selection_with_modules(
         version, original_sha256, revision_id, changes, removals,
         changed_file_hashes, module_ledger, source_module_ledger,
         module_file_paths: scope, excluded_module_ids,
+        external_mutations,
         external_resources: ExternalResourcePlan::default(),
     })
 }
@@ -1271,9 +1977,11 @@ fn compose_plan_from_state(
             ..ModuleEvidence::default()
         });
     }
-    compose_verified_selection_with_modules(
+    let mut plan = compose_verified_selection_with_modules(
         archive, archive_path, set, registry, &selection, &evidence, previous_ledger.as_ref(),
-    )
+    )?;
+    attach_state_external_resources(&mut plan, state)?;
+    Ok(plan)
 }
 
 fn validate_generated_output(original: &Archive, staged_path: &Path, plan: &GeneratedPatchPlan) -> Result<String> {
@@ -1311,16 +2019,9 @@ fn validate_dynamic_generated_output(source_path: &Path, candidate_path: &Path, 
         || !dynamic_officially_solved_modules(state)?.is_empty() {
         return validate_dynamic_module_output(&source, candidate_path, state, set);
     }
-    let plan = compose_verified_selection(&source, source_path, set)?;
-    let expected_revision_id = structural_revision_id(
-        set,
-        &plan.version,
-        &plan.original_sha256,
-        &plan.changed_file_hashes,
-        None,
-        None,
-        &plan.excluded_module_ids,
-    );
+    let mut plan = compose_verified_selection(&source, source_path, set)?;
+    attach_state_external_resources(&mut plan, state)?;
+    let expected_revision_id = plan.revision_id.clone();
     if plan.version != state["version"]
         || plan.original_sha256 != original_sha
         || expected_revision_id != state["revisionId"].as_str().unwrap_or("")
@@ -1518,7 +2219,7 @@ fn state_from_plan(
     })).collect::<Vec<_>>();
     let module_paths = plan.module_file_paths.iter().collect::<Vec<_>>();
     let removed_files = plan.removals.iter().collect::<Vec<_>>();
-    json!({
+    let mut state = json!({
         "schemaVersion": DYNAMIC_STATE_SCHEMA,
         "compatibilityEngine": STRUCTURAL_ENGINE,
         "target": root.to_string_lossy(),
@@ -1539,7 +2240,11 @@ fn state_from_plan(
         "backupId": now.format("%Y%m%dT%H%M%SZ").to_string(),
         "createdAt": now.to_rfc3339(),
         "backupFile": backup_file,
-    })
+    });
+    if !plan.external_resources.entries.is_empty() {
+        state["externalResources"] = plan.external_resources.ledger_json();
+    }
+    state
 }
 
 fn validate_dynamic_active_state(root: &Path, state: &Value) -> Result<(PatchSet, String)> {
@@ -1572,7 +2277,28 @@ fn validate_dynamic_active_state(root: &Path, state: &Value) -> Result<(PatchSet
         Some("UNPATCHED") if current_sha == original => {}
         _ => return Err(fail("현재 ASAR가 구조 검증 설치 기록의 원본 또는 결과 SHA-256과 다릅니다.")),
     }
+    if state["status"] == "APPLIED" { validate_active_external_resources(root, state)?; }
     Ok((set, current_sha))
+}
+
+fn validate_active_external_resources(root: &Path, state: &Value) -> Result<()> {
+    let plan = external_plan_from_state(Some(state))?;
+    let data_root = state_root(root)?;
+    for entry in &plan.entries {
+        let (target, exists) = external_resource_target(root, &entry.relative_path)?;
+        let actual = if exists { Some(external_resource_sha256(&target)?) } else { None };
+        if actual != entry.result_sha256 {
+            return Err(fail(format!("적용된 외부 리소스가 ledger 결과와 다릅니다: {}", entry.relative_path)));
+        }
+        if let (Some(original), Some(relative)) = (entry.original_sha256.as_deref(), entry.backup_relative_path.as_deref()) {
+            let backup = existing_external_state_file(&data_root, relative)?
+                .ok_or_else(|| fail(format!("외부 리소스 원본 백업이 없습니다: {}", entry.relative_path)))?;
+            if external_resource_sha256(&backup)? != original {
+                return Err(fail(format!("외부 리소스 원본 백업 SHA-256이 다릅니다: {}", entry.relative_path)));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn transition_record_for_plan(
@@ -1632,6 +2358,11 @@ fn clean_transition_record(mut state: Value) -> Value {
     state
 }
 
+fn clean_external_transaction_record(mut state: Value) -> Value {
+    if let Some(object) = state.as_object_mut() { object.remove("externalTransaction"); }
+    state
+}
+
 fn composition_transition_record(
     root: &Path,
     previous: &Value,
@@ -1677,10 +2408,11 @@ fn install_verified_selection_with_modules(
             if recorded_set != set { return Err(fail("기존 구조 검증 조합이 선택 조합과 다릅니다.")); }
             let source = backup_for_state(root, &state)?;
             let previous_ledger = module_ledger_from_state(&state)?;
-            let plan = compose_verified_selection_with_modules(
+            let mut plan = compose_verified_selection_with_modules(
                 &Archive::open(&source)?, &source, set, registry, module_selection,
                 evidence, previous_ledger.as_ref(),
             )?;
+            attach_registered_external_resources(root, Some(&state), &mut plan)?;
             if plan.revision_id == state["revisionId"].as_str().unwrap_or("")
                 && installed_sha == state["patchedSha256"].as_str().unwrap_or("") {
                 return Ok(Status::new("ALREADY_APPLIED", &current.version, "선택 조합과 구조 검증 개정 상태가 이미 적용돼 있습니다.")
@@ -1760,10 +2492,11 @@ fn install_verified_selection_with_modules(
 
     let previous_module_ledger = previous.as_ref()
         .map(module_ledger_from_state).transpose()?.flatten();
-    let plan = compose_verified_selection_with_modules(
+    let mut plan = compose_verified_selection_with_modules(
         &Archive::open(&source_file)?, &source_file, set, registry, module_selection,
         evidence, previous_module_ledger.as_ref(),
     )?;
+    attach_registered_external_resources(&root, previous.as_ref(), &mut plan)?;
 
     let data_root = ensure_state_dir(&root)?;
     let original_sha = plan.original_sha256.as_str();
@@ -1821,7 +2554,7 @@ fn install_verified_selection_with_modules(
     if let Some(previous) = previous.as_ref() {
         archive_transition_state(&root, previous)?;
     }
-    let next = if transitioning {
+    let mut next = if transitioning {
         let previous = previous.as_ref().ok_or_else(|| fail("조합 전환의 기존 상태가 없습니다."))?;
         if previous_set.is_none() {
             return Err(fail("조합 전환의 기존 조합이 없습니다."));
@@ -1830,7 +2563,20 @@ fn install_verified_selection_with_modules(
     } else {
         state_from_plan(&root, set, &plan, &expected_sha, backup_file.as_deref())
     };
+    let prepared_external = prepare_external_transaction(&root, &data_root, previous.as_ref(), &plan.external_resources)?;
+    if !prepared_external.journal.files.is_empty() {
+        next["externalTransaction"] = prepared_external.journal.to_json();
+    }
     write_json_atomic(&pending_path, &next)?;
+    if !prepared_external.journal.files.is_empty() {
+        materialize_external_transaction(&root, &data_root, &prepared_external)?;
+        reconcile_external_transaction(&root, &data_root, &prepared_external.journal, true)?;
+    }
+    #[cfg(test)]
+    if !prepared_external.journal.files.is_empty()
+        && FAIL_NEXT_AFTER_EXTERNAL_RECONCILE.swap(false, Ordering::SeqCst) {
+        return Err(fail("검사 전용 외부 리소스 적용 직후 작업 중단 주입"));
+    }
     fs::rename(&temp, &archive_file)
         .map_err(|error| fail(format!("패치 ASAR 교체에 실패했습니다: {error}")))?;
     if sha(&archive_file)? != expected_sha {
@@ -1840,8 +2586,11 @@ fn install_verified_selection_with_modules(
     if FAIL_NEXT_AFTER_ASAR_SWAP.swap(false, Ordering::SeqCst) {
         return Err(fail("검사 전용 ASAR 교체 직후 작업 중단 주입"));
     }
-    let committed = clean_transition_record(next);
+    let committed = clean_external_transaction_record(clean_transition_record(next));
     write_state(&root, &committed)?;
+    if !prepared_external.journal.files.is_empty() {
+        cleanup_external_transaction(&root, &data_root, &prepared_external.journal, true)?;
+    }
     fs::remove_file(&pending_path)?;
     let after = inspect_with_registry(&root, registry);
     if after.status != "APPLIED" || after.composition_id.as_deref() != Some(set.id().as_str()) {
@@ -2723,12 +3472,26 @@ pub fn uninstall_with_registry(root: &Path, registry: &ModuleRegistry<'_>) -> Re
     if pending.exists(){return Err(fail("이전 미완료 패치 기록이 있습니다. 복구 검증이 필요합니다."));}
     let mut new=state.clone();
     new["status"]=json!("UNPATCHED");
-    write_json_atomic(&pending,&new)?;
+    if let Some(object) = new.as_object_mut() { object.remove("externalResources"); }
+    refresh_dynamic_revision_id(&mut new)?;
+    let prepared_external = prepare_external_transaction(&root, &data, Some(&state), &empty_external_plan())?;
+    if !prepared_external.journal.files.is_empty() {
+        new["externalTransaction"] = prepared_external.journal.to_json();
+    }
+    write_json_atomic(&pending, &new)?;
+    if !prepared_external.journal.files.is_empty() {
+        materialize_external_transaction(&root, &data, &prepared_external)?;
+        reconcile_external_transaction(&root, &data, &prepared_external.journal, true)?;
+    }
     fs::rename(&temp,&archive)?;
     if sha(&archive)?!=state["originalSha256"].as_str().unwrap_or("") {
         return Err(fail("복원 파일 교체 후 SHA-256 검증 실패. 복구 기록을 보존합니다."));
     }
-    write_state(&root,&new)?;
+    let committed = clean_external_transaction_record(new);
+    write_state(&root,&committed)?;
+    if !prepared_external.journal.files.is_empty() {
+        cleanup_external_transaction(&root, &data, &prepared_external.journal, true)?;
+    }
     fs::remove_file(&pending)?;
     let done=inspect_with_registry(&root, registry);
     if done.status!="UNPATCHED" {return Err(fail("패치 해제 후 검사 실패"));}
@@ -2782,6 +3545,10 @@ pub fn review_recovery_with_registry(root: &Path, registry: &ModuleRegistry<'_>)
     let backup=backup_for_state(&root,&pending)?;
     if sha(&backup)?!=original {return Err(fail("백업 SHA-256이 복구 기록과 다릅니다."));}
     let current_sha=sha(&archive_path(&root))?;
+    if let Some(value) = pending.get("externalTransaction").filter(|value| !value.is_null()) {
+        let journal = ExternalTransactionJournal::from_json(value)?;
+        validate_external_transaction(&root, &data_root, &journal)?;
+    }
     if pending["transactionType"] == "COMPOSITION_TRANSITION" {
         let (source_set, target_set) = review_composition_transition(&root, &pending, &current_sha, registry)?;
         let active_set = if current_sha == pending["patchedSha256"].as_str().unwrap_or("") {
@@ -2874,8 +3641,15 @@ pub fn recover_with_registry(root: &Path, registry: &ModuleRegistry<'_>) -> Resu
             .as_str()
             .ok_or_else(|| fail("전환 대상 결과 지문이 없습니다."))?
             .to_owned();
+        let external_journal = state.get("externalTransaction").filter(|value| !value.is_null())
+            .map(ExternalTransactionJournal::from_json).transpose()?;
+        let target_committed = current_sha == target_sha;
+        if let Some(journal) = external_journal.as_ref() {
+            validate_external_transaction(&root, &data, journal)?;
+            reconcile_external_transaction(&root, &data, journal, target_committed)?;
+        }
         let stage = root.join("resources").join("app.asar.dino-writing");
-        if current_sha == target_sha {
+        if target_committed {
             state = clean_transition_record(state);
         } else {
             state = state["previousState"].clone();
@@ -2886,6 +3660,7 @@ pub fn recover_with_registry(root: &Path, registry: &ModuleRegistry<'_>) -> Resu
                 fs::remove_file(&stage)?;
             }
         }
+        refresh_dynamic_revision_id(&mut state)?;
         if sha(&marker)? != original_sha
             || sha(&archive_path(&root))? != current_sha
             || sha(&backup_for_state(&root, &state)?)?
@@ -2893,7 +3668,7 @@ pub fn recover_with_registry(root: &Path, registry: &ModuleRegistry<'_>) -> Resu
         {
             return Err(fail("조합 전환 복구 중 저널·설치 파일·백업이 변경됐습니다."));
         }
-        if current_sha == target_sha
+        if target_committed
             && (state_composition(&state)? != target_set || state["patchedSha256"] != target_sha)
         {
             return Err(fail("전환 대상 상태 기록을 검증할 수 없습니다."));
@@ -2910,7 +3685,11 @@ pub fn recover_with_registry(root: &Path, registry: &ModuleRegistry<'_>) -> Resu
         if entry_exists(&archived)? {
             return Err(fail("복구 기록 보관 파일이 이미 존재합니다."));
         }
+        state = clean_external_transaction_record(state);
         write_state(&root, &state)?;
+        if let Some(journal) = external_journal.as_ref() {
+            cleanup_external_transaction(&root, &data, journal, target_committed)?;
+        }
         fs::rename(&marker, archived)?;
         return Ok(inspect_with_registry(&root, registry));
     }
@@ -2921,6 +3700,17 @@ pub fn recover_with_registry(root: &Path, registry: &ModuleRegistry<'_>) -> Resu
     let target_mode=if current_sha==patched {"APPLIED"} else if current_sha==original {"UNPATCHED"} else {
         return Err(fail("복구 중 원본 파일이 기록된 해시와 달라졌습니다."));
     };
+    let external_journal = state.get("externalTransaction").filter(|value| !value.is_null())
+        .map(ExternalTransactionJournal::from_json).transpose()?;
+    let target_committed = match state["status"].as_str() {
+        Some("APPLIED") => current_sha == patched,
+        Some("UNPATCHED") => current_sha == original,
+        _ => return Err(fail("복구 기록의 목표 상태가 올바르지 않습니다.")),
+    };
+    if let Some(journal) = external_journal.as_ref() {
+        validate_external_transaction(&root, &data, journal)?;
+        reconcile_external_transaction(&root, &data, journal, target_committed)?;
+    }
     let staged=recovery_stage(&root,&state,&current_sha,&original,&patched)?;
     if is_dynamic_record(&state) {
         let backup = backup_for_state(&root, &state)?;
@@ -2936,7 +3726,18 @@ pub fn recover_with_registry(root: &Path, registry: &ModuleRegistry<'_>) -> Resu
     if sha(&marker)?!=original_sha || sha(&backup_for_state(&root,&state)?)?!=original {
         return Err(fail("복구 검증 직후 기록 또는 원본 백업이 바뀌었습니다."));
     }
+    if let Some(journal) = external_journal.as_ref() {
+        if !target_committed {
+            if journal.before_plan.entries.is_empty() {
+                if let Some(object) = state.as_object_mut() { object.remove("externalResources"); }
+            } else {
+                state["externalResources"] = journal.before_plan.ledger_json();
+            }
+        }
+    }
     state["status"]=json!(target_mode);
+    refresh_dynamic_revision_id(&mut state)?;
+    state = clean_external_transaction_record(state);
     let archived=data.join(format!("pending.reconciled-{}.json",Utc::now().format("%Y%m%dT%H%M%S%6fZ")));
     if archived.exists() {return Err(fail("복구 기록 보관 파일이 이미 존재합니다."));}
     write_state(&root,&state)?;
@@ -2950,6 +3751,9 @@ pub fn recover_with_registry(root: &Path, registry: &ModuleRegistry<'_>) -> Resu
             return Err(fail("복구 임시 파일이 재검사 중 달라져 보존했습니다."));
         }
         fs::remove_file(&stage)?;
+    }
+    if let Some(journal) = external_journal.as_ref() {
+        cleanup_external_transaction(&root, &data, journal, target_committed)?;
     }
     fs::rename(&marker,archived)?;
     Ok(inspect_with_registry(&root, registry))
@@ -3172,7 +3976,8 @@ mod versionless_tests {
             version: "0.5.68".into(), original_sha256: "A".repeat(64), revision_id: "before".into(),
             changes: BTreeMap::new(), removals: BTreeSet::new(), changed_file_hashes: BTreeMap::new(),
             module_ledger: None, source_module_ledger: None, module_file_paths: BTreeSet::new(),
-            excluded_module_ids: Vec::new(), external_resources: ExternalResourcePlan::default(),
+            excluded_module_ids: Vec::new(), external_mutations: Vec::new(),
+            external_resources: ExternalResourcePlan::default(),
         };
         attach_external_resource_plan(&mut generated, resources)?;
         assert_ne!(generated.revision_id, "before", "the mixed plan identity includes resource hashes");
@@ -3209,6 +4014,158 @@ mod versionless_tests {
         assert_eq!(fs::read(unpacked.join("fonts/source.css"))?, b"current source");
         let _ = fs::remove_dir_all(root);
         Ok(())
+    }
+
+    #[test]
+    fn mixed_asar_external_resources_recover_apply_and_restore_without_overwriting_user_edits() -> Result<()> {
+        let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
+        let base = env::temp_dir().join(format!(
+            "dino-mixed-external-transaction-{}-{}",
+            std::process::id(), Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let install = base.join("install-copy");
+        let resources = install.join("resources");
+        let unpacked = resources.join("app.asar.unpacked");
+        let profile = base.join("isolated-appdata");
+        fs::create_dir_all(unpacked.join("fonts"))?;
+        fs::create_dir_all(&profile)?;
+        fs::write(install.join("LilacAnime.exe"), b"isolated transaction fixture only")?;
+        fs::write(unpacked.join("theme.css"), b"official external theme")?;
+        fs::write(unpacked.join("old.css"), b"official removable resource")?;
+        let archive = resources.join("app.asar");
+        let raw = base.join("official-base.asar");
+        fixture(&raw, "0.5.999", false)?;
+        let mut setup_files = BTreeMap::new();
+        let mut transaction_app = Archive::open(&raw)?.read("src/app.js")?;
+        transaction_app.extend_from_slice(b"\n// transaction-module\n");
+        setup_files.insert("src/app.js".into(), transaction_app);
+        setup_files.insert("src/theme.css".into(), b".theme{color:white}\n".to_vec());
+        setup_files.insert("resources/dino-module/remove.txt".into(), b"official resource".to_vec());
+        setup_files.insert("resources/dino-module/replace.txt".into(), b"original resource".to_vec());
+        Archive::open(&raw)?.write_modified(&archive, &setup_files)?;
+        let original_asar_sha = sha(&archive)?;
+        let sentinel = profile.join("profile-sentinel.json");
+        let sentinel_bytes = br#"{"keep":"external-transaction"}"#;
+        fs::write(&sentinel, sentinel_bytes)?;
+        let previous_appdata = RestoreAppData(env::var_os("APPDATA"));
+        env::set_var("APPDATA", &profile);
+        let outcome = (|| -> Result<()> {
+            let install = installed_root(&install)?;
+            let module = TransactionModule::new();
+            let registry = ModuleRegistry::new(vec![&module]).map_err(|error| fail(error.to_string()))?;
+            let selection = BTreeSet::from([module.manifest.id.clone()]);
+            let evidence = BTreeMap::from([(module.manifest.id.clone(), ModuleEvidence {
+                issue_reproduced: true,
+                anchor_occurrences: BTreeMap::from([("src/app.js:transaction-module".into(), 1)]),
+                ..ModuleEvidence::default()
+            })]);
+            let set = PatchSet::parse_id("03").map_err(fail)?;
+            inject_failure_after_next_external_file_mutation();
+            let partial_interruption = match install_verified_selection_with_modules(
+                &install, set, true, &registry, &selection, &evidence,
+            ) {
+                Err(error) => error.to_string(),
+                Ok(status) => return Err(fail(format!("부분 변경 중단 주입이 발생하지 않았습니다: {}", status.status))),
+            };
+            let pending = state_root(&install)?.join("pending.json");
+            assert!(pending.exists(), "the interrupted partial external write remains recoverable: {partial_interruption}");
+            assert_eq!(fs::read(unpacked.join("theme.css"))?, b"official external theme");
+            assert_eq!(fs::read(unpacked.join("old.css"))?, b"official removable resource");
+            assert_eq!(fs::read(unpacked.join("fonts/patch-font.bin"))?, b"isolated font resource", "only the first sorted external item was changed before interruption");
+            assert!(review_recovery_with_registry(&install, &registry)?.recovery_available);
+            let partial_rollback = recover_with_registry(&install, &registry)?;
+            assert_eq!(partial_rollback.status, "UNPATCHED", "{}", partial_rollback.reason);
+            assert_eq!(fs::read(unpacked.join("old.css"))?, b"official removable resource");
+
+            inject_failure_after_next_external_reconcile();
+            let interruption = match install_verified_selection_with_modules(
+                &install, set, true, &registry, &selection, &evidence,
+            ) {
+                Err(error) => error.to_string(),
+                Ok(status) => return Err(fail(format!("검사 중단 주입이 발생하지 않았습니다: {}", status.status))),
+            };
+            let pending = state_root(&install)?.join("pending.json");
+            assert!(pending.exists(), "a mixed transaction remains recoverable after external writes: {interruption}");
+            assert_eq!(sha(&archive)?, original_asar_sha, "the injected stop occurred before the ASAR swap");
+            assert_eq!(fs::read(unpacked.join("theme.css"))?, b"patched external theme");
+            assert_eq!(fs::read(unpacked.join("fonts/patch-font.bin"))?, b"isolated font resource");
+            assert!(!unpacked.join("old.css").exists());
+            assert!(review_recovery_with_registry(&install, &registry)?.recovery_available);
+            let rolled_back = recover_with_registry(&install, &registry)?;
+            assert_eq!(rolled_back.status, "UNPATCHED", "{}", rolled_back.reason);
+            assert_eq!(sha(&archive)?, original_asar_sha);
+            assert_eq!(fs::read(unpacked.join("theme.css"))?, b"official external theme");
+            assert_eq!(fs::read(unpacked.join("old.css"))?, b"official removable resource");
+            assert!(!unpacked.join("fonts/patch-font.bin").exists());
+            assert!(!read_state(&install)?.as_ref().is_some_and(|state| state.get("externalResources").is_some()));
+
+            inject_failure_after_next_asar_swap();
+            assert!(install_verified_selection_with_modules(
+                &install, set, true, &registry, &selection, &evidence,
+            ).is_err());
+            assert_ne!(sha(&archive)?, original_asar_sha, "the injected stop occurred after the ASAR swap");
+            assert!(review_recovery_with_registry(&install, &registry)?.recovery_available);
+            assert_eq!(recover_with_registry(&install, &registry)?.status, "APPLIED");
+            assert_eq!(inspect_with_registry(&install, &registry).status, "APPLIED");
+            assert_eq!(fs::read(unpacked.join("theme.css"))?, b"patched external theme");
+            let patched_asar = Archive::open(&archive)?;
+            assert!(patched_asar.read("src/app.js")?.windows(b"transaction-module-marker".len()).any(|part| part == b"transaction-module-marker"));
+            assert_eq!(patched_asar.read("resources/dino-module/add.txt")?, b"module resource");
+            assert!(!patched_asar.contains("resources/dino-module/remove.txt"));
+            let applied_state = read_state(&install)?.ok_or_else(|| fail("혼합 적용 상태 기록이 없습니다."))?;
+            let external_ledger = external_plan_from_state(Some(&applied_state))?;
+            for relative_path in ["theme.css", "old.css"] {
+                let entry = external_ledger.entries.iter().find(|entry| entry.relative_path == relative_path)
+                    .ok_or_else(|| fail(format!("외부 파일 ledger 항목이 없습니다: {relative_path}")))?;
+                let backup_relative = entry.backup_relative_path.as_deref()
+                    .ok_or_else(|| fail(format!("외부 파일 백업 경로가 없습니다: {relative_path}")))?;
+                let backup = external_state_file(&state_root(&install)?, backup_relative, false)?;
+                assert_eq!(sha(&backup)?, entry.original_sha256.as_deref().unwrap_or_default());
+            }
+
+            fs::write(unpacked.join("theme.css"), b"user changed this resource")?;
+            assert_ne!(inspect_with_registry(&install, &registry).status, "APPLIED");
+            assert!(uninstall_with_registry(&install, &registry).is_err());
+            assert_eq!(fs::read(unpacked.join("theme.css"))?, b"user changed this resource");
+            fs::write(unpacked.join("theme.css"), b"patched external theme")?;
+            let alternate = AlternateTransactionModule::new();
+            let registry = ModuleRegistry::new(vec![&module, &alternate]).map_err(|error| fail(error.to_string()))?;
+            let alternate_selection = BTreeSet::from([alternate.manifest.id.clone()]);
+            let alternate_evidence = BTreeMap::from([(alternate.manifest.id.clone(), ModuleEvidence {
+                issue_reproduced: true,
+                anchor_occurrences: BTreeMap::from([("src/app.js:transaction-module".into(), 1)]),
+                ..ModuleEvidence::default()
+            })]);
+            let switched = install_verified_selection_with_modules(
+                &install, set, true, &registry, &alternate_selection, &alternate_evidence,
+            )?;
+            assert_eq!(switched.status, "APPLIED", "{}", switched.reason);
+            assert_eq!(switched.composition_id.as_deref(), Some("03"));
+            assert_eq!(fs::read(unpacked.join("theme.css"))?, b"alternate external theme");
+            assert_eq!(fs::read(unpacked.join("old.css"))?, b"official removable resource");
+            assert!(!unpacked.join("fonts/patch-font.bin").exists());
+            let switched_state = read_state(&install)?.ok_or_else(|| fail("모듈 전환 후 상태 기록이 없습니다."))?;
+            let switched_ledger = module_ledger_from_state(&switched_state)?.ok_or_else(|| fail("모듈 전환 ledger가 없습니다."))?;
+            assert_eq!(switched_ledger.records.keys().cloned().collect::<BTreeSet<_>>(), alternate_selection);
+            let alternate_plan = external_plan_from_state(Some(&switched_state))?;
+            assert_eq!(alternate_plan.entries.len(), 1, "unselected module external resources are restored during transition");
+            assert_eq!(alternate_plan.entries[0].relative_path, "theme.css");
+
+            assert_eq!(uninstall_with_registry(&install, &registry)?.status, "UNPATCHED");
+            assert_eq!(sha(&archive)?, original_asar_sha);
+            let restored_asar = Archive::open(&archive)?;
+            assert_eq!(restored_asar.read("src/app.js")?, setup_files["src/app.js"]);
+            assert_eq!(restored_asar.read("resources/dino-module/remove.txt")?, b"official resource");
+            assert!(!restored_asar.contains("resources/dino-module/add.txt"));
+            assert_eq!(fs::read(unpacked.join("theme.css"))?, b"official external theme");
+            assert_eq!(fs::read(unpacked.join("old.css"))?, b"official removable resource");
+            assert!(!unpacked.join("fonts/patch-font.bin").exists());
+            assert_eq!(fs::read(&sentinel)?, sentinel_bytes, "the isolated user profile sentinel is preserved");
+            Ok(())
+        })();
+        drop(previous_appdata);
+        let _ = fs::remove_dir_all(&base);
+        outcome
     }
 
     #[test]
@@ -3256,6 +4213,7 @@ mod versionless_tests {
     }
 
     const TX_MODULE_ID: &str = "dino.patch03.module.transaction-fixture";
+    const TX_ALTERNATE_MODULE_ID: &str = "dino.patch03.module.transaction-alternate-fixture";
     const TX_DEPENDENT_MODULE_ID: &str = "dino.patch03.module.transaction-dependent-fixture";
 
     fn transaction_review(changed_files: Vec<String>) -> ModuleReview {
@@ -3319,6 +4277,28 @@ mod versionless_tests {
         fn file_scope(&self) -> Vec<String> {
             transaction_module_file_scope()
         }
+        fn external_resource_mutations(&self) -> Vec<ExternalResourceMutation> {
+            vec![
+                ExternalResourceMutation {
+                    relative_path: "fonts/patch-font.bin".into(),
+                    action: ExternalResourceAction::Add,
+                    expected_original_sha256: None,
+                    replacement: Some(b"isolated font resource".to_vec()),
+                },
+                ExternalResourceMutation {
+                    relative_path: "theme.css".into(),
+                    action: ExternalResourceAction::Replace,
+                    expected_original_sha256: Some(format!("{:X}", Sha256::digest(b"official external theme"))),
+                    replacement: Some(b"patched external theme".to_vec()),
+                },
+                ExternalResourceMutation {
+                    relative_path: "old.css".into(),
+                    action: ExternalResourceAction::Remove,
+                    expected_original_sha256: Some(format!("{:X}", Sha256::digest(b"official removable resource"))),
+                    replacement: None,
+                },
+            ]
+        }
         fn inspect_source(&self, source: &ModuleArtifact) -> ModuleEvidence {
             let occurrences = source.files.get("src/app.js")
                 .and_then(|bytes| std::str::from_utf8(bytes).ok())
@@ -3358,6 +4338,66 @@ mod versionless_tests {
                 || candidate.files.get("resources/dino-module/replace.txt").map(Vec::as_slice) != Some(b"updated module resource")
                 || candidate.files.contains_key("resources/dino-module/remove.txt") {
                 return Err("module output verification failed".into());
+            }
+            Ok(())
+        }
+    }
+
+    struct AlternateTransactionModule {
+        manifest: ModuleManifest,
+    }
+
+    impl AlternateTransactionModule {
+        fn new() -> Self {
+            let changed_files = vec!["resources/dino-module/alternate.txt".into()];
+            Self {
+                manifest: ModuleManifest {
+                    id: TX_ALTERNATE_MODULE_ID.into(),
+                    title: "격리 외부 리소스 전환 검사".into(),
+                    revision: 1,
+                    order: 2,
+                    dependencies: Vec::new(),
+                    conflicts: Vec::new(),
+                    required_anchors: vec!["src/app.js:transaction-module".into()],
+                    review: transaction_review(changed_files),
+                },
+            }
+        }
+    }
+
+    impl PatchModule for AlternateTransactionModule {
+        fn manifest(&self) -> &ModuleManifest { &self.manifest }
+        fn file_scope(&self) -> Vec<String> {
+            vec!["resources/dino-module/alternate.txt".into()]
+        }
+        fn external_resource_mutations(&self) -> Vec<ExternalResourceMutation> {
+            vec![ExternalResourceMutation {
+                relative_path: "theme.css".into(),
+                action: ExternalResourceAction::Replace,
+                expected_original_sha256: Some(format!("{:X}", Sha256::digest(b"official external theme"))),
+                replacement: Some(b"alternate external theme".to_vec()),
+            }]
+        }
+        fn inspect_source(&self, source: &ModuleArtifact) -> ModuleEvidence {
+            let occurrences = source.files.get("src/app.js")
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .map_or(0, |text| text.matches("transaction-module\n").count());
+            ModuleEvidence {
+                issue_reproduced: occurrences == 1,
+                source_structure_inspected: true,
+                anchor_occurrences: BTreeMap::from([("src/app.js:transaction-module".into(), occurrences)]),
+                ..ModuleEvidence::default()
+            }
+        }
+        fn preview(&self, source: &ModuleArtifact) -> std::result::Result<ModuleArtifact, String> {
+            let mut candidate = source.clone();
+            candidate.files.insert("resources/dino-module/alternate.txt".into(), b"alternate module resource".to_vec());
+            Ok(candidate)
+        }
+        fn verify(&self, candidate: &ModuleArtifact) -> std::result::Result<(), String> {
+            if candidate.files.get("resources/dino-module/alternate.txt").map(Vec::as_slice)
+                != Some(b"alternate module resource") {
+                return Err("alternate module output verification failed".into());
             }
             Ok(())
         }
