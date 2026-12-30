@@ -38,6 +38,8 @@ test('episode number parser accepts the provider title forms used by the episode
 
 test('availability status labels distinguish found, absent, unknown, queued and failed checks', () => {
   assert.equal(statusLabel({ status: 'complete', result: { status: 'found' } }), '한글 자막 있음');
+  assert.equal(statusLabel({ status: 'complete', result: { status: 'found', sources: ['RE:Anime', 'Miruro', 'RE:Anime', '', 2] } }), '한글 자막 있음 · RE:Anime, Miruro');
+  assert.equal(statusLabel({ status: 'complete', result: { status: 'found', sources: ['RE:Anime', 'Miruro', '링크애니', '애니24'] } }), '한글 자막 있음 · RE:Anime, Miruro, 링크애니 외 1곳');
   assert.equal(statusLabel({ status: 'complete', result: { status: 'not-found' } }), '한글 자막 없음');
   assert.equal(statusLabel({ status: 'complete', result: { status: 'unknown' } }), '확인 필요');
   assert.equal(statusLabel({ status: 'queued' }), '확인 대기');

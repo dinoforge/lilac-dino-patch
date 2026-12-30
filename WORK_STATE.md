@@ -1504,3 +1504,11 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **외부 파일 트랜잭션 — NOT_IMPLEMENTED:** manager plan·ledger·pending/recovery는 여전히 `app.asar`만 표현한다. 경로 보호, 파일별 원본 백업, mixed ASAR/resource journal, transition/removal 복구 코드는 이번 변경에 연결하지 않았다. 위 Cargo 차단으로 안전성 회귀검사도 실행되지 않았다.
 - **ASAR/UI 실사용 — NOT_TESTED:** 최신 Patch 01·02 결과를 새 ASAR로 생성하지 않았고 실제 v0.5.68 GUI 캡처/조작, Electron 성능 및 실서비스 검증은 수행하지 않았다.
 - **Git/보호:** 현재 작업의 제품 변경과 이 기록은 다음 기능 단위 게시 범위다. `scripts/build-anime4k.cjs`, `scripts/build-jassub.cjs`, workflow, companion 문서, 검증 자료, vendor script 및 Cargo.lock 변경은 보존하고 게시 대상에서 제외한다. 실제 설치본·프로필·v0.2.3 배포물은 변경하지 않았다.
+
+## 2026-12-30 Patch 03 회차 자막 공급원 표시
+
+- **Patch 03 — COMPLETE (기존 선택 후보 소스):** 회차 자막 확인 결과가 `found`일 때 기존 IPC 응답의 공급원 이름을 회차 상태에 표시한다. 중복·빈 값·비문자 값을 제외하고 최대 3곳을 보이며 나머지는 개수로 요약한다. 자막 선택과 조회 요청 수는 바꾸지 않는다.
+- **집중 검사 — PASS:** `node --check patches/patch03/modules/episode-subtitle-availability-ui.js`; `node --test tests/patch03-subtitle-ui.test.cjs tests/episode-subtitle-availability.test.cjs` 17/17; `git diff --check` 통과.
+- **제품 합성 — BLOCKED:** 선택 후보 생성기의 `include_str!` 입력 경로는 유지되지만, 변경 입력을 반영하는 Rust 후보 합성 검사가 shared Cargo target의 `.cargo-build-lock` 접근 거부(os error 5)로 시작되지 않았다. 새 ASAR는 생성하지 않았으며 운영 registry는 비어 있다.
+- **범용 외부 파일 트랜잭션 — NOT_IMPLEMENTED:** 공통 manager의 ASAR 외부 파일 적용·백업·중단 복구·복원은 아직 구현하지 않았다.
+- **실화면 — NOT_TESTED:** 실제 LilacAnime/Electron 화면과 자막 공급원 동작은 확인하지 않았다. 실제 설치본·사용자 데이터·공개 산출물은 변경하지 않았다.

@@ -40,7 +40,19 @@
     if (snapshot.status === 'checking') return '확인 중';
     if (snapshot.status === 'error') return snapshot.result?.reason === 'rate-limited' ? '요청 대기' : '확인 실패';
     const result = snapshot.result;
-    if (result?.status === 'found') return '한글 자막 있음';
+    if (result?.status === 'found') {
+      const sources = Array.isArray(result.sources)
+        ? [...new Set(result.sources
+          .filter(source => typeof source === 'string')
+          .map(source => source.trim().slice(0, 32))
+          .filter(Boolean))]
+        : [];
+      const visibleSources = sources.slice(0, 3);
+      const suffix = visibleSources.length
+        ? ` · ${visibleSources.join(', ')}${sources.length > visibleSources.length ? ` 외 ${sources.length - visibleSources.length}곳` : ''}`
+        : '';
+      return `한글 자막 있음${suffix}`;
+    }
     if (result?.status === 'not-found') return '한글 자막 없음';
     if (result?.status === 'error' || result?.reason === 'provider-request-failed') return result.reason === 'rate-limited' ? '요청 대기' : '확인 실패';
     if (result?.status === 'cancelled') return '확인 취소';
