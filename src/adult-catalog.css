@@ -60,10 +60,15 @@
 #adultCatalogView .adult-catalog-query-heading h2{margin:0;color:var(--text);font-size:15px;line-height:1.35}
 #adultCatalogView .adult-catalog-query-heading p{margin:4px 0 0;color:var(--muted);font-size:12px;line-height:1.5}
 #adultCatalogView .catalog-filter-fields{
-  box-sizing:border-box;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 12px;margin:0;padding:0;border:0;background:transparent
+  box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr);gap:13px;margin:0;padding:0;border:0;background:transparent
 }
-#adultCatalogView #adultCatalogSearch{grid-column:span 2}
-#adultCatalogView #adultCatalogSort{grid-column:span 2}
+#adultCatalogView .adult-catalog-primary-controls{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(170px,1fr);gap:10px 12px;min-width:0}
+#adultCatalogView .adult-catalog-facet-fields{
+  box-sizing:border-box;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 12px;min-width:0;margin:0;padding:12px;
+  border:1px solid color-mix(in srgb,var(--line) 84%,var(--lilac));border-radius:11px;
+  background:color-mix(in srgb,var(--panel) 68%,var(--panel2) 32%)
+}
+#adultCatalogView .adult-catalog-facet-fields legend{padding:0 7px;color:var(--muted);font-size:11px;font-weight:700;letter-spacing:.02em}
 #adultCatalogView .catalog-filter-fields label{min-width:0;gap:7px;font-size:12px;line-height:1.4}
 #adultCatalogView .catalog-filter-fields input,
 #adultCatalogView .catalog-filter-fields select{
@@ -255,18 +260,17 @@
 }
 @media(max-width:700px){
   #adultCatalogView .adult-catalog-query-panel{padding:14px}
-  #adultCatalogView .catalog-filter-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-  #adultCatalogView #adultCatalogSearch{grid-column:1/-1}
-  #adultCatalogView #adultCatalogSort{grid-column:1/-1}
+  #adultCatalogView .catalog-filter-fields{gap:12px}
+  #adultCatalogView .adult-catalog-primary-controls{grid-template-columns:minmax(0,1.5fr) minmax(150px,1fr);gap:9px}
+  #adultCatalogView .adult-catalog-facet-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:11px}
   #adultCatalogView .adult-catalog-retry-list{grid-template-columns:minmax(0,1fr)}
   #adultCatalogView .adult-catalog-retry-toolbar span{width:100%;margin:0}
   #detailContent .adult-classification-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
   #detailContent .adult-classification-actions button:last-child{grid-column:1/-1}
 }
 @media(max-width:430px){
-  #adultCatalogView .catalog-filter-fields{grid-template-columns:minmax(0,1fr)}
-  #adultCatalogView #adultCatalogSearch{grid-column:auto}
-  #adultCatalogView #adultCatalogSort{grid-column:auto}
+  #adultCatalogView .adult-catalog-primary-controls{grid-template-columns:minmax(0,1fr)}
+  #adultCatalogView .adult-catalog-facet-fields{grid-template-columns:minmax(0,1fr)}
   #adultCatalogView .adult-catalog-filter-summary{align-items:stretch;flex-direction:column;gap:6px}
   #adultCatalogView .adult-catalog-filter-summary button{width:100%}
   #adultCatalogView .adult-catalog-active-filters{gap:6px}

@@ -603,6 +603,8 @@ test('Adult Catalog keeps a selected facet while its loaded options update and e
   const css=readFileSync(path.join(__dirname,'..','src','adult-catalog.css'),'utf8');
   assert.match(css,/@media\(max-width:700px\)/);
   assert.match(css,/@media\(max-width:430px\)/);
+  assert.match(html,/<div class="adult-catalog-primary-controls">[\s\S]*id="adultCatalogSearch"[\s\S]*id="adultCatalogSort"/);
+  assert.match(html,/<fieldset class="adult-catalog-facet-fields"><legend>분류 조건<\/legend>[\s\S]*id="adultCatalogProviderFilter"[\s\S]*id="adultCatalogStatusFilter"/);
 });
 
 test('Adult Catalog active-filter chips identify each condition and allow one condition to be cleared at a time', () => {
@@ -684,11 +686,12 @@ test('Adult Catalog search and management controls form one responsive query pan
   }
   const css=readFileSync(path.join(__dirname,'..','src','adult-catalog.css'),'utf8');
   assert.match(css,/#adultCatalogView \.adult-catalog-query-panel\{[^}]*border-radius:14px/);
-  assert.match(css,/#adultCatalogView \.catalog-filter-fields\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
-  assert.match(css,/#adultCatalogView #adultCatalogSearch\{grid-column:span 2\}/);
-  assert.match(css,/#adultCatalogView #adultCatalogSort\{grid-column:span 2\}/);
+  assert.match(css,/#adultCatalogView \.catalog-filter-fields\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(css,/#adultCatalogView \.adult-catalog-primary-controls\{[^}]*grid-template-columns:minmax\(0,1\.65fr\) minmax\(170px,1fr\)/);
+  assert.match(css,/#adultCatalogView \.adult-catalog-facet-fields\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
   assert.match(css,/@media\(max-width:700px\)\{\s*#adultCatalogView \.adult-catalog-query-panel/);
-  assert.match(css,/@media\(max-width:430px\)\{\s*#adultCatalogView \.catalog-filter-fields\{grid-template-columns:minmax\(0,1fr\)\}/);
+  assert.match(css,/@media\(max-width:700px\)\{[\s\S]*#adultCatalogView \.adult-catalog-facet-fields\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(css,/@media\(max-width:430px\)\{\s*#adultCatalogView \.adult-catalog-primary-controls\{grid-template-columns:minmax\(0,1fr\)\}\s*#adultCatalogView \.adult-catalog-facet-fields\{grid-template-columns:minmax\(0,1fr\)\}/);
 });
 
 test('retry queue visible-page selection toggles without clearing selections on other pages', () => {

@@ -88,6 +88,80 @@ struct GeneratedPatchPlan {
     source_module_ledger: Option<Value>,
     module_file_paths: BTreeSet<String>,
     excluded_module_ids: Vec<String>,
+    /// Planned unpacked resources remain separate from the installed-ASAR
+    /// ledger until the mixed-file journal and recovery path can commit them
+    /// atomically. Normal installed transactions leave this empty.
+    external_resources: ExternalResourcePlan,
+}
+
+const EXTERNAL_RESOURCE_ROOT: &str = "resources/app.asar.unpacked";
+const MAX_EXTERNAL_RESOURCE_BYTES: usize = 24 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExternalResourceAction {
+    Add,
+    Replace,
+    Remove,
+}
+
+impl ExternalResourceAction {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Add => "ADD",
+            Self::Replace => "REPLACE",
+            Self::Remove => "REMOVE",
+        }
+    }
+}
+
+/// A request is relative to app.asar.unpacked. Add requires an absent target;
+/// replace/remove require an exact source SHA so a changed upstream file is
+/// rejected before any transaction can stage it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExternalResourceMutation {
+    relative_path: String,
+    action: ExternalResourceAction,
+    expected_original_sha256: Option<String>,
+    replacement: Option<Vec<u8>>,
+}
+
+/// Persistable per-file facts. This is intentionally a sibling of the legacy
+/// Patch 03 ASAR module ledger: it does not reinterpret or rewrite that schema.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExternalResourceLedgerEntry {
+    relative_path: String,
+    action: ExternalResourceAction,
+    original_sha256: Option<String>,
+    result_sha256: Option<String>,
+    backup_relative_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ExternalResourcePlan {
+    root_relative_path: String,
+    entries: Vec<ExternalResourceLedgerEntry>,
+    /// Replacement bytes are held only in the generated plan and are not
+    /// written until a future mixed ASAR/resource journal owns the commit.
+    replacements: BTreeMap<String, Vec<u8>>,
+    plan_sha256: String,
+}
+
+impl ExternalResourcePlan {
+    fn ledger_json(&self) -> Value {
+        json!({
+            "namespace": "dino-patch03-external-resources-v1",
+            "schemaVersion": 1,
+            "rootRelativePath": self.root_relative_path,
+            "planSha256": self.plan_sha256,
+            "files": self.entries.iter().map(|entry| json!({
+                "path": entry.relative_path,
+                "action": entry.action.code(),
+                "originalSha256": entry.original_sha256,
+                "resultSha256": entry.result_sha256,
+                "backupRelativePath": entry.backup_relative_path,
+            })).collect::<Vec<_>>(),
+        })
+    }
 }
 
 const DYNAMIC_STATE_SCHEMA: u64 = 2;
@@ -558,6 +632,208 @@ fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+fn validate_external_relative_path(relative_path: &str) -> Result<Vec<&str>> {
+    if relative_path.is_empty() || relative_path.len() > 1024
+        || relative_path.contains(['\\', ':', '\0'])
+        || relative_path.chars().any(char::is_control)
+    {
+        return Err(fail("외부 리소스 경로가 허용 형식이 아닙니다."));
+    }
+    let components = relative_path.split('/').collect::<Vec<_>>();
+    if components.is_empty() || components.iter().any(|component| {
+        component.is_empty() || *component == "." || *component == ".."
+            || component.ends_with(['.', ' '])
+            || component.contains(['<', '>', '"', '|', '?', '*'])
+            || component.len() > 240
+    }) {
+        return Err(fail("외부 리소스 경로에 비어 있거나 안전하지 않은 구성 요소가 있습니다."));
+    }
+    for component in &components {
+        let device_base = component.split('.').next().unwrap_or_default().to_ascii_uppercase();
+        if matches!(device_base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || ["COM", "LPT"].iter().any(|prefix| {
+                device_base.strip_prefix(*prefix).is_some_and(|suffix| {
+                    suffix.len() == 1 && matches!(suffix.as_bytes()[0], b'1'..=b'9')
+                })
+            })
+        {
+            return Err(fail("외부 리소스 경로에 Windows 예약 이름이 있습니다."));
+        }
+    }
+    Ok(components)
+}
+
+fn metadata_is_reparse(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_type().is_symlink() || (metadata.file_attributes() & 0x400) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn external_resource_target(root: &Path, relative_path: &str) -> Result<(PathBuf, bool)> {
+    let components = validate_external_relative_path(relative_path)?;
+    asar::dir_only(root)?;
+    let canonical_install = fs::canonicalize(root)?;
+    let resources = canonical_install.join("resources");
+    asar::dir_only(&resources)?;
+    let unpacked = resources.join("app.asar.unpacked");
+    asar::dir_only(&unpacked)?;
+    let canonical_unpacked = fs::canonicalize(&unpacked)?;
+    if !canonical_unpacked.starts_with(&canonical_install) {
+        return Err(fail("app.asar.unpacked 경로가 설치 폴더 밖을 가리킵니다."));
+    }
+
+    let mut target = canonical_unpacked.clone();
+    let mut exists = false;
+    for (index, component) in components.iter().enumerate() {
+        target.push(*component);
+        let final_component = index + 1 == components.len();
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) => {
+                if metadata_is_reparse(&metadata) {
+                    return Err(fail(format!("외부 리소스 경로에 링크 또는 reparse point가 있습니다: {relative_path}")));
+                }
+                if final_component {
+                    if !metadata.is_file() {
+                        return Err(fail(format!("외부 리소스 대상이 일반 파일이 아닙니다: {relative_path}")));
+                    }
+                    exists = true;
+                } else if !metadata.is_dir() {
+                    return Err(fail(format!("외부 리소스의 부모 경로가 폴더가 아닙니다: {relative_path}")));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && final_component => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(fail(format!("외부 리소스의 부모 폴더가 없습니다: {relative_path}")));
+            }
+            Err(error) => return Err(fail(format!("외부 리소스 경로를 확인하지 못했습니다: {error}"))),
+        }
+    }
+
+    let parent = target.parent().ok_or_else(|| fail("외부 리소스 부모 경로가 없습니다."))?;
+    let canonical_parent = fs::canonicalize(parent)?;
+    if !canonical_parent.starts_with(&canonical_unpacked) {
+        return Err(fail("외부 리소스 대상이 허용된 unpacked 폴더 밖을 가리킵니다."));
+    }
+    if exists {
+        let canonical_target = fs::canonicalize(&target)?;
+        if !canonical_target.starts_with(&canonical_unpacked) {
+            return Err(fail("외부 리소스 파일이 허용된 unpacked 폴더 밖을 가리킵니다."));
+        }
+        target = canonical_target;
+    }
+    Ok((target, exists))
+}
+
+fn external_backup_relative_path(relative_path: &str, original_sha256: &str) -> String {
+    let path_hash = format!("{:X}", Sha256::digest(relative_path.as_bytes()));
+    format!("external-files/{}-{}.bak", &path_hash[..24], original_sha256)
+}
+
+fn prepare_external_resource_plan(
+    root: &Path,
+    mutations: &[ExternalResourceMutation],
+) -> Result<ExternalResourcePlan> {
+    let mut plan = ExternalResourcePlan {
+        root_relative_path: EXTERNAL_RESOURCE_ROOT.into(),
+        ..ExternalResourcePlan::default()
+    };
+    let mut seen_paths = BTreeSet::new();
+    for mutation in mutations {
+        let components = validate_external_relative_path(&mutation.relative_path)?;
+        let relative_path = components.join("/");
+        let collision_key = relative_path.to_lowercase();
+        if !seen_paths.insert(collision_key) {
+            return Err(fail(format!("외부 리소스 대상이 중복되거나 대소문자만 다릅니다: {relative_path}")));
+        }
+        let (target, exists) = external_resource_target(root, &relative_path)?;
+        let original_sha256 = if exists {
+            let metadata = asar::file_only(&target)?;
+            if metadata.len() > MAX_EXTERNAL_RESOURCE_BYTES as u64 {
+                return Err(fail(format!("외부 리소스가 계획 크기 제한을 초과했습니다: {relative_path}")));
+            }
+            Some(sha(&target)?)
+        } else {
+            None
+        };
+        match mutation.action {
+            ExternalResourceAction::Add => {
+                if mutation.expected_original_sha256.is_some() || exists || mutation.replacement.is_none() {
+                    return Err(fail(format!("새 외부 리소스의 원본 상태가 추가 조건과 다릅니다: {relative_path}")));
+                }
+            }
+            ExternalResourceAction::Replace | ExternalResourceAction::Remove => {
+                let expected = mutation.expected_original_sha256.as_deref()
+                    .filter(|value| valid_sha256(value))
+                    .ok_or_else(|| fail(format!("외부 리소스 원본 SHA-256이 없거나 잘못됐습니다: {relative_path}")))?;
+                if !exists || original_sha256.as_deref().is_none_or(|actual| !actual.eq_ignore_ascii_case(expected)) {
+                    return Err(fail(format!("외부 리소스 원본이 예상 SHA-256과 다릅니다: {relative_path}")));
+                }
+                if (mutation.action == ExternalResourceAction::Replace) != mutation.replacement.is_some() {
+                    return Err(fail(format!("외부 리소스 변경 내용과 작업 유형이 맞지 않습니다: {relative_path}")));
+                }
+            }
+        }
+        if mutation.replacement.as_ref().is_some_and(|bytes| bytes.len() > MAX_EXTERNAL_RESOURCE_BYTES) {
+            return Err(fail(format!("외부 리소스 변경 내용이 계획 크기 제한을 초과했습니다: {relative_path}")));
+        }
+        let result_sha256 = mutation.replacement.as_ref()
+            .map(|bytes| format!("{:X}", Sha256::digest(bytes)));
+        let backup_relative_path = original_sha256.as_deref()
+            .map(|digest| external_backup_relative_path(&relative_path, digest));
+        if let Some(bytes) = &mutation.replacement {
+            plan.replacements.insert(relative_path.clone(), bytes.clone());
+        }
+        plan.entries.push(ExternalResourceLedgerEntry {
+            relative_path,
+            action: mutation.action,
+            original_sha256,
+            result_sha256,
+            backup_relative_path,
+        });
+    }
+    plan.entries.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    let mut digest = Sha256::new();
+    digest.update(b"dino-patch03-external-resource-plan-v1\0");
+    digest.update(EXTERNAL_RESOURCE_ROOT.as_bytes());
+    for entry in &plan.entries {
+        digest.update(entry.relative_path.as_bytes());
+        digest.update([0]);
+        digest.update(entry.action.code().as_bytes());
+        digest.update([0]);
+        digest.update(entry.original_sha256.as_deref().unwrap_or("-").as_bytes());
+        digest.update([0]);
+        digest.update(entry.result_sha256.as_deref().unwrap_or("-").as_bytes());
+        digest.update([0xFF]);
+    }
+    plan.plan_sha256 = format!("{:X}", digest.finalize());
+    Ok(plan)
+}
+
+fn attach_external_resource_plan(
+    plan: &mut GeneratedPatchPlan,
+    resources: ExternalResourcePlan,
+) -> Result<()> {
+    if !plan.external_resources.entries.is_empty() {
+        return Err(fail("ASAR 패치 계획에 외부 리소스 계획이 이미 연결돼 있습니다."));
+    }
+    if resources.entries.is_empty() {
+        return Ok(());
+    }
+    let mut revision = Sha256::new();
+    revision.update(b"dino-patch03-mixed-plan-v1\0");
+    revision.update(plan.revision_id.as_bytes());
+    revision.update(resources.plan_sha256.as_bytes());
+    plan.revision_id = format!("{:X}", revision.finalize());
+    plan.external_resources = resources;
+    Ok(())
+}
+
 fn structural_revision_id(
     set: PatchSet,
     version: &str,
@@ -968,6 +1244,7 @@ fn compose_verified_selection_with_modules(
         version, original_sha256, revision_id, changes, removals,
         changed_file_hashes, module_ledger, source_module_ledger,
         module_file_paths: scope, excluded_module_ids,
+        external_resources: ExternalResourcePlan::default(),
     })
 }
 
@@ -2834,6 +3111,130 @@ mod versionless_tests {
     use std::sync::Mutex;
 
     static APPDATA_LOCK: Mutex<()> = Mutex::new(());
+
+    fn external_fixture(label: &str) -> Result<(PathBuf, PathBuf)> {
+        let root = std::env::temp_dir().join(format!(
+            "dino-external-resource-plan-{label}-{}-{}",
+            std::process::id(), Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let unpacked = root.join("resources").join("app.asar.unpacked");
+        fs::create_dir_all(&unpacked)?;
+        Ok((root, unpacked))
+    }
+
+    #[test]
+    fn external_resource_plan_hashes_add_replace_remove_and_preserves_asar_ledger_scope() -> Result<()> {
+        let (root, unpacked) = external_fixture("three-ops")?;
+        let replace_path = unpacked.join("theme.css");
+        let remove_path = unpacked.join("old-font.woff2");
+        fs::write(&replace_path, b"official theme")?;
+        fs::write(&remove_path, b"official font")?;
+        let replace_sha = format!("{:X}", Sha256::digest(b"official theme"));
+        let remove_sha = format!("{:X}", Sha256::digest(b"official font"));
+        let mutations = vec![
+            ExternalResourceMutation {
+                relative_path: "fonts/custom.woff2".into(),
+                action: ExternalResourceAction::Add,
+                expected_original_sha256: None,
+                replacement: Some(b"new font bytes".to_vec()),
+            },
+            ExternalResourceMutation {
+                relative_path: "theme.css".into(),
+                action: ExternalResourceAction::Replace,
+                expected_original_sha256: Some(replace_sha.clone()),
+                replacement: Some(b"patched theme".to_vec()),
+            },
+            ExternalResourceMutation {
+                relative_path: "old-font.woff2".into(),
+                action: ExternalResourceAction::Remove,
+                expected_original_sha256: Some(remove_sha.clone()),
+                replacement: None,
+            },
+        ];
+        fs::create_dir(unpacked.join("fonts"))?;
+        let resources = prepare_external_resource_plan(&root, &mutations)?;
+        assert_eq!(resources.root_relative_path, EXTERNAL_RESOURCE_ROOT);
+        assert_eq!(resources.entries.len(), 3);
+        let added = resources.entries.iter().find(|entry| entry.action == ExternalResourceAction::Add).unwrap();
+        assert_eq!(added.relative_path, "fonts/custom.woff2");
+        assert_eq!(added.original_sha256, None);
+        assert_eq!(added.backup_relative_path, None);
+        let replaced = resources.entries.iter().find(|entry| entry.action == ExternalResourceAction::Replace).unwrap();
+        assert_eq!(replaced.original_sha256.as_deref(), Some(replace_sha.as_str()));
+        assert_eq!(replaced.result_sha256.as_deref(), Some(format!("{:X}", Sha256::digest(b"patched theme")).as_str()));
+        assert!(replaced.backup_relative_path.as_deref().unwrap().starts_with("external-files/"));
+        let removed = resources.entries.iter().find(|entry| entry.action == ExternalResourceAction::Remove).unwrap();
+        assert_eq!(removed.original_sha256.as_deref(), Some(remove_sha.as_str()));
+        assert_eq!(removed.result_sha256, None);
+        assert!(resources.plan_sha256.len() == 64);
+
+        let mut generated = GeneratedPatchPlan {
+            version: "0.5.68".into(), original_sha256: "A".repeat(64), revision_id: "before".into(),
+            changes: BTreeMap::new(), removals: BTreeSet::new(), changed_file_hashes: BTreeMap::new(),
+            module_ledger: None, source_module_ledger: None, module_file_paths: BTreeSet::new(),
+            excluded_module_ids: Vec::new(), external_resources: ExternalResourcePlan::default(),
+        };
+        attach_external_resource_plan(&mut generated, resources)?;
+        assert_ne!(generated.revision_id, "before", "the mixed plan identity includes resource hashes");
+        assert_eq!(generated.external_resources.entries.len(), 3);
+        let external_ledger = generated.external_resources.ledger_json();
+        assert_eq!(external_ledger["namespace"], "dino-patch03-external-resources-v1");
+        assert_eq!(external_ledger["files"].as_array().map(Vec::len), Some(3));
+        assert!(generated.module_ledger.is_none(), "the existing ASAR module ledger remains unchanged");
+        assert_eq!(fs::read(replace_path)?, b"official theme", "planning never writes external files");
+        assert_eq!(fs::read(remove_path)?, b"official font", "planning never removes external files");
+        assert!(!unpacked.join("fonts/custom.woff2").exists(), "planning never adds external files");
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn external_resource_plan_rejects_traversal_aliases_collisions_and_stale_sources() -> Result<()> {
+        for path in ["", "../outside.dll", "fonts/../../outside", "/rooted.css", "C:/absolute.dll", "fonts\\escape.css", "NUL.txt", "fonts/trailing. "] {
+            assert!(validate_external_relative_path(path).is_err(), "unsafe path was accepted: {path:?}");
+        }
+        let (root, unpacked) = external_fixture("reject")?;
+        fs::create_dir(unpacked.join("fonts"))?;
+        let collision = vec![
+            ExternalResourceMutation { relative_path: "fonts/Theme.css".into(), action: ExternalResourceAction::Add,
+                expected_original_sha256: None, replacement: Some(b"one".to_vec()) },
+            ExternalResourceMutation { relative_path: "fonts/theme.css".into(), action: ExternalResourceAction::Add,
+                expected_original_sha256: None, replacement: Some(b"two".to_vec()) },
+        ];
+        assert!(prepare_external_resource_plan(&root, &collision).is_err(), "case-only target aliases must not race on Windows");
+        let stale = ExternalResourceMutation { relative_path: "fonts/source.css".into(), action: ExternalResourceAction::Replace,
+            expected_original_sha256: Some("0".repeat(64)), replacement: Some(b"replacement".to_vec()) };
+        fs::write(unpacked.join("fonts/source.css"), b"current source")?;
+        assert!(prepare_external_resource_plan(&root, &[stale]).is_err(), "stale source hashes fail closed");
+        assert_eq!(fs::read(unpacked.join("fonts/source.css"))?, b"current source");
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn external_resource_plan_rejects_directory_links_before_following_them() -> Result<()> {
+        let (root, unpacked) = external_fixture("link")?;
+        let outside = root.join("outside");
+        fs::create_dir(&outside)?;
+        fs::write(outside.join("sentinel.css"), b"outside remains unchanged")?;
+        let link = unpacked.join("linked");
+        #[cfg(windows)]
+        let link_result = std::os::windows::fs::symlink_dir(&outside, &link);
+        #[cfg(unix)]
+        let link_result = std::os::unix::fs::symlink(&outside, &link);
+        if let Err(error) = link_result {
+            let _ = fs::remove_dir_all(root);
+            return Err(fail(format!("격리 링크 보호 검사를 위한 임시 디렉터리 링크를 만들지 못했습니다: {error}")));
+        }
+        let mutation = ExternalResourceMutation { relative_path: "linked/sentinel.css".into(),
+            action: ExternalResourceAction::Remove,
+            expected_original_sha256: Some(format!("{:X}", Sha256::digest(b"outside remains unchanged"))),
+            replacement: None };
+        assert!(prepare_external_resource_plan(&root, &[mutation]).is_err());
+        assert_eq!(fs::read(outside.join("sentinel.css"))?, b"outside remains unchanged");
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
 
     #[cfg(feature = "isolated-validation-candidates")]
     #[test]

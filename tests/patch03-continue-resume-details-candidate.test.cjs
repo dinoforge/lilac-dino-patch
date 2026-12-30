@@ -14,6 +14,9 @@ const {
   STYLE_DESTINATION,
   applyCandidate,
 } = require(path.join(moduleRoot, 'continue-resume-details.candidate.cjs'));
+const historyRuntime = fs.readFileSync(path.join(moduleRoot, 'history-grouping.js'), 'utf8');
+const historyStyle = fs.readFileSync(path.join(moduleRoot, 'history-grouping.css'), 'utf8');
+const { applyCandidate: applyHistoryCandidate } = require(path.join(moduleRoot, 'history-grouping.candidate.cjs'));
 const candidateSource = fs.readFileSync(path.join(moduleRoot, 'continue-resume-details.candidate.cjs'), 'utf8');
 const runtimeSource = fs.readFileSync(path.join(moduleRoot, 'continue-resume-details.js'), 'utf8');
 const styleSource = fs.readFileSync(path.join(moduleRoot, 'continue-resume-details.css'), 'utf8');
@@ -98,6 +101,39 @@ for (const version of ['0.5.67', '0.5.68']) {
     }
   });
 }
+
+test('history grouping and continue details compose over one history writer without changing record identity', () => {
+  const app = [
+    `function renderHistory(){const list=$('#historyList');list.replaceChildren(...state.history.map(h=>{return h;}));updateHistorySelectionBar();$('#historyCount').textContent=state.history.length;}`,
+    'function renderContinue(){el.onclick=()=>playHistoryItem(h);}',
+    "function updateContinue(){item.progress=Math.max(0,Math.min(100,Math.round(v.currentTime/duration*100)));card.querySelector(':scope > span').textContent=`EP.${item.episode?.number||1} · ${item.progress}%`}",
+    'function historyResume(){const context={resumeProgress:item.progress,replacesHistory:historyKeyOf(item)}}',
+    'function applyPendingResume(){const target=pendingResumeSeconds??duration*pendingResumeProgress/100;return target}',
+    'function init(){return true;}\ninit();',
+  ].join('\n');
+  const host = new Map([
+    ['src/app.js', app],
+    ['src/index.html', '<button id="selectHistory" class="text-btn">선택</button>\n<script src="app.js"></script>'],
+  ]);
+  const historyConnected = applyHistoryCandidate(host, historyRuntime, historyStyle);
+  const combined = applyCandidate(historyConnected, runtimeSource, styleSource);
+  const html = combined.get('src/index.html');
+  const patchedApp = combined.get('src/app.js');
+  assert.doesNotThrow(() => new vm.Script(patchedApp));
+  assert.match(patchedApp, /__dinoPatch03HistoryGroups\?\.render\(list,state\.history,historySelection\.active\)/);
+  assert.match(patchedApp, /__dinoPatch03ContinueDetails\?\.update\(el,h\)/);
+  assert.match(patchedApp, /__dinoPatch03ContinueDetails\?\.bindSave/);
+  assert.equal((patchedApp.match(/saveHistorySoon\(\)/g) || []).length, 1,
+    'continue position details reuse the official history save path instead of creating another writer');
+  const historyScript = html.indexOf('dino-patch03-history-groups.js');
+  const resumeScript = html.indexOf('dino-patch03-continue-resume-details.js');
+  const hostScript = html.indexOf('<script src="app.js"></script>');
+  assert.ok(historyScript >= 0 && resumeScript >= 0 && hostScript >= 0);
+  assert.ok(historyScript < hostScript && resumeScript < hostScript,
+    'both optional runtimes load before the shared official app renderer');
+  assert.equal(combined.get('src/dino-patch03-history-groups.js'), historyRuntime);
+  assert.equal(combined.get('src/dino-patch03-continue-resume-details.js'), runtimeSource);
+});
 
 test('resume time display uses saved position and duration without changing history records', () => {
   const document = { createElement: () => ({ className: '', hidden: false, textContent: '' }) };

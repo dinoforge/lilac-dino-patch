@@ -1548,3 +1548,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Patch 03 — COMPLETE (후보 회귀 수정):** 실제 공식 `play()`/`applyPendingResume()` 흐름에서 기존 95% 이상 시청 기록은 처음부터 시작한다는 규칙을 확인했다. 초 단위 위치가 이 규칙을 덮지 않도록 저장된 진행률과 위치/저장 길이 비율 중 하나가 95% 이상이면 시작 위치 0을 사용한다. stale progress도 위치 비율로 보호한다.
 - **집중 검사 — PASS:** 이어보기 후보 Node 검사 6/6. v0.5.67/v0.5.68 고정 SHA 원본 변환에서 `currentPlaybackContext.resumeProgress` 소비, 95% 경계 및 stale percent 사례를 확인했다. JS 구문 검사와 `git diff --check` 통과.
 - **실행/패키지 — NOT_TESTED:** 생성 ASAR, Rust registry 실행, 실제 Electron 이어보기 동작은 확인하지 않았다. 후보는 계속 test-only이며 운영 registry는 비어 있다.
+
+## 2026-12-30 외부 리소스 계획 시작 및 Adult Catalog 검색 구조 정리
+
+- **Patch 03 후보 연결 — PARTIAL:** 기록 그룹화와 이어보기 상세 후보를 같은 호스트 변환에 연속 적용하는 회귀를 추가했다. 양쪽 런타임이 기존 `state.history`/`saveHistorySoon()` 경로를 공유하고 별도 기록 writer를 추가하지 않는지, 스크립트 로드가 `app.js`보다 앞서는지 확인한다. 두 후보는 계속 격리 후보이며 production registry는 0개다.
+- **외부 파일 트랜잭션 — PARTIAL (계획 계층만):** 공통 `GeneratedPatchPlan`에 외부 리소스 계획을 연결할 슬롯을 추가했다. 첫 범위는 기존 `resources/app.asar.unpacked` 안의 일반 파일이며 Add/Replace/Remove, 정확한 원본 SHA, 결과 SHA, 별도 namespaced per-file ledger 및 향후 백업 상대 경로를 계획한다. 절대/상위 경로, Windows 예약 이름, 대소문자 alias, 링크/reparse point 및 stale source를 거부하고 기존 `ModuleLedger`를 변경하지 않는다. 파일 쓰기·백업 생성·pending journal·mixed rollback·전환/제거 복구는 아직 미연결이므로 운영 적용은 불가하다.
+- **Adult Catalog UI — PARTIAL:** 검색·정렬을 주 조작 영역으로 묶고 공급원·연도·형식·분류 상태를 `fieldset`으로 분리했다. 넓은 화면은 4개 조건 열, 700px 이하 2열, 430px 이하 1열로 접힌다. 기존 컨트롤 ID와 필터 동작은 유지한다. 실제 Electron 캡처는 없다.
+- **집중 검사 — PASS:** Adult Catalog `node --test` 48건(47 pass, 1 기존 ASAR 입력 의존 skip, 0 fail), 이어보기/기록 후보 `node --test` 7/7, 변경 검사 파일 `node --check`, 요청 파일 `git diff --check` 통과. Rust focused test는 실행 시작 전 공용 target `.cargo-build-lock` open `Access denied (os error 5)`로 BLOCKED이며 잠금/ACL/target 우회는 하지 않았다. Rust 변경은 compile 미확인이다.
+- **패키지/실화면 — NOT_TESTED:** 이번 변경을 포함한 ASAR 생성·설치·복원 및 실제 Electron 화면은 검증하지 않았다. Patch 01/02 알고리즘은 새 결함 근거가 없어 변경하지 않았다.
+- **Git/보호:** 요청 변경만 게시 범위로 분리한다. 기존 unrelated 파일 7개, 실제 설치본·사용자 프로필·v0.2.3 산출물은 보존한다.
