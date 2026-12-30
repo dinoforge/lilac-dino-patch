@@ -552,6 +552,18 @@
         : typeof value === 'string' ? value.split(/[,|/]/).slice(0, 24) : [];
     }).map(value => String(value || '').trim().slice(0, 240)).filter(Boolean);
   }
+  function mixedTitleTermsMatch(query, titleValues) {
+    const rawTokens=String(query||'').normalize('NFKC').match(/[\p{Script=Latin}\p{N}]+|[\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]+/gu)||[];
+    const tokens=[...new Set(rawTokens.map(titleKey).filter(Boolean))];
+    if(tokens.length<2)return false;
+    const candidates=titleValues.map(titleKey).filter(Boolean);
+    return tokens.every(token=>{
+      const numeric=/^\p{N}+$/u.test(token);
+      const letters=Array.from(token).filter(char=>/\p{L}/u.test(char)).length;
+      if(!numeric&&letters<( /[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f\u3040-\u30ff\u3400-\u9fff]/u.test(token)?2:4))return false;
+      return candidates.some(candidate=>candidate.includes(token));
+    });
+  }
   function itemSearchMatch(item, query) {
     const key = titleKey(query);
     if (!key) return '';
@@ -566,6 +578,7 @@
     if (aliasKeys.includes(key)) return 'alias';
     if (Array.from(key).length >= 3
       && (titleKeys.some(value => value.includes(key)) || aliasKeys.some(value => value.includes(key)))) return 'contains';
+    if(mixedTitleTermsMatch(query,[...explicit,...aliasesForSearch]))return 'contains';
 
     const initialKey = initialQueryKey(query);
     if (initialKey) {

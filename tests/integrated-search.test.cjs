@@ -445,6 +445,32 @@ test('single-character Latin and Japanese title typos rank below exact titles wi
   assert.equal(staleKoreanHint[0].searchMatchKind, '', 'a stale Korean-only provider hint cannot rank an unrelated English title');
 });
 
+test('mixed-language title terms and width variants match one work without admitting short ambiguous terms', () => {
+  const mixed=groupResults([item('reanime','mixed-title',{
+    title:'Frieren: Beyond Journey’s End',title_korean:'장송의 프리렌',title_japanese:'葬送のフリーレン',title_romaji:'Sousou no Frieren'
+  })])[0];
+  const unrelated=groupResults([item('miruro','unrelated-mixed',{
+    title:'A Different Series',title_korean:'다른 작품'
+  })])[0];
+  const ranked=rankGroups([unrelated,mixed],'장송의 Frieren');
+  assert.equal(ranked[0].groupKey,mixed.groupKey);
+  assert.equal(ranked[0].searchMatchKind,'contains',
+    'tokens may be covered by different verified title fields on the same source record');
+  assert.equal(groupResults([mixed.sourceItems[0],unrelated.sourceItems[0]]).length,2,
+    'mixed title terms do not merge different provider identities');
+
+  const fullWidthLatin=rankGroups([mixed],'Ｆｒｉｅｒｅｎ');
+  assert.equal(fullWidthLatin[0].groupKey,mixed.groupKey,'NFKC equates fullwidth and Latin title spellings');
+  const halfWidthKana=rankGroups([mixed],'ｿｳｿｳﾉﾌﾘｰﾚﾝ');
+  assert.equal(halfWidthKana[0].groupKey,mixed.groupKey,'NFKC equates halfwidth kana with the native title');
+
+  const ambiguous=groupResults([item('reanime','short-mixed',{
+    title:'AI',title_korean:'프리렌'
+  })])[0];
+  assert.equal(rankGroups([ambiguous],'ＡＩ 프리렌').length,0,
+    'short Latin terms are not expanded into a broad cross-language match');
+});
+
 test('verified title variants outrank a fuzzy direct title but do not displace exact results', () => {
   const variant = groupResults([item('reanime', 'variant', {
     title: 'Sousou no Frieren', title_korean: '장송의 프리랜', anilistId: 501
