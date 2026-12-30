@@ -1186,9 +1186,29 @@ test('normalized duplicate title variants do not consume the bounded lookup slot
   assert.equal(result.records[0].sourceMatch.title, '原作の日本語題名');
 });
 
+test('a provider-supplied exact synonym can fill an unused bounded lookup slot', async () => {
+  const source = item({
+    id: 'provider-synonym-only', mal_id: 'reanime:provider-synonym-only',
+    title: '표시용 제목', title_english: '', title_japanese: '', romaji: '', title_native: '', title_original: '',
+    synonyms: ['공급원 원제 별칭', '두 번째 별칭'], anilistId: null, malId: null,
+    year: 2021, type: 'OVA', season: 'FALL 2021'
+  });
+  const queries = catalogQueries([source]).requests;
+  assert.deepEqual(queries.map(request => request.title), ['표시용 제목', '공급원 원제 별칭'],
+    'only the first bounded provider synonym is considered after distinct title fields');
+  const media = { id: 711, idMal: 811, seasonYear: 2021, format: 'OVA', season: 'FALL',
+    title: { romaji: '공급원 원제 별칭' }, synonyms: [], genres: ['Drama'] };
+  const result = await lookupAdultCatalogMetadata([source], async () => ({
+    search0: searchPage([]), search1: searchPage([media])
+  }));
+  assert.equal(result.records.length, 1);
+  assert.equal(result.records[0].sourceMatch.title, '공급원 원제 별칭');
+  assert.equal(result.records[0].status, 'NOT_HENTAI', 'the existing explicit-genre rule remains unchanged');
+});
+
 test('title lookup rejects wrong year, format, season, near titles, and ambiguous AniList matches', async () => {
   const source = item({ id: 'unmapped-title', mal_id: 'reanime:unmapped-title', title: 'Exact Catalog Title',
-    title_english: '', title_japanese: '', romaji: '', anilistId: null, malId: null, year: 2021, type: 'TV', season: 'FALL 2021' });
+    title_english: '', title_japanese: '', romaji: '', synonyms: [], anilistId: null, malId: null, year: 2021, type: 'TV', season: 'FALL 2021' });
   const candidate = overrides => ({ id: 900, idMal: 901, seasonYear: 2021, format: 'TV', season: 'FALL',
     title: { romaji: 'Exact Catalog Title' }, synonyms: [], genres: ['Hentai'], ...overrides });
   const lookup = async (media, hasNextPage = false) => lookupAdultCatalogMetadata([source], async () => ({

@@ -31,7 +31,8 @@ function sourceTitleValues(item) {
     item?.title_japanese,
     item?.romaji,
     item?.title_native,
-    item?.title_original
+    item?.title_original,
+    ...(Array.isArray(item?.synonyms) ? item.synonyms.slice(0, 24) : [])
   ].filter(value => typeof value === 'string').map(value => value.trim())
     .filter(value => value.length >= 3 && value.length <= 300)
     .filter(value => {

@@ -1525,3 +1525,10 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **집중 검사 — PASS:** `tests/adult-catalog-metadata.test.cjs` 47건 중 46 통과, 0 실패, 기존 ASAR 입력 의존 skip 1. 새 회귀는 제목·영어 변형이 정규화 중복이어도 일본어 원제 AniList 응답을 정확한 연도·형식·시즌 기준으로 연결하는지 확인한다. 변경 JS 두 파일의 `node --check`와 `git diff --check` 통과.
 - **실서비스/패키지 — NOT_TESTED:** AniList 실서비스와 라이브러리 UI는 호출·조작하지 않았다. 최신 Rust ASAR 합성은 기존 shared Cargo target 잠금 접근 차단 상태라 재시도하지 않았으며 이 소스 변경을 생성 패키지로 검증하지 않았다.
 - **보호/Git:** 이번 기능 단위에서는 adapter, 회귀 테스트 및 이 기록만 게시한다. 기존 무관한 변경은 계속 보존한다. 실제 설치본·프로필·정식 산출물은 변경하지 않았다.
+
+## 2026-12-30 Patch 02 공급원 별칭 조회 보완
+
+- **Patch 02 — COMPLETE (source):** 정규화 후에도 두 번째 제목 슬롯이 남을 때 공급원이 제공한 첫 유효 별칭을 exact-title fallback으로 사용한다. 별칭을 쓰더라도 AniList 연도·형식·시즌 및 고유 결과 검사와 명시적 Hentai 분류 조건은 그대로 적용하며 작품당 제목 요청은 2개를 넘지 않는다.
+- **집중 검사 — PASS:** `tests/adult-catalog-metadata.test.cjs` 48건 중 47 통과, 0 실패, 기존 생성 ASAR 입력 의존 skip 1. 새 사례는 제목 슬롯이 남은 경우 공급원 별칭으로 exact AniList 매칭하고 음성 장르를 그대로 `NOT_HENTAI`로 기록하는지 확인한다. JS 구문 검사와 `git diff --check` 통과.
+- **실서비스/패키지 — NOT_TESTED:** 실제 AniList 요청과 최신 Rust ASAR 생성은 수행하지 않았다. 후자는 기존 shared-target 잠금 접근 차단 상태이며 재시도하지 않았다.
+- **보호/Git:** 제품 adapter·회귀 테스트·이 기록만 게시 대상으로 둔다. 기존 unrelated 변경 및 설치 데이터는 보존한다.
