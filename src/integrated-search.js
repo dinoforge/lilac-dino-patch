@@ -574,12 +574,17 @@
       return candidateInitials.some(value => value.includes(initialKey)) || item?.dinoKoreanSearchMatch === 'chosung'
         ? 'chosung' : '';
     }
-    if (/[가-힣]/u.test(String(query || '')) && Array.from(key).length >= 4) {
-      const candidates = [...explicit, ...aliasesForSearch]
-        .filter(value => /[가-힣]/u.test(String(value || ''))).map(titleKey);
-      if (candidates.some(value => editDistanceAtMostOneInSubstring(key, value)) || item?.dinoKoreanSearchMatch === 'typo') return 'typo';
+    const queryText=String(query||'');
+    const koreanQuery=/[가-힣ㄱ-ㅎᄀ-ᇂ]/u.test(queryText);
+    const japaneseQuery=/[\u3040-\u30ff\u3400-\u9fff]/u.test(queryText);
+    const minimumTypoLength=koreanQuery?4:japaneseQuery?5:6;
+    if (/\p{L}/u.test(queryText) && Array.from(key).length >= minimumTypoLength) {
+      const candidates = [...explicit, ...aliasesForSearch].map(titleKey);
+      if (candidates.some(value => editDistanceAtMostOneInSubstring(key, value))
+        || koreanQuery && item?.dinoKoreanSearchMatch === 'typo') return 'typo';
     }
-    return item?.dinoKoreanSearchMatch === 'title' ? 'exact' : item?.dinoKoreanSearchMatch || '';
+    const providerMatch=item?.dinoKoreanSearchMatch||'';
+    return providerMatch==='title'?'exact':providerMatch==='typo'&&!koreanQuery?'':providerMatch;
   }
   const SEARCH_MATCH_RANK = { exact: 5, alias: 4, variant: 4, contains: 3, chosung: 2, typo: 1 };
   function rankGroups(groups, query, { titleVariantEvidence = [] } = {}) {

@@ -420,6 +420,31 @@ test('exact Korean titles rank above typo candidates and similar works remain se
   assert.equal(distinct.length, 2, 'title similarity never merges separate AniList identities');
 });
 
+test('single-character Latin and Japanese title typos rank below exact titles without merging works', () => {
+  const rankedLatin = rankGroups([
+    groupResults([item('reanime', 'latin-unrelated', { title: 'A Different Series' })])[0],
+    groupResults([item('miruro', 'latin-typo', { title: 'Frieren' })])[0],
+    groupResults([item('animenosub', 'latin-exact', { title: 'Frieron' })])[0]
+  ], 'Frieron');
+  assert.deepEqual(rankedLatin.map(group => group.sourceItems[0].mal_id), [
+    'animenosub:latin-exact', 'miruro:latin-typo', 'reanime:latin-unrelated'
+  ]);
+  assert.deepEqual(rankedLatin.map(group => group.searchMatchKind), ['exact', 'typo', '']);
+
+  const rankedJapanese = rankGroups([
+    groupResults([item('reanime', 'japanese-unrelated', { title: '別の作品です' })])[0],
+    groupResults([item('miruro', 'japanese-typo', { title: '葬送のフリーレン' })])[0]
+  ], '葬送のフリーレソ');
+  assert.equal(rankedJapanese[0].sourceItems[0].mal_id, 'miruro:japanese-typo');
+  assert.equal(rankedJapanese[0].searchMatchKind, 'typo');
+  assert.equal(rankedJapanese.length, 2, 'fuzzy ranking does not merge or discard separate results');
+
+  const staleKoreanHint = rankGroups([
+    groupResults([item('reanime', 'stale-korean-hint', { title: 'Unrelated Title', dinoKoreanSearchMatch: 'typo' })])[0]
+  ], 'Frieron');
+  assert.equal(staleKoreanHint[0].searchMatchKind, '', 'a stale Korean-only provider hint cannot rank an unrelated English title');
+});
+
 test('verified title variants outrank a fuzzy direct title but do not displace exact results', () => {
   const variant = groupResults([item('reanime', 'variant', {
     title: 'Sousou no Frieren', title_korean: '장송의 프리랜', anilistId: 501
