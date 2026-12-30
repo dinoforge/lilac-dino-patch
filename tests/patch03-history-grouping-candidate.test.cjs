@@ -289,6 +289,39 @@ test('a saved external work key that conflicts with the record ID falls back to 
   assert.deepEqual(Array.from(groups, group => group.items[0].key).sort(), ['conflicting-key', 'direct-id-peer', 'key-peer']);
 });
 
+test('a conflicting saved MAL key also stays provider-scoped', () => {
+  const { context } = loadHistoryHelper();
+  const entries = [
+    { key: 'conflicting-mal-key', workIdentityKey: 'mal:52991', anime: { provider: 'linkani', id: 'la-1', malId: 62000, season: 'SPRING', seasonYear: 2024, type: 'TV' } },
+    { key: 'mal-key-peer', workIdentityKey: 'mal:52991', anime: { provider: 'miruro', id: 'mi-2', malId: 52991, season: 'SPRING', seasonYear: 2024, type: 'TV' } },
+    { key: 'direct-mal-peer', workIdentityKey: 'mal:62000', anime: { provider: 'animenosub', id: 'an-3', malId: 62000, season: 'SPRING', seasonYear: 2024, type: 'TV' } },
+  ];
+
+  const groups = context.__dinoPatch03HistoryGroups.groupHistoryRecords(entries);
+  assert.equal(groups.length, 3, 'MAL ID conflicts are not joined through a stale saved key');
+  assert.equal(groups[0].key.startsWith('provider\u0000linkani\u0000la-1'), true);
+  assert.deepEqual(Array.from(groups, group => group.items[0].key).sort(), ['conflicting-mal-key', 'direct-mal-peer', 'mal-key-peer']);
+});
+
+test('conflicting AniList-to-MAL and MAL-to-AniList relationships suppress only ambiguous cross-provider groups', () => {
+  const { context } = loadHistoryHelper();
+  const entries = [
+    { key: 'anilist-shared-mal-900', workIdentityKey: 'anilist:100', anime: { provider: 'reanime', id: 're-1', anilistId: 100, malId: 900, season: 'FALL', seasonYear: 2023, type: 'TV' } },
+    { key: 'anilist-shared-mal-901', workIdentityKey: 'anilist:100', anime: { provider: 'miruro', id: 'mi-2', anilistId: 100, malId: 901, season: 'FALL', seasonYear: 2023, type: 'TV' } },
+    { key: 'mal-shared-anilist-101', workIdentityKey: 'anilist:101', anime: { provider: 'animenosub', id: 'an-3', anilistId: 101, malId: 900, season: 'FALL', seasonYear: 2023, type: 'TV' } },
+    { key: 'ani-only', workIdentityKey: 'anilist:100', anime: { provider: 'linkani', id: 'la-4', anilistId: 100, season: 'FALL', seasonYear: 2023, type: 'TV' } },
+    { key: 'consistent-a', workIdentityKey: 'anilist:102', anime: { provider: 'reanime', id: 're-5', anilistId: 102, malId: 902, season: 'SPRING', seasonYear: 2024, type: 'TV' } },
+    { key: 'consistent-b', workIdentityKey: 'mal:902', anime: { provider: 'miruro', id: 'mi-6', anilistId: 102, malId: 902, season: 'SPRING', seasonYear: 2024, type: 'TV' } },
+  ];
+
+  const groups = context.__dinoPatch03HistoryGroups.groupHistoryRecords(entries);
+  assert.equal(groups.length, 5, 'ambiguous ID relationships stay provider-scoped while a consistent pair still groups');
+  assert.deepEqual(Array.from(groups.slice(0, 4), group => group.items[0].key), [
+    'anilist-shared-mal-900', 'anilist-shared-mal-901', 'mal-shared-anilist-101', 'ani-only'
+  ]);
+  assert.deepEqual(Array.from(groups[4].items, item => item.key), ['consistent-a', 'consistent-b']);
+});
+
 test('group history puts each work latest record first and orders groups by latest update without mutating storage', () => {
   const { context } = loadHistoryHelper();
   const entries = [

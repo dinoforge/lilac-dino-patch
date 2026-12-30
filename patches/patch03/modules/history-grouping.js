@@ -18,7 +18,42 @@
     return Number.isSafeInteger(id) ? String(id) : '';
   }
 
-  function stableWorkKey(item) {
+  function externalIdsFor(item) {
+    const anime = item?.anime;
+    const ids = {
+      anilist: numericWorkId(anime?.anilistId),
+      mal: numericWorkId(anime?.malId),
+    };
+    const key = String(item?.workIdentityKey || '').trim().match(/^(anilist|mal):([1-9]\d*)$/i);
+    if (!key) return { ids, conflict: false };
+    const kind = key[1].toLowerCase();
+    if (ids[kind] && ids[kind] !== key[2]) return { ids, conflict: true };
+    ids[kind] ||= key[2];
+    return { ids, conflict: false };
+  }
+
+  function ambiguousExternalIds(items) {
+    const links = { anilist: new Map(), mal: new Map() };
+    for (const item of items) {
+      const external = externalIdsFor(item);
+      if (external.conflict || !external.ids.anilist || !external.ids.mal) continue;
+      for (const [kind, id, paired] of [
+        ['anilist', external.ids.anilist, external.ids.mal],
+        ['mal', external.ids.mal, external.ids.anilist],
+      ]) {
+        let values = links[kind].get(id);
+        if (!values) links[kind].set(id, values = new Set());
+        values.add(paired);
+      }
+    }
+    const ambiguous = new Set();
+    for (const kind of ['anilist', 'mal']) {
+      for (const [id, paired] of links[kind]) if (paired.size > 1) ambiguous.add(`${kind}:${id}`);
+    }
+    return ambiguous;
+  }
+
+  function stableWorkKey(item, ambiguousIds = new Set()) {
     const anime = item?.anime;
     const id = anime?.mal_id ?? anime?.id;
     const provider = anime?.provider ?? item?.episode?.provider ?? item?.resolveKind;
@@ -30,19 +65,15 @@
       if (typeof provider !== 'string' || !provider.trim()) return null;
       return `provider\u0000${provider.trim().toLowerCase()}\u0000${String(id).trim()}\u0000${season}\u0000${year}\u0000${format}`;
     };
-    const trustedExternalKey = String(item?.workIdentityKey || '').trim();
-    const trustedMatch = trustedExternalKey.match(/^(anilist|mal):([1-9]\d*)$/i);
-    if (trustedMatch) {
-      const idKind = trustedMatch[1].toLowerCase();
-      const directId = numericWorkId(idKind === 'anilist' ? anime?.anilistId : anime?.malId);
-      if (directId && directId !== trustedMatch[2]) return providerWorkKey();
-      return `external\u0000${idKind}:${trustedMatch[2]}\u0000${season}\u0000${year}\u0000${format}`;
+    const external = externalIdsFor(item);
+    if (external.conflict
+      || Object.entries(external.ids).some(([kind, value]) => value && ambiguousIds.has(`${kind}:${value}`))) {
+      return providerWorkKey();
     }
     // Provider records often already carry verified AniList or MAL IDs even
     // when the optional workIdentityKey has not been written to history yet.
     // Use those IDs across providers; never infer identity from a title.
-    const anilistId = numericWorkId(anime?.anilistId);
-    const malId = numericWorkId(anime?.malId);
+    const { anilist: anilistId, mal: malId } = external.ids;
     const externalId = anilistId ? `anilist:${anilistId}` : malId ? `mal:${malId}` : '';
     if (externalId) return `external\u0000${externalId}\u0000${season}\u0000${year}\u0000${format}`;
     return providerWorkKey();
@@ -51,8 +82,9 @@
   function groupHistoryRecords(items) {
     const groups = new Map();
     const ordered = [];
+    const ambiguousIds = ambiguousExternalIds(items);
     items.forEach((item, index) => {
-      const key = stableWorkKey(item);
+      const key = stableWorkKey(item, ambiguousIds);
       let group = key ? groups.get(key) : null;
       if (!group) {
         group = { key, items: [], indexes: [], firstIndex: index };

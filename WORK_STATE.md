@@ -1513,8 +1513,8 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **범용 외부 파일 트랜잭션 — NOT_IMPLEMENTED:** 공통 manager의 ASAR 외부 파일 적용·백업·중단 복구·복원은 아직 구현하지 않았다.
 - **실화면 — NOT_TESTED:** 실제 LilacAnime/Electron 화면과 자막 공급원 동작은 확인하지 않았다. 실제 설치본·사용자 데이터·공개 산출물은 변경하지 않았다.
 
-## 2026-12-30 Patch 03 시청 기록 ID 충돌 보호
+## 2026-12-30 Patch 03 시청 기록 외부 ID 충돌 보호
 
-- **Patch 03 — COMPLETE (선택 후보 소스):** 저장된 `workIdentityKey`와 레코드의 AniList/MAL ID가 서로 다르면 저장 키를 신뢰해 교차 공급원으로 묶지 않고 공급원 범위 작품 ID로 격리한다. 같은 ID/시즌/연도/형식의 정상 그룹화와 제목만으로 묶지 않는 동작은 유지한다.
-- **집중 검사 — PASS:** `node --check patches/patch03/modules/history-grouping.js`; `node --test tests/patch03-history-grouping-candidate.test.cjs` 9/9. 충돌 fallback, 기록 비변경, 최근 회차 우선, 전체 기존 회차 유지 및 pinned v0.5.67 host의 변환 계약을 확인했다. ASAR를 생성하거나 설치한 검사는 아니다.
-- **제품/운영 경계:** 이 코드는 Patch 03 선택 후보 runtime이며 production registry에는 등록되지 않았다. 최신 ASAR 생성은 shared Cargo target의 `.cargo-build-lock` 접근 거부로 미검증이다. 외부 파일 공통 트랜잭션도 아직 미구현이다.
+- **Patch 03 — COMPLETE (선택 후보 소스):** 저장된 `workIdentityKey`가 같은 레코드의 AniList/MAL ID와 충돌하면 공급원 범위 ID로 격리한다. 여러 레코드에서 한 AniList ID가 여러 MAL ID에 연결되거나 역방향 충돌이 있으면 해당 외부 ID를 교차 공급원 묶기에 쓰지 않는다. 일관된 ID 쌍과 시즌/연도/형식이 같은 기록은 계속 묶고, 제목만으로는 묶지 않는다.
+- **집중 검사 — PASS:** `node --check patches/patch03/modules/history-grouping.js`; `node --test tests/patch03-history-grouping-candidate.test.cjs` 11/11. 단일 키 충돌, 양방향 ID 관계 충돌, 일관된 ID 쌍 유지, 기록 비변경, 최근 회차 우선 및 pinned v0.5.67/v0.5.68 host 변환 계약을 확인했다. v0.5.68은 고정 원본 SHA 검사를 포함한 메모리 내 합성 검사이며 ASAR 파일 생성·설치 검사는 아니다.
+- **제품/운영 경계:** 이 코드는 Patch 03 선택 후보 runtime이며 production registry에는 등록되지 않았다. Rust ASAR 생성은 shared Cargo target의 `.cargo-build-lock` 접근 거부로 미검증이다. 외부 파일 공통 트랜잭션도 아직 미구현이다.
