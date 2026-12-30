@@ -428,7 +428,7 @@ impl StaticCandidateModule {
             ]),
             "Show the stored playback position and duration on continue-watching cards, and flush a changed resume position after seek completion, playback end, or renderer hide/page exit.",
             "History already stores positionSeconds and durationSeconds, but the home card exposes only episode and percent; a seek can finish between periodic history writes.",
-            "The module uses only existing history fields and playbackDuration, adds no network or persistent setting, and flushes through the existing saveHistorySoon function on seeked, hidden, and pagehide events.",
+            "The module uses only existing history fields and playbackDuration, preserves the official 95 percent restart rule, adds no network or persistent setting, and flushes through the existing saveHistorySoon function on seeked, ended, hidden, and pagehide events.",
             "The runtime adds one time label and four guarded event handlers; DOM, CPU, memory, and Electron performance are not measured.",
             "Cards show an elapsed/total time only when valid saved or live duration data exists; seek/ended/hidden/pagehide save requests are coalesced by work key and integer position/duration without changing the history schema.",
             "Exclude only after the official continue card shows exact elapsed/total playback position and persists seek-complete, playback-end, and renderer-exit progress with the same history-preservation checks.",

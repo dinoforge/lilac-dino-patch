@@ -85,7 +85,7 @@ for (const version of ['0.5.67', '0.5.68']) {
     assert.match(app, /__dinoPatch03ContinueDetails\?\.update\(card,item,duration\)/);
     assert.match(app, /__dinoPatch03ContinueDetails\?\.bindSave/);
     assert.match(app, /resumeSeconds:Number\.isFinite\(item\.positionSeconds\)/);
-    assert.match(app, /__dinoPatch03ContinueDetails\?\.resumeTarget\(pendingResumeSeconds/);
+    assert.match(app, /__dinoPatch03ContinueDetails\?\.resumeTarget\(pendingResumeSeconds,currentPlaybackContext\?\.resumeProgress/);
     assert.ok(html.indexOf('dino-patch03-continue-resume-details.css') < html.indexOf('<script src="app.js"></script>'));
     assert.ok(html.indexOf('dino-patch03-continue-resume-details.js') < html.indexOf('<script src="app.js"></script>'));
     assert.equal(patched.get(RUNTIME_DESTINATION), runtimeSource);
@@ -145,6 +145,8 @@ test('resume time display uses saved position and duration without changing hist
   assert.equal(context.__dinoPatch03ContinueDetails.resumeTarget(312, 25, 1460, 1480), 312 * 1480 / 1460);
   assert.equal(context.__dinoPatch03ContinueDetails.resumeTarget(null, 25, null, 1480), 370);
   assert.equal(context.__dinoPatch03ContinueDetails.resumeTarget(null, 0, null, 1480), null);
+  assert.equal(context.__dinoPatch03ContinueDetails.resumeTarget(1400, 96, 1460, 1480), 0, 'the official 95 percent restart rule wins over exact seconds');
+  assert.equal(context.__dinoPatch03ContinueDetails.resumeTarget(1387, 80, 1460, 1480), 0, 'position ratio also protects a stale progress field');
   assert.match(styleSource, /aspect-ratio: 16 \/ 9/);
   assert.match(styleSource, /-webkit-line-clamp: 2/);
   assert.match(styleSource, /@media \(max-width: 760px\)/);

@@ -1542,3 +1542,9 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **외부 파일 트랜잭션 — NOT_IMPLEMENTED:** active native Rust `GeneratedPatchPlan`, ledger 및 pending/recovery는 ASAR 항목의 변경/제거와 app.asar SHA를 기준으로 한다. 외부 파일별 원본·결과 해시 및 mixed rollback 기록이 없어 아직 연결하지 않았다. Python source-folder 경로를 별도 설치 트랜잭션으로 취급하지 않았다.
 - **Patch 01/02 — 유지:** 이번 변경에서 새 검색 또는 분류 결함은 입증되지 않아 해당 알고리즘은 변경하지 않았다.
 - **보호/Git:** 실제 설치본·프로필·v0.2.3 산출물과 기존 무관한 변경은 보존한다. 이 후보와 검사·상태 기록만 별도 기능 단위 게시 범위다.
+
+## 2026-12-30 Patch 03 이어보기 95% 재시작 규칙 보호
+
+- **Patch 03 — COMPLETE (후보 회귀 수정):** 실제 공식 `play()`/`applyPendingResume()` 흐름에서 기존 95% 이상 시청 기록은 처음부터 시작한다는 규칙을 확인했다. 초 단위 위치가 이 규칙을 덮지 않도록 저장된 진행률과 위치/저장 길이 비율 중 하나가 95% 이상이면 시작 위치 0을 사용한다. stale progress도 위치 비율로 보호한다.
+- **집중 검사 — PASS:** 이어보기 후보 Node 검사 6/6. v0.5.67/v0.5.68 고정 SHA 원본 변환에서 `currentPlaybackContext.resumeProgress` 소비, 95% 경계 및 stale percent 사례를 확인했다. JS 구문 검사와 `git diff --check` 통과.
+- **실행/패키지 — NOT_TESTED:** 생성 ASAR, Rust registry 실행, 실제 Electron 이어보기 동작은 확인하지 않았다. 후보는 계속 test-only이며 운영 registry는 비어 있다.

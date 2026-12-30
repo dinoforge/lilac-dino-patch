@@ -11,7 +11,7 @@ const LIVE_CARD_REPLACEMENT = "card.querySelector(':scope > span').textContent=`
 const RESUME_CONTEXT_ANCHOR = 'resumeProgress:item.progress,replacesHistory:';
 const RESUME_CONTEXT_REPLACEMENT = 'resumeSeconds:Number.isFinite(item.positionSeconds)?Math.max(0,item.positionSeconds):null,resumeDurationSeconds:Number.isFinite(item.durationSeconds)?Math.max(0,item.durationSeconds):null,resumeProgress:item.progress,replacesHistory:';
 const RESUME_TARGET_ANCHOR = 'const target=pendingResumeSeconds??duration*pendingResumeProgress/100;';
-const RESUME_TARGET_REPLACEMENT = 'const target=window.__dinoPatch03ContinueDetails?.resumeTarget(pendingResumeSeconds,pendingResumeProgress,currentPlaybackContext?.resumeDurationSeconds,duration)??(pendingResumeSeconds??duration*pendingResumeProgress/100);';
+const RESUME_TARGET_REPLACEMENT = 'const target=window.__dinoPatch03ContinueDetails?.resumeTarget(pendingResumeSeconds,currentPlaybackContext?.resumeProgress??pendingResumeProgress,currentPlaybackContext?.resumeDurationSeconds,duration)??(pendingResumeSeconds??duration*pendingResumeProgress/100);';
 const SAVE_BIND_ANCHOR = 'init();';
 const SAVE_BIND_REPLACEMENT = `window.__dinoPatch03ContinueDetails?.bindSave(()=>{
   const duration=playbackDuration(),video=$('#video');

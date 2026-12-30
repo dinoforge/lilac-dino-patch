@@ -66,16 +66,22 @@
   function resumeTarget(positionSeconds, progress, savedDurationSeconds, targetDurationSeconds) {
     const targetDuration = Number(targetDurationSeconds);
     if (!Number.isFinite(targetDuration) || targetDuration <= 0) return null;
+    const savedDuration = Number(savedDurationSeconds);
     const position = Number(positionSeconds);
+    const positionProgress = Number.isFinite(position) && position >= 0
+      && Number.isFinite(savedDuration) && savedDuration > 0
+      ? position * 100 / savedDuration
+      : null;
+    const savedProgress = Number(progress);
+    if (Number.isFinite(savedProgress) && savedProgress >= 95
+      || Number.isFinite(positionProgress) && positionProgress >= 95) return 0;
     if (positionSeconds !== null && Number.isFinite(position) && position >= 0) {
-      const savedDuration = Number(savedDurationSeconds);
       return Number.isFinite(savedDuration) && savedDuration > 0
         ? position * targetDuration / savedDuration
         : position;
     }
-    const percentage = Number(progress);
-    return Number.isFinite(percentage) && percentage > 0
-      ? targetDuration * Math.min(100, percentage) / 100
+    return Number.isFinite(savedProgress) && savedProgress > 0
+      ? targetDuration * Math.min(100, savedProgress) / 100
       : null;
   }
 
