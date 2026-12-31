@@ -934,9 +934,21 @@
     const visibleGroups = api.filterGroups(resultGroups, currentFilter);
     const groupSignatures = resultGroups.map(group => JSON.stringify([
       group?.groupKey || '', group?.displayTitle || '', group?.title || '',
+      group?.title_korean || '', group?.title_ko || '', group?.korean_title || '', group?.titleKo || '',
+      group?.title_english || '', group?.title_japanese || '', group?.title_native || '',
+      group?.title_original || '', group?.romaji || '', group?.year ?? '', group?.type || '',
+      group?.score ?? '', group?.episodes ?? '', group?.totalEpisodes ?? '',
+      group?.availableEpisodes ?? '', group?.availableEpisodeCount ?? '',
+      group?.latestAiringAt ?? '', group?.latestEpisodeKind || '', group?.weekdaySchedule || '',
+      group?.weekdayAiringAt ?? '', group?.weekdayEpisodeNumber ?? '', group?.sourceCount ?? 0,
+      group?.searchMatchKind || '', group?.image || '',
+      group?.images?.webp?.large_image_url || '', group?.images?.jpg?.large_image_url || '',
       (Array.isArray(group?.sourceItems) ? group.sourceItems : []).map(item => [
         item?.provider || '', sourceKey(item), item?.title || '', item?.title_korean || '',
-        item?.image || item?.images?.jpg?.image_url || item?.images?.webp?.image_url || '',
+        item?.title_ko || '', item?.korean_title || '', item?.titleKo || '',
+        item?.title_english || '', item?.title_japanese || '', item?.title_native || '',
+        item?.title_original || '', item?.romaji || '', item?.year ?? '', item?.type || '',
+        item?.image || item?.images?.webp?.large_image_url || item?.images?.jpg?.large_image_url || '',
         item?.latestEpisodeNumber || '', Boolean(item?.libraryUpdateNew)
       ])
     ]));

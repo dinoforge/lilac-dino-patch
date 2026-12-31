@@ -457,6 +457,10 @@ test('packaged integrated provider filters reuse cards and refresh them only whe
   assert.equal(renders(),2,'changed result data invalidates the rendered-card cache');
   assert.notEqual(grid.children[0],initialCards[0]);
   assert.match(grid.children.find(card=>card.dataset.id===reanime.mal_id).querySelector('p').textContent,/Search Work One Updated/);
+
+  reanimeGroup.year=2025;
+  filterRoot.children.find(button=>button.dataset.provider==='all').send('click');
+  assert.equal(renders(),3,'changed card metadata invalidates the rendered-card cache');
 });
 
 test('provider filters keep distinct works separate when source-local IDs collide',async()=>{

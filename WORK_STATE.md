@@ -1688,3 +1688,10 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **생성/트랜잭션 — BLOCKED / NOT_TESTED:** 저장소 표준 `Invoke-RustDevBuild`로 `isolated-validation-candidates` 개발 바이너리를 만들려 했으나 Cargo가 `D:\Codex-Coding-Folder\tools\rust\target\debug\.cargo-build-lock` 열기에서 `Access is denied (os error 5)`로 종료했다. 동일 빌드를 재시도하지 않았다. 현재 소스의 새 ASAR, 적용·제거·복원, 실제 Electron/Manager UI는 확인하지 않았다.
 - **Patch 02/03 상태:** Adult Catalog 캐시·생성 구간은 정적 대조만 완료했다. 운영 registry 8개 모듈은 수정하지 않았고, ASS·OP/ED·한글 회차 제목 후보를 운영 등록하지 않았다.
 - **보호:** 기존 ASS Rust 후보, 잠금 파일 및 무관한 변경을 보존했다. 실제 설치본, 프로필, 백업, 정식 산출물은 변경하지 않았다.
+
+## 2026-12-31 검색 카드 표시 메타데이터 갱신
+
+- **Patch 01 — 수정:** 카드 재사용 지문이 제목과 일부 공급원 값만 비교해, 같은 검색 결과 객체의 연도·형식·점수·회차 수·방영 정보·검색 일치 종류·썸네일이 갱신돼도 이전 카드를 유지할 수 있었다. 실제 카드에 쓰이는 대표/공급원 제목과 표시 메타데이터를 지문에 넣었다. 공급원 필터 변경만으로 카드를 다시 만들지 않는 동작은 유지한다.
+- **생성 연결 — 소스:** 변경된 bridge SHA pin을 갱신했다. `manifest` 계약 검사가 입력 파일 SHA와 pin 일치를 확인한다. 생성 ASAR 자체는 새로 만들지 않았다.
+- **집중 검사 — PASS:** ID 충돌, 카드 재사용·갱신, manifest SHA 검사 3/3; bridge와 테스트 `node --check`; 변경 파일 `git diff --check` 통과.
+- **나머지 영역:** Patch 02 캐시 코드는 앱 추출 범위에 포함되는 것을 정적으로 확인했으며 추가 변경은 하지 않았다. Patch 03 기존 운영 8개와 후보 registry는 변경하지 않았다. 생성 ASAR/실제 Electron은 NOT_TESTED이며 Cargo 표준 개발 빌드는 앞 섹션의 lock 접근 거부로 BLOCKED 상태다.
