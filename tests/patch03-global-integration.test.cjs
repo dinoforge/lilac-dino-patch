@@ -59,7 +59,7 @@ class Elements {
   querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
 }
 
-function harness({ integrated=true, firstReturnsUnrelated=false, persistedStorage=null, catalogState=null, catalogItems=[] }={}) {
+function harness({ integrated=true, firstReturnsUnrelated=false, persistedStorage=null, catalogState=null, catalogItems=[], detailResponder=null }={}) {
   const nodes=new Map();
   const element=(id,name='div')=>{const node=new Elements(name);nodes.set('#'+id,node);return node;};
   const sourceSelect=element('contentSource','select');
@@ -108,7 +108,7 @@ function harness({ integrated=true, firstReturnsUnrelated=false, persistedStorag
     rememberAnime:item=>known.set(String(item.mal_id),item),
     titleOf:item=>item.displayTitle||item.title,
     doSearch:async()=>{},
-    openDetail:async (id,options)=>{calls.detail.push(String(id));calls.detailOptions.push(options||{});return id;},
+    openDetail:async (id,options)=>{calls.detail.push(String(id));calls.detailOptions.push(options||{});return detailResponder?detailResponder(String(id),options||{}):id;},
     switchView:view=>searchView.classList.toggle('active',view==='search'),
     showHomeList:()=>{},
     syncSettingChoices:()=>{},
@@ -517,6 +517,22 @@ test('generated search cards forward their exact group and provider into detail'
   assert.equal(immediateStopped,true);
   assert.equal(opened.groupKey,groups[index].groupKey);
   assert.equal(opened.preferredSourceProvider,'miruro');
+
+  let spaceDefaultPrevented=false;
+  card.listeners.get('keydown')?.({key:' ',target:card,
+    preventDefault:()=>{spaceDefaultPrevented=true;},
+    stopImmediatePropagation:()=>{}});
+  await settle();
+  opened=app.calls.detailOptions.at(-1);
+  assert.equal(spaceDefaultPrevented,true);
+  assert.equal(opened.groupKey,groups[index].groupKey);
+  assert.equal(opened.preferredSourceProvider,'miruro');
+
+  const detailCount=app.calls.detailOptions.length;
+  card.listeners.get('click')?.({target:{closest:selector=>selector==='.heart'?{}:null}});
+  await settle();
+  assert.equal(app.calls.detailOptions.length,detailCount,
+    'the favorite control does not route through the card detail handler');
 });
 
 test('opening a result with colliding provider IDs follows its exact group key',async()=>{
@@ -1148,6 +1164,39 @@ test('detail supplier selection stays scoped when provider-local IDs collide', a
     'the exact selected provider remains in the supplied group');
   const updatedButtons=buttons(app);
   assert.deepEqual(updatedButtons.map(button=>button.attributes.get('aria-pressed')),['false','true']);
+});
+
+test('late detail completion cannot replace the newer provider choice for the same group',async()=>{
+  const pending=[];
+  const app=harness({detailResponder:(id,options)=>new Promise(resolve=>pending.push({id,options,resolve}))});
+  const sharedId='shared-local-id';
+  const reanime={...app.home,provider:'reanime',id:'rean-late',mal_id:sharedId,
+    anilistId:88101,malId:98101,title:'Late Work',title_english:'Late Work'};
+  const miruro={...app.other,provider:'miruro',id:'mir-late',mal_id:sharedId,
+    anilistId:88101,malId:98101,title:'Late Work',title_english:'Late Work'};
+  app.window.lilac.titleVariants=async()=>[];
+  app.window.lilac.providerCatalog=async provider=>provider==='reanime'?{data:[reanime]}:
+    provider==='miruro'?{data:[miruro]}:{data:[]};
+  await app.window.doSearch('Late Work');
+  const group=app.calls.render.find(call=>call.target==='#searchGrid').items[0];
+
+  const older=app.window.openDetail(sharedId,{groupKey:group.groupKey,sourceSelection:true,
+    preferredSourceProvider:'reanime',sourceGroup:group});
+  await settle();
+  const newer=app.window.openDetail(sharedId,{groupKey:group.groupKey,sourceSelection:true,
+    preferredSourceProvider:'miruro',sourceGroup:group});
+  await settle();
+  assert.equal(pending.length,2);
+
+  pending[0].resolve('older completion');
+  await older;await settle();
+  assert.equal(buttons(app).length,0,'the stale detail response cannot render supplier state');
+
+  pending[1].resolve('newer completion');
+  await newer;await settle();
+  assert.deepEqual(buttons(app).map(button=>[button.dataset.provider,button.attributes.get('aria-pressed')]),[
+    ['reanime','false'],['miruro','true']
+  ]);
 });
 
 test('app detail selection forwards an exact group and provider when IDs collide',async()=>{
