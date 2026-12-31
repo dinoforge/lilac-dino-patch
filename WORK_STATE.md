@@ -1760,3 +1760,11 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Manager GUI — PARTIAL:** 일반 GUI 빌드를 격리 프로필과 격리 v0.5.68 경로로 최소 실행했다. 창 제목 및 창 핸들을 확인하고 정상 종료했으며 UI 설정은 task-temp 프로필에만 저장됐다. 화면 구성의 시각 캡처는 하지 않았다. updater 설치 표식이 현재 개발 EXE와 맞지 않아 업데이트 확인은 시작 전에 차단됐으며 실제 updater 교체·복구는 검증하지 않았다.
 - **환경·성능:** 이번 실행에서 APPDATA/LOCALAPPDATA/USERPROFILE/HOME/TEMP 및 XDG 경로는 격리 프로필을 사용했고 프로세스 환경은 종료 때 복원했다. 이전 환경 비교 false의 원인은 미확정이며 과거 사용자 APPDATA의 일시 쓰기 여부도 미확정이다. 신규 실제 성능 수치는 측정하지 않았다.
 - **Git/보호:** 실제 설치본, 사용자 데이터, 기존 백업 및 v0.2.3 산출물은 변경하지 않았다. 기존 ASS 수정·의존성 lock·빌드 파일·미추적 자료는 이 작업 커밋 대상에서 제외하고 보존한다.
+
+## 2027-01-01 v0.5.68 Patch 03 생성 경로와 레거시 Flix 분리
+
+- **원인 및 구현:** 일반 개발 프리뷰가 `DoubleSpeedBuffering` 비트를 과거 정적 Patch 03(Flix)로 해석해 v0.5.65 프록시 SHA를 검사하면서, v0.5.68의 현재 registry 모듈 합성도 함께 차단했다. 레거시 SHA 가드는 유지하고 새 Patch 03 프리뷰는 고정 v0.5.68 원본 SHA를 확인한 뒤 운영 registry의 모듈 선택·생성 경로를 사용하도록 분리했다. v0.5.68 이외 버전의 새 Patch 03 프리뷰와 외부 리소스/ASAR 제거가 필요한 단독 프리뷰는 거부한다.
+- **프리뷰 기록 보호:** 새 receipt schema 3은 `installable=false`, `registered=false`를 고정한다. 검증 시 고정 원본, 현재 registry 모듈 집합, 생성 manifest 지문, 제외 모듈, 변경 경로·해시 및 결과 ASAR 구조를 다시 대조한다. 과거 schema receipt 검증과 설치·복원 경로는 그대로 유지한다.
+- **검사:** 라우팅 회귀 테스트를 추가했다. `git diff --check`는 통과했다. Rust 집중 테스트는 표준 개발 빌드 wrapper에서 공유 target 잠금 `D:\Codex-Coding-Folder\tools\rust\target\debug\.cargo-build-lock`의 Access denied(os error 5)로 컴파일 전 차단됐다. rustfmt 구성 요소도 설치되어 있지 않아 포맷 검사는 실행할 수 없었다.
+- **통합 상태:** 이 변경을 포함한 최신 ASAR 생성, Patch 01+02+03 실제 합성, 격리 적용·제거·복원, Electron GUI, Manager 및 Updater는 새 코드 기준으로 `NOT_TESTED`다. 이전 11개 후보 합성/E2E 결과는 현재 운영 registry와 receipt 경로가 다르므로 이 변경의 검증으로 재사용하지 않는다. Patch 01·02 제품 로직과 운영 registry에는 이번 수정이 없다.
+- **보호/Git:** 실제 설치본, 사용자 데이터, 기존 백업 및 v0.2.3 산출물은 변경하지 않았다. 기존 unrelated 변경 6개와 미추적 항목 5개, ASS 후보를 이번 변경 범위에서 제외해 보존한다. 게시 결과는 최종 Git 상태로 확인한다.

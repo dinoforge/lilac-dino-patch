@@ -118,6 +118,19 @@ struct GeneratedPatchPlan {
     external_resources: ExternalResourcePlan,
 }
 
+/// In-memory plan for a noninstallable developer ASAR preview composed through
+/// the same registered-module transaction path used by the manager.
+pub(crate) struct RegisteredPreviewPlan {
+    pub(crate) version: String,
+    pub(crate) original_sha256: String,
+    pub(crate) revision_id: String,
+    pub(crate) module_manifest_sha256: String,
+    pub(crate) changes: BTreeMap<String, Vec<u8>>,
+    pub(crate) removals: BTreeSet<String>,
+    pub(crate) changed_file_hashes: BTreeMap<String, String>,
+    pub(crate) excluded_module_ids: Vec<String>,
+}
+
 const EXTERNAL_RESOURCE_ROOT: &str = "resources/app.asar.unpacked";
 const MAX_EXTERNAL_RESOURCE_BYTES: usize = 24 * 1024 * 1024;
 
@@ -1952,6 +1965,81 @@ fn compose_verified_selection_with_modules(
         external_mutations,
         external_resources: ExternalResourcePlan::default(),
     })
+}
+
+pub(crate) fn compose_registered_preview_plan(
+    archive: &Archive,
+    archive_path: &Path,
+    set: PatchSet,
+    module_selection: &BTreeSet<String>,
+) -> Result<RegisteredPreviewPlan> {
+    if !set.contains(PatchId::DoubleSpeedBuffering) {
+        return Err(fail("등록 모듈 프리뷰에는 Patch 03 선택이 필요합니다."));
+    }
+    let version = archive.version()?;
+    let original_sha256 = sha(archive_path)?;
+    if version != "0.5.68"
+        || !original_sha256.eq_ignore_ascii_case(crate::bundle_preview::OFFICIAL_V068_SOURCE_SHA256)
+    {
+        return Err(fail(
+            "등록 모듈 프리뷰는 지문이 고정된 공식 v0.5.68 ASAR만 허용합니다.",
+        ));
+    }
+    let registry = patch03_registry::production_registry();
+    let plan = compose_verified_selection_with_modules(
+        archive,
+        archive_path,
+        set,
+        &registry,
+        module_selection,
+        &BTreeMap::new(),
+        None,
+    )?;
+    if !plan.external_mutations.is_empty() {
+        return Err(fail(
+            "선택한 Patch 03 모듈에 ASAR 외부 리소스가 포함되어 단독 ASAR 프리뷰를 만들 수 없습니다.",
+        ));
+    }
+    let module_ledger = plan
+        .module_ledger
+        .as_ref()
+        .ok_or_else(|| fail("등록 모듈 프리뷰 manifest 기록이 없습니다."))?;
+    let module_manifest_sha256 = format!(
+        "{:X}",
+        Sha256::digest(serde_json::to_vec(module_ledger)?)
+    );
+    Ok(RegisteredPreviewPlan {
+        version: plan.version,
+        original_sha256: plan.original_sha256,
+        revision_id: plan.revision_id,
+        module_manifest_sha256,
+        changes: plan.changes,
+        removals: plan.removals,
+        changed_file_hashes: plan.changed_file_hashes,
+        excluded_module_ids: plan.excluded_module_ids,
+    })
+}
+
+pub(crate) fn validate_registered_preview_output(
+    original: &Archive,
+    staged_path: &Path,
+    preview: &RegisteredPreviewPlan,
+) -> Result<String> {
+    let generated = GeneratedPatchPlan {
+        version: preview.version.clone(),
+        original_sha256: preview.original_sha256.clone(),
+        revision_id: preview.revision_id.clone(),
+        changes: preview.changes.clone(),
+        removals: preview.removals.clone(),
+        changed_file_hashes: preview.changed_file_hashes.clone(),
+        module_ledger: None,
+        source_module_ledger: None,
+        module_file_paths: preview.changes.keys().cloned().collect(),
+        excluded_module_ids: preview.excluded_module_ids.clone(),
+        external_mutations: Vec::new(),
+        external_resources: ExternalResourcePlan::default(),
+    };
+    validate_generated_output(original, staged_path, &generated)
 }
 
 fn compose_plan_from_state(

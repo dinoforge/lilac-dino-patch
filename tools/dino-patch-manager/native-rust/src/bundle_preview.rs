@@ -74,8 +74,8 @@ ipcMain.handle('adult-catalog:metadata', async (event, items) => {
 const ADULT_METADATA_PRELOAD: &str =
     "  adultCatalogMetadata: items => ipcRenderer.invoke('adult-catalog:metadata', items),\n";
 const RECEIPT_SCHEMA_VERSION: u64 = 2;
-#[cfg(feature = "isolated-validation-candidates")]
-const OFFICIAL_V068_CANDIDATE_SOURCE_SHA256: &str =
+const REGISTERED_MODULE_RECEIPT_SCHEMA_VERSION: u64 = 3;
+pub(crate) const OFFICIAL_V068_SOURCE_SHA256: &str =
     "863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2";
 
 fn unique(text: &str, anchor: &str) -> Result<usize> {
@@ -1183,6 +1183,9 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
     let version = input_archive.version()?;
     let original_sha = transaction::sha(input)?;
     transaction::verify_identity(&input_archive, &version)?;
+    if uses_registered_patch03_preview(&version, &original_sha, set)? {
+        return export_registered_patch03_selection(input, set, output, &version, &original_sha);
+    }
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1241,6 +1244,203 @@ pub fn export_selection(input: &Path, set: PatchSet, output: &Path) -> Result<Va
         serde_json::to_vec_pretty(&receipt)?,
     )?;
     Ok(receipt)
+}
+
+fn export_registered_patch03_selection(
+    input: &Path,
+    set: PatchSet,
+    output: &Path,
+    version: &str,
+    original_sha: &str,
+) -> Result<Value> {
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| fail("새 검증 폴더의 절대 경로를 지정하세요."))?;
+    if !output.is_absolute() {
+        return Err(fail("새 검증 폴더의 절대 경로를 지정하세요."));
+    }
+    asar::dir_only(parent)?;
+
+    let module_ids = crate::patch03_registry::production_registry().registered_ids();
+    let source_archive = Archive::open(input)?;
+    let source_plan = transaction::compose_registered_preview_plan(
+        &source_archive,
+        input,
+        set,
+        &module_ids,
+    )?;
+    if source_plan.version != version
+        || !source_plan.original_sha256.eq_ignore_ascii_case(original_sha)
+    {
+        return Err(fail("Patch 03 프리뷰 생성 중 공식 원본이 변경됐습니다."));
+    }
+    if !source_plan.removals.is_empty() {
+        return Err(fail(
+            "선택한 Patch 03 모듈이 기존 ASAR 파일 제거를 요구해 개발 ASAR 프리뷰에서 중단했습니다.",
+        ));
+    }
+
+    fs::create_dir(output)?;
+    let original_path = output.join("original.asar");
+    link_or_copy_original(input, &original_path)?;
+    verify_preview_original_unchanged(input, &original_path, original_sha)?;
+    let original_archive = Archive::open(&original_path)?;
+    transaction::verify_identity(&original_archive, version)?;
+    let plan = transaction::compose_registered_preview_plan(
+        &original_archive,
+        &original_path,
+        set,
+        &module_ids,
+    )?;
+    if plan.revision_id != source_plan.revision_id
+        || plan.changed_file_hashes != source_plan.changed_file_hashes
+        || plan.excluded_module_ids != source_plan.excluded_module_ids
+        || !plan.removals.is_empty()
+    {
+        return Err(fail("Patch 03 프리뷰 복사본의 생성 계획이 입력 ASAR 계획과 다릅니다."));
+    }
+
+    let staged_path = output.join("combined.asar.pending");
+    original_archive.write_modified_with_removals(&staged_path, &plan.changes, &plan.removals)?;
+    let combined_sha = transaction::validate_registered_preview_output(
+        &original_archive,
+        &staged_path,
+        &plan,
+    )?;
+    fs::rename(&staged_path, output.join("combined.asar"))?;
+
+    let features = PatchId::ALL
+        .into_iter()
+        .filter(|id| set.contains(*id))
+        .map(PatchId::code)
+        .collect::<Vec<_>>();
+    let changed_file_hashes = plan
+        .changed_file_hashes
+        .iter()
+        .map(|(path, sha256)| json!({"path":path,"sha256":sha256}))
+        .collect::<Vec<_>>();
+    let receipt = json!({
+        "receiptSchemaVersion": REGISTERED_MODULE_RECEIPT_SCHEMA_VERSION,
+        "compositionMode": "registered-patch03-development-preview",
+        "status": "EXPORTED",
+        "version": version,
+        "compositionId": set.id(),
+        "features": features,
+        "installable": false,
+        "registered": false,
+        "originalSha256": original_sha,
+        "combinedSha256": combined_sha,
+        "changedFiles": plan.changes.keys().collect::<Vec<_>>(),
+        "patch03ModuleIds": module_ids,
+        "patch03ManifestSha256": plan.module_manifest_sha256,
+        "excludedPatch03ModuleIds": plan.excluded_module_ids,
+        "revision": {
+            "id": plan.revision_id,
+            "registered": false,
+            "classification": "DEVELOPMENT_PREVIEW_NOT_INSTALLABLE",
+            "changedFileHashes": changed_file_hashes
+        }
+    });
+    verify_preview_original_unchanged(input, &original_path, original_sha)?;
+    fs::write(
+        output.join("receipt.json"),
+        serde_json::to_vec_pretty(&receipt)?,
+    )?;
+    Ok(receipt)
+}
+
+fn validate_registered_patch03_preview(
+    directory: &Path,
+    receipt: &Value,
+    set: PatchSet,
+    original: &Archive,
+    combined: &Archive,
+    digest: &str,
+) -> Result<()> {
+    if receipt_schema(receipt)? != REGISTERED_MODULE_RECEIPT_SCHEMA_VERSION
+        || receipt["compositionMode"] != "registered-patch03-development-preview"
+        || receipt["installable"] != false
+        || receipt["registered"] != false
+        || !set.contains(PatchId::DoubleSpeedBuffering)
+    {
+        return Err(fail("Patch 03 개발 프리뷰 기록이 설치 불가 상태와 일치하지 않습니다."));
+    }
+    let version = receipt["version"]
+        .as_str()
+        .ok_or_else(|| fail("프리뷰 원본 버전이 없습니다."))?;
+    let original_sha = receipt["originalSha256"]
+        .as_str()
+        .ok_or_else(|| fail("프리뷰 원본 지문이 없습니다."))?;
+    validate_v068_source_identity(version, original_sha)?;
+    transaction::verify_identity(original, version)?;
+    if combined.version()? != version {
+        return Err(fail("Patch 03 프리뷰 ASAR의 앱 버전이 원본과 다릅니다."));
+    }
+    let module_ids = receipt["patch03ModuleIds"]
+        .as_array()
+        .ok_or_else(|| fail("Patch 03 모듈 목록이 없습니다."))?
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| fail("Patch 03 모듈 ID가 잘못됐습니다."))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if module_ids.is_empty()
+        || module_ids.windows(2).any(|pair| pair[0] >= pair[1])
+        || module_ids.iter().cloned().collect::<BTreeSet<_>>()
+            != crate::patch03_registry::production_registry().registered_ids()
+    {
+        return Err(fail("Patch 03 프리뷰 모듈 목록이 현재 운영 registry와 다릅니다."));
+    }
+    let module_selection = module_ids.iter().cloned().collect::<BTreeSet<_>>();
+    let original_path = directory.join("original.asar");
+    let plan = transaction::compose_registered_preview_plan(
+        original,
+        &original_path,
+        set,
+        &module_selection,
+    )?;
+    let changed_paths = plan.changes.keys().map(String::as_str).collect::<Vec<_>>();
+    let recorded_paths = receipt["changedFiles"]
+        .as_array()
+        .ok_or_else(|| fail("변경 파일 목록이 없습니다."))?
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| fail("변경 파일 경로가 잘못됐습니다."))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let expected_hashes = plan
+        .changed_file_hashes
+        .iter()
+        .map(|(path, sha256)| json!({"path":path,"sha256":sha256}))
+        .collect::<Vec<_>>();
+    if plan.version != version
+        || !plan.original_sha256.eq_ignore_ascii_case(original_sha)
+        || receipt["patch03ManifestSha256"] != plan.module_manifest_sha256
+        || plan.revision_id != receipt["revision"]["id"].as_str().unwrap_or("")
+        || receipt["revision"]["registered"] != false
+        || receipt["revision"]["classification"] != "DEVELOPMENT_PREVIEW_NOT_INSTALLABLE"
+        || receipt["revision"]["changedFileHashes"] != json!(expected_hashes)
+        || receipt["excludedPatch03ModuleIds"] != json!(plan.excluded_module_ids)
+        || recorded_paths != changed_paths
+        || !plan.removals.is_empty()
+    {
+        return Err(fail("Patch 03 프리뷰 기록이 현재 모듈별 생성 결과와 다릅니다."));
+    }
+    let actual_sha = transaction::validate_registered_preview_output(
+        original,
+        &directory.join("combined.asar"),
+        &plan,
+    )?;
+    if !actual_sha.eq_ignore_ascii_case(digest) {
+        return Err(fail("Patch 03 프리뷰 ASAR가 검증한 생성 계획과 다릅니다."));
+    }
+    Ok(())
 }
 
 /// Builds an offline, noninstallable preview from the pinned official v0.5.68
@@ -1347,14 +1547,29 @@ pub fn export_validation_candidate_preview(
 
 #[cfg(feature = "isolated-validation-candidates")]
 fn validate_v068_candidate_source_identity(version: &str, sha256: &str) -> Result<()> {
-    if version != "0.5.68"
-        || !sha256.eq_ignore_ascii_case(OFFICIAL_V068_CANDIDATE_SOURCE_SHA256)
-    {
+    validate_v068_source_identity(version, sha256)
+}
+
+fn validate_v068_source_identity(version: &str, sha256: &str) -> Result<()> {
+    if version != "0.5.68" || !sha256.eq_ignore_ascii_case(OFFICIAL_V068_SOURCE_SHA256) {
         return Err(fail(
-            "Patch 03 검증 프리뷰는 지문이 고정된 공식 v0.5.68 ASAR만 허용합니다.",
+            "공식 v0.5.68 프리뷰는 지문이 고정된 원본 ASAR만 허용합니다.",
         ));
     }
     Ok(())
+}
+
+fn uses_registered_patch03_preview(version: &str, sha256: &str, set: PatchSet) -> Result<bool> {
+    if !set.contains(PatchId::DoubleSpeedBuffering) {
+        return Ok(false);
+    }
+    if version != "0.5.68" {
+        return Err(fail(
+            "레거시 Flix Patch 03은 기존 설치 인식과 복원에만 사용합니다. 신규 Patch 03 프리뷰는 검증된 v0.5.68 등록 모듈 경로가 필요합니다.",
+        ));
+    }
+    validate_v068_source_identity(version, sha256)?;
+    Ok(true)
 }
 
 #[cfg(feature = "isolated-validation-candidates")]
@@ -1386,12 +1601,12 @@ mod validation_candidate_preview_tests {
     fn candidate_preview_accepts_only_the_pinned_v068_source_identity() {
         assert!(validate_v068_candidate_source_identity(
             "0.5.68",
-            OFFICIAL_V068_CANDIDATE_SOURCE_SHA256
+            OFFICIAL_V068_SOURCE_SHA256
         )
         .is_ok());
         assert!(validate_v068_candidate_source_identity(
             "0.5.67",
-            OFFICIAL_V068_CANDIDATE_SOURCE_SHA256
+            OFFICIAL_V068_SOURCE_SHA256
         )
         .is_err());
         assert!(validate_v068_candidate_source_identity("0.5.68", &"0".repeat(64)).is_err());
@@ -1458,7 +1673,9 @@ fn receipt_schema(receipt: &Value) -> Result<u64> {
     match receipt.get("receiptSchemaVersion") {
         None => Ok(1),
         Some(value) => match value.as_u64() {
-            Some(schema @ (1 | RECEIPT_SCHEMA_VERSION)) => Ok(schema),
+            Some(
+                schema @ (1 | RECEIPT_SCHEMA_VERSION | REGISTERED_MODULE_RECEIPT_SCHEMA_VERSION),
+            ) => Ok(schema),
             _ => Err(fail("통합 ASAR 기록 스키마 버전이 잘못됐습니다.")),
         },
     }
@@ -1477,8 +1694,8 @@ fn receipt_set(receipt: &Value) -> Result<PatchSet> {
         || version.len() > 48
         || original_sha.len() != 64
         || !original_sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-        || !matches!(schema, 1 | RECEIPT_SCHEMA_VERSION)
-        || (schema == RECEIPT_SCHEMA_VERSION
+        || !matches!(schema, 1 | RECEIPT_SCHEMA_VERSION | REGISTERED_MODULE_RECEIPT_SCHEMA_VERSION)
+        || (schema >= RECEIPT_SCHEMA_VERSION
             && receipt.get("installable") != Some(&Value::Bool(false)))
         || receipt
             .get("installable")
@@ -1711,6 +1928,7 @@ pub fn verify_export(directory: &Path) -> Result<Value> {
         return Err(fail("통합 ASAR 기록 크기가 제한을 초과했습니다."));
     }
     let receipt: Value = serde_json::from_slice(&fs::read(&record)?)?;
+    let schema = receipt_schema(&receipt)?;
     let set = receipt_set(&receipt)?;
     let digest = receipt_digest(&receipt)?;
     let original_path = directory.join("original.asar");
@@ -1725,12 +1943,18 @@ pub fn verify_export(directory: &Path) -> Result<Value> {
     }
     let original = Archive::open(&original_path)?;
     let archive = Archive::open(&combined_path)?;
-    validate_revision_receipt(&receipt, set, &archive, digest)?;
-    validate_selection_receipt(&receipt, set, &original, &archive, digest)?;
+    if schema == REGISTERED_MODULE_RECEIPT_SCHEMA_VERSION {
+        validate_registered_patch03_preview(directory, &receipt, set, &original, &archive, digest)?;
+    } else {
+        validate_revision_receipt(&receipt, set, &archive, digest)?;
+        validate_selection_receipt(&receipt, set, &original, &archive, digest)?;
+    }
     Ok(json!({
         "status":"PREVIEW_HASHES_MATCH", "installable":false,
         "compositionId":set.id(),
         "features":PatchId::ALL.into_iter().filter(|id| set.contains(*id)).map(PatchId::code).collect::<Vec<_>>(),
+        "registered":false,
+        "patch03Modules":receipt.get("patch03ModuleIds").cloned().unwrap_or(Value::Null),
         "originalSha256":original_sha, "combinedSha256":digest
     }))
 }
@@ -1738,6 +1962,38 @@ pub fn verify_export(directory: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v068_patch03_preview_uses_registered_modules_without_relaxing_legacy_flix_identity() {
+        let full_set = PatchSet::parse_id("01+02+03").unwrap();
+        let patch01_02 = PatchSet::parse_id("01+02").unwrap();
+        let legacy_v065 = PatchSet::parse_id("01+02+03").unwrap();
+
+        assert!(uses_registered_patch03_preview(
+            "0.5.68",
+            OFFICIAL_V068_SOURCE_SHA256,
+            full_set,
+        )
+        .unwrap());
+        assert!(!uses_registered_patch03_preview(
+            "0.5.68",
+            OFFICIAL_V068_SOURCE_SHA256,
+            patch01_02,
+        )
+        .unwrap());
+        assert!(uses_registered_patch03_preview(
+            crate::patch_set::VERIFIED_APP_VERSION,
+            crate::patch_set::OFFICIAL_V065_SHA256,
+            legacy_v065,
+        )
+        .is_err());
+        assert!(uses_registered_patch03_preview(
+            "0.5.68",
+            &"0".repeat(64),
+            full_set,
+        )
+        .is_err());
+    }
 
     #[test]
     fn original_preview_uses_hard_link_when_available_and_copy_fallback_otherwise() {
