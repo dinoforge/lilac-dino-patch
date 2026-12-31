@@ -1021,8 +1021,7 @@ function renderAdultCatalog() {
   }
   const facets=adultCatalog.filterFacetCache.values;
   renderAdultCatalogFilterOptions(facets,filters);
-  const items=filterAdultCatalogItems(sourceItems,query,normalizeSearchText,filters);
-  sortAdultCatalogItems(items,sort);
+  const items=adultCatalogDisplayItems(adultCatalog,sourceItems,query,filters,sort);
   const pageSize=adultCatalog.displayPageSize;
   adultCatalog.displayPageCount=Math.max(1,Math.ceil(items.length/pageSize));
   adultCatalog.displayPage=Math.max(0,Math.min(adultCatalog.displayPageCount-1,Number.isInteger(adultCatalog.displayPage)?adultCatalog.displayPage:0));
@@ -1255,6 +1254,20 @@ async function loadAdultCatalogPage() {
       renderAdultCatalog();
     }
   }
+}
+
+function adultCatalogDisplayItems(catalog, sourceItems, query, filters, sort) {
+  const key=JSON.stringify([
+    Number(catalog.renderRevision)||0,
+    query,
+    filters.provider||'',filters.year||'',filters.format||'',filters.status||'',
+    sort
+  ]);
+  if(catalog.displayItemsCache?.key===key)return catalog.displayItemsCache.items;
+  const items=filterAdultCatalogItems(sourceItems,query,normalizeSearchText,filters);
+  sortAdultCatalogItems(items,sort);
+  catalog.displayItemsCache={key,items};
+  return items;
 }
 
 function rememberAdultCatalogMetadataRetryItems(items, workKeys=null, {storage=store,catalog=adultCatalog,now=Date.now()}={}) {

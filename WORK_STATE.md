@@ -1649,3 +1649,10 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **화면/통합 — NOT_TESTED:** 실제 Electron 화면 캡처·조작과 생성 ASAR 반영은 수행하지 않았다. `episodeTitle` 공통 렌더러 수정이며 registry 및 Patch 03 모듈 구조는 바꾸지 않았다.
 - **Patch 01/02 — REVIEWED:** 이번 범위에서 다른 검색·분류 결함은 코드 근거로 새로 확인되지 않아 알고리즘을 변경하지 않았다. Miruro 등 공급원 응답이 한국어 회차 제목 필드를 제공하는지도 확인되지 않아 임의 매핑은 추가하지 않았다.
 - **보호:** 기존 8개 운영 모듈, 미게시 ASS Rust 후보 및 무관한 tracked/untracked 변경을 보존했다. 알려진 Cargo shared-target 접근 거부는 반복하지 않았다.
+
+## 2026-12-31 Adult Catalog 결과 재사용
+
+- **Patch 02 — PARTIAL (renderer source):** Adult Catalog 진행 상태가 바뀌어 같은 목록을 다시 그릴 때 필터링과 정렬을 매번 다시 계산하던 경로에 단일 결과 캐시를 추가했다. 목록 revision, 검색어, 공급원·연도·형식·분류 필터 또는 정렬 기준이 바뀌면 다시 계산한다. 카드 데이터와 사용자 분류 우선순위는 바꾸지 않았다.
+- **검사 — PASS:** 신규 집중 회귀 1/1, `node --check src/app.js`, 테스트 파일 구문 검사 및 대상 `git diff --check` 통과. 회귀는 안정된 조건에서 필터/정렬 각 1회만 호출되는지, 필터와 데이터 revision 변경 시 재계산되는지 확인한다. 실제 처리 시간, Electron UI 및 대량 목록 체감 성능은 측정하지 않았다.
+- **Patch 01/03 및 생성물 — NOT_CHANGED / NOT_TESTED:** 이번 변경은 Adult Catalog 표시 결과 계산만 다룬다. 최신 ASAR, 실제 화면, 플레이어 기능 및 운영 registry는 변경·검증하지 않았다.
+- **보호:** 기존 8개 운영 모듈, 미게시 ASS Rust 후보와 무관한 변경을 보존한다. 실제 설치본 및 사용자 데이터는 변경하지 않았다.

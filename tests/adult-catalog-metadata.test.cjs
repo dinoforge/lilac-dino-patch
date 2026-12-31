@@ -551,6 +551,44 @@ test('Adult Catalog year sorting puts dated work newest first and unknown dates 
   assert.match(html, /제목, 별칭, 공급원, 연도 또는 작품 ID/, 'the search control explains its expanded scope');
 });
 
+test('Adult Catalog reuses filtered and sorted results until data or display criteria change', () => {
+  let filters = 0;
+  let sorts = 0;
+  const displayItems = extractFunction('adultCatalogDisplayItems', 'rememberAdultCatalogMetadataRetryItems', {
+    normalizeSearchText: value => String(value || '').trim().toLowerCase(),
+    filterAdultCatalogItems(items, query, normalize, selected) {
+      filters++;
+      return items.filter(item => (!query || normalize(item.title).includes(query)) &&
+        (!selected.provider || item.provider === selected.provider));
+    },
+    sortAdultCatalogItems(items, sort) {
+      sorts++;
+      if (sort === 'title') items.sort((a, b) => a.title.localeCompare(b.title));
+      return items;
+    }
+  });
+  const catalog = { renderRevision: 3 };
+  const sourceItems = [{ provider: 'reanime', title: 'Beta' }, { provider: 'miruro', title: 'Alpha' }];
+  const filtersForDisplay = { provider: '', year: '', format: '', status: '' };
+  const first = displayItems(catalog, sourceItems, '', filtersForDisplay, 'title');
+  const stable = displayItems(catalog, sourceItems, '', filtersForDisplay, 'title');
+  assert.equal(stable, first, 'unchanged rerenders reuse the same filtered and sorted array');
+  assert.deepEqual(first.map(item => item.title), ['Alpha', 'Beta']);
+  assert.equal(filters, 1);
+  assert.equal(sorts, 1);
+
+  const providerFiltered = displayItems(catalog, sourceItems, '', { ...filtersForDisplay, provider: 'reanime' }, 'title');
+  assert.deepEqual(providerFiltered.map(item => item.title), ['Beta']);
+  assert.equal(filters, 2, 'a filter change recomputes results');
+  assert.equal(sorts, 2);
+
+  catalog.renderRevision++;
+  const changedData = displayItems(catalog, sourceItems, '', { ...filtersForDisplay, provider: 'reanime' }, 'title');
+  assert.notEqual(changedData, providerFiltered, 'a catalog revision invalidates the display cache');
+  assert.equal(filters, 3);
+  assert.equal(sorts, 3);
+});
+
 test('Adult Catalog combines provider, year, format, and manual classification filters with search', () => {
   const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g,' ').trim();
   const providers={reanime:'RE:Anime',miruro:'Miruro',animenosub:'Animenosub',ohli24:'Ohli24',linkkf:'Linkkf'};
