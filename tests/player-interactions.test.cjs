@@ -40,6 +40,7 @@ function setup() {
     $: selector => ({ '#video': video, '#immersivePlayer': player, '#playerSpeedBoost': indicator, '#videoStage': stage }[selector]), $$: () => [],
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     seekShortcutCode: direction => direction === 'backward' ? 'ArrowLeft' : 'ArrowRight',
+    skipShortcutCode: () => 'KeyS',
     playerLocked: false, playerSettingsOpen: () => false, showPlayerControls: () => {},
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, { fn, at: now + ms }); return id; }, clearTimeout: id => timers.delete(id) });
   vm.runInContext(section('// Delay the short-press', '// Outside the player'), context);
@@ -223,13 +224,15 @@ test('speed shortcuts reach 3x and 4x, respect the upper limit and step back', (
 test('keyboard seeks show the destination without raising the full player controls', () => {
   const hint = { className: 'player-seek-hint', classList: classList(), children: [], replaceChildren(...children) { this.children = children; } };
   const player = { classList: classList(), contains: () => false };
+  const skipButton = { classList: classList('hidden'), clickCount: 0, click() { this.clickCount++; } };
   const video = { currentTime: 100, duration: 1000, paused: false, volume: 1, muted: false };
   let controlsShown = 0;
   const context = vm.createContext({
     document: { activeElement: { tagName: 'BODY', isContentEditable: false }, fullscreenElement: null, createElement: () => ({ textContent: '' }) },
-    $: selector => ({ '#video': video, '#immersivePlayer': player, '#playerSeekHint': hint }[selector] || null),
+    $: selector => ({ '#video': video, '#immersivePlayer': player, '#playerSeekHint': hint, '#skipNow': skipButton }[selector] || null),
     localStorage: { getItem: key => key === 'seekSeconds' ? '10' : null },
     seekShortcutCode: direction => direction === 'backward' ? 'ArrowLeft' : 'ArrowRight',
+    skipShortcutCode: () => 'KeyK',
     playerLocked: false, playerSettingsOpen: () => false, playerFlag: () => false,
     showPlayerControls: () => { controlsShown++; }, seekPlayer: time => { video.currentTime = time; },
     formatTime: time => `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}`,
@@ -268,20 +271,39 @@ test('keyboard seeks show the destination without raising the full player contro
   assert.equal(hint.className, 'player-seek-hint jump');
   assert.deepEqual(hint.children.map(child => child.textContent), ['8:20']);
   assert.equal(controlsShown, 0);
+  skipButton.classList.remove('hidden');
+  context.handlePlayerKey(key('s', 'KeyS'));
+  assert.equal(skipButton.clickCount, 0, 'the old fixed key stops acting after the user changes it');
+  context.document.activeElement = { tagName: 'BUTTON', matches: () => true };
+  context.handlePlayerKey(key('k', 'KeyK'));
+  assert.equal(skipButton.clickCount, 0, 'a focused player control keeps its keyboard behavior');
+  context.document.activeElement = { tagName: 'BODY', matches: () => false };
+  context.playerSettingsOpen = () => true;
+  context.handlePlayerKey(key('k', 'KeyK'));
+  assert.equal(skipButton.clickCount, 0, 'shortcuts do not trigger while the settings sheet is open');
+  context.playerSettingsOpen = () => false;
+  const skipEvent = key('k', 'KeyK'); context.handlePlayerKey(skipEvent);
+  assert.equal(skipButton.clickCount, 1, 'the configured key triggers the visible OP/ED action');
+  assert.equal(skipEvent.prevented, true);
   assert.equal(require('cheerio').load(indexHtml)('#playerSeekHint').length, 1);
   assert.match(playerCss, /\.player-seek-hint\.show\s*\{\s*opacity:\s*1/);
 });
 
-test('seek shortcut capture persists safe keys, rejects reserved or duplicate keys, and resets defaults', () => {
+test('player shortcut capture configures seek and OP/ED keys without collisions', () => {
+  const $html = require('cheerio').load(indexHtml);
+  for (const id of ['seekBackwardCapture', 'seekForwardCapture', 'skipShortcutCapture', 'psSeekBackwardCapture', 'psSeekForwardCapture', 'psSkipShortcutCapture', 'seekShortcutStatus', 'psSeekShortcutStatus', 'playerShortcutSummary']) {
+    assert.equal($html(`#${id}`).length, 1, `${id} is present once in the shared settings UI`);
+  }
+  assert.match(playerCss, /\.ps-shortcut-grid\s*\{[^}]*grid-template-columns/);
   const storage = new Map(), nodes = new Map(), handlers = new Map();
   const node = () => ({ textContent: '', attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } });
-  for (const id of ['seekBackwardCapture', 'seekForwardCapture', 'psSeekBackwardCapture', 'psSeekForwardCapture', 'seekShortcutStatus', 'psSeekShortcutStatus', 'seekShortcutsReset', 'psSeekShortcutsReset']) nodes.set(`#${id}`, node());
+  for (const id of ['seekBackwardCapture', 'seekForwardCapture', 'psSeekBackwardCapture', 'psSeekForwardCapture', 'skipShortcutCapture', 'psSkipShortcutCapture', 'seekShortcutStatus', 'psSeekShortcutStatus', 'playerShortcutSummary', 'seekShortcutsReset', 'psSeekShortcutsReset']) nodes.set(`#${id}`, node());
   const context = vm.createContext({
     window: { addEventListener(name, handler, capture) { handlers.set(name, { handler, capture }); } },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     $: selector => nodes.get(selector) || null
   });
-  const start = source.indexOf('const SEEK_SHORTCUTS='), end = source.indexOf('// The sheet is split into', start);
+  const start = source.indexOf('const PLAYER_SHORTCUTS='), end = source.indexOf('// The sheet is split into', start);
   assert.ok(start >= 0 && end > start, 'shortcut settings implementation exists');
   vm.runInContext(source.slice(start, end), context);
   const key = code => ({ code, repeat: false, preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; } });
@@ -291,21 +313,33 @@ test('seek shortcut capture persists safe keys, rejects reserved or duplicate ke
   assert.equal(storage.get('seekBackwardKey'), 'KeyJ');
   assert.equal(accepted.prevented, true);
   assert.equal(nodes.get('#psSeekBackwardCapture').textContent, '뒤로: J');
+  assert.equal(nodes.get('#seekBackwardCapture').attributes['aria-pressed'], 'false');
 
   nodes.get('#seekForwardCapture').onclick();
   const duplicate = key('KeyJ'); handlers.get('keydown').handler(duplicate);
   assert.equal(storage.has('seekForwardKey'), false, 'same key cannot be assigned in both directions');
-  assert.match(nodes.get('#seekShortcutStatus').textContent, /서로 다른 키/);
+  assert.match(nodes.get('#seekShortcutStatus').textContent, /서로 다른 단축키/);
   const reserved = key('KeyC'); handlers.get('keydown').handler(reserved);
   assert.equal(storage.has('seekForwardKey'), false, 'subtitle toggle key remains reserved');
 
   nodes.get('#psSeekForwardCapture').onclick();
   handlers.get('keydown').handler(key('KeyL'));
   assert.equal(storage.get('seekForwardKey'), 'KeyL');
+  nodes.get('#seekBackwardCapture').onclick();
+  handlers.get('keydown').handler(key('KeyS'));
+  assert.equal(storage.get('seekBackwardKey'), 'KeyJ', 'the default OP/ED key is reserved for seek capture');
+  nodes.get('#skipShortcutCapture').onclick();
+  assert.equal(nodes.get('#psSkipShortcutCapture').attributes['aria-pressed'], 'true', 'active capture is announced to assistive technology');
+  handlers.get('keydown').handler(key('KeyJ'));
+  assert.equal(storage.has('opEdSkipKey'), false, 'OP/ED shortcut cannot reuse a seek key');
+  handlers.get('keydown').handler(key('KeyK'));
+  assert.equal(storage.get('opEdSkipKey'), 'KeyK');
   nodes.get('#seekShortcutsReset').onclick();
   assert.equal(storage.size, 0);
   assert.equal(nodes.get('#seekBackwardCapture').textContent, '뒤로: ←');
   assert.equal(nodes.get('#psSeekForwardCapture').textContent, '앞으로: →');
+  assert.equal(nodes.get('#skipShortcutCapture').textContent, 'OP/ED 건너뛰기: S');
+  assert.match(nodes.get('#playerShortcutSummary').textContent, /S OP\/ED 건너뛰기/);
   storage.set('seekBackwardKey', 'KeyC');
   assert.equal(context.seekShortcutCode('backward'), 'ArrowLeft', 'a stale reserved key falls back safely');
   storage.set('seekBackwardKey', 'KeyJ'); storage.set('seekForwardKey', 'KeyJ');

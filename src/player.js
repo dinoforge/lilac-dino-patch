@@ -37,26 +37,29 @@ $('#video').addEventListener('resize', renderQualityChoices);
 $('#video').addEventListener('emptied', renderQualityChoices);
 
 function playerSettingsOpen() { return $('#playerSettings').classList.contains('open'); }
-const SEEK_SHORTCUTS={backward:{storage:'seekBackwardKey',fallback:'ArrowLeft'},forward:{storage:'seekForwardKey',fallback:'ArrowRight'}};
-const RESERVED_SEEK_CODES=new Set(['ArrowUp','ArrowDown','PageUp','PageDown','Space','Enter','Escape','Tab','BracketLeft','BracketRight','KeyC','KeyF','KeyM','KeyP','KeyS','KeyX','KeyZ',...Array.from({length:10},(_,index)=>`Digit${index}`)]);
-let seekShortcutCaptureTarget=null;
-function supportedSeekShortcut(code){return !RESERVED_SEEK_CODES.has(code)&&(/^Key[A-Z]$/.test(code)||code==='ArrowLeft'||code==='ArrowRight')}
-function seekShortcutCode(direction){const setting=SEEK_SHORTCUTS[direction],other=direction==='backward'?'forward':'backward',stored=localStorage.getItem(setting.storage),otherStored=localStorage.getItem(SEEK_SHORTCUTS[other].storage);return stored&&supportedSeekShortcut(stored)&&stored!==otherStored?stored:setting.fallback}
+const PLAYER_SHORTCUTS={backward:{storage:'seekBackwardKey',fallback:'ArrowLeft',label:'뒤로'},forward:{storage:'seekForwardKey',fallback:'ArrowRight',label:'앞으로'},skip:{storage:'opEdSkipKey',fallback:'KeyS',label:'OP/ED 건너뛰기'}};
+const RESERVED_PLAYER_CODES=new Set(['ArrowUp','ArrowDown','PageUp','PageDown','Space','Enter','Escape','Tab','BracketLeft','BracketRight','KeyC','KeyF','KeyM','KeyP','KeyX','KeyZ',...Array.from({length:10},(_,index)=>`Digit${index}`)]);
+let playerShortcutCaptureTarget=null;
+function supportedPlayerShortcut(code){return !RESERVED_PLAYER_CODES.has(code)&&(/^Key[A-Z]$/.test(code)||code==='ArrowLeft'||code==='ArrowRight')}
+function playerShortcutCode(action){const setting=PLAYER_SHORTCUTS[action];if(!setting)return '';const stored=localStorage.getItem(setting.storage);if(!stored||!supportedPlayerShortcut(stored))return setting.fallback;const collision=Object.keys(PLAYER_SHORTCUTS).some(other=>{if(other===action)return false;const otherSetting=PLAYER_SHORTCUTS[other],otherStored=localStorage.getItem(otherSetting.storage),otherCode=otherStored&&supportedPlayerShortcut(otherStored)?otherStored:otherSetting.fallback;return otherCode===stored});return collision?setting.fallback:stored}
+function seekShortcutCode(direction){return playerShortcutCode(direction)}
+function skipShortcutCode(){return playerShortcutCode('skip')}
 function seekShortcutLabel(code){return code==='ArrowLeft'?'←':code==='ArrowRight'?'→':/^Key[A-Z]$/.test(code)?code.slice(3):code}
-function syncSeekShortcutUI(){for(const [direction,setting] of Object.entries(SEEK_SHORTCUTS)){const label=`${direction==='backward'?'뒤로':'앞으로'}: ${seekShortcutLabel(seekShortcutCode(direction))}`;for(const id of direction==='backward'?['seekBackwardCapture','psSeekBackwardCapture']:['seekForwardCapture','psSeekForwardCapture']){const button=$(`#${id}`);if(button){button.textContent=label;button.setAttribute('aria-label',`${direction==='backward'?'뒤로':'앞으로'} 탐색 단축키 ${seekShortcutLabel(seekShortcutCode(direction))}`)}}}}
-function setSeekShortcutStatus(message){for(const id of ['seekShortcutStatus','psSeekShortcutStatus']){const status=$(`#${id}`);if(status)status.textContent=message}}
-function beginSeekShortcutCapture(direction){seekShortcutCaptureTarget=direction;setSeekShortcutStatus('지정할 문자 키나 ←/→를 누르세요. Esc를 누르면 취소합니다.');}
-function stopSeekShortcutCapture(message){seekShortcutCaptureTarget=null;if(message)setSeekShortcutStatus(message)}
-function captureSeekShortcut(event){if(!seekShortcutCaptureTarget)return;if(event.code==='Tab')return;event.preventDefault();event.stopImmediatePropagation();if(event.code==='Escape'){stopSeekShortcutCapture('단축키 변경을 취소했습니다.');return}if(event.repeat)return;
-  const direction=seekShortcutCaptureTarget,other=direction==='backward'?'forward':'backward',code=event.code;
-  if(event.ctrlKey||event.altKey||event.metaKey||event.shiftKey||RESERVED_SEEK_CODES.has(code)||!(/^Key[A-Z]$/.test(code)||code==='ArrowLeft'||code==='ArrowRight')){setSeekShortcutStatus('다른 기능과 겹치지 않는 문자 키나 ←/→를 선택해 주세요.');return}
-  if(code===seekShortcutCode(other)){setSeekShortcutStatus('뒤로와 앞으로는 서로 다른 키를 선택해야 합니다.');return}
-  localStorage.setItem(SEEK_SHORTCUTS[direction].storage,code);syncSeekShortcutUI();stopSeekShortcutCapture(`${direction==='backward'?'뒤로':'앞으로'} 탐색 키를 ${seekShortcutLabel(code)}로 저장했습니다.`)
+function syncPlayerShortcutUI(){for(const [action,setting] of Object.entries(PLAYER_SHORTCUTS)){const label=`${setting.label}: ${seekShortcutLabel(playerShortcutCode(action))}`,ids=action==='backward'?['seekBackwardCapture','psSeekBackwardCapture']:action==='forward'?['seekForwardCapture','psSeekForwardCapture']:['skipShortcutCapture','psSkipShortcutCapture'];for(const id of ids){const button=$(`#${id}`);if(button){button.textContent=label;button.setAttribute('aria-label',`${setting.label} 단축키 ${seekShortcutLabel(playerShortcutCode(action))}`);button.setAttribute('aria-pressed',String(playerShortcutCaptureTarget===action))}}}const summary=$('#playerShortcutSummary');if(summary)summary.textContent=`Space 재생/정지 · ${seekShortcutLabel(playerShortcutCode('backward'))}/${seekShortcutLabel(playerShortcutCode('forward'))} 탐색 · 0~9 위치 · [ ] 속도 · C 자막 · Z/X 싱크 · ${seekShortcutLabel(playerShortcutCode('skip'))} OP/ED 건너뛰기 · F 전체 화면 · M 음소거 · PageUp/PageDown 회차`}
+function setPlayerShortcutStatus(message){for(const id of ['seekShortcutStatus','psSeekShortcutStatus']){const status=$(`#${id}`);if(status)status.textContent=message}}
+function beginPlayerShortcutCapture(action){if(!PLAYER_SHORTCUTS[action])return;playerShortcutCaptureTarget=action;syncPlayerShortcutUI();setPlayerShortcutStatus(`${PLAYER_SHORTCUTS[action].label}에 사용할 문자 키나 ←/→를 누르세요. Esc를 누르면 취소합니다.`)}
+function stopPlayerShortcutCapture(message){playerShortcutCaptureTarget=null;syncPlayerShortcutUI();if(message)setPlayerShortcutStatus(message)}
+function capturePlayerShortcut(event){if(!playerShortcutCaptureTarget)return;if(event.code==='Tab')return;event.preventDefault();event.stopImmediatePropagation();if(event.code==='Escape'){stopPlayerShortcutCapture('단축키 변경을 취소했습니다.');return}if(event.repeat)return;
+  const action=playerShortcutCaptureTarget,setting=PLAYER_SHORTCUTS[action],code=event.code;
+  if(event.ctrlKey||event.altKey||event.metaKey||event.shiftKey||!supportedPlayerShortcut(code)){setPlayerShortcutStatus('다른 기능과 겹치지 않는 문자 키나 ←/→를 선택해 주세요.');return}
+  if(Object.keys(PLAYER_SHORTCUTS).some(other=>other!==action&&playerShortcutCode(other)===code)){setPlayerShortcutStatus('각 기능에는 서로 다른 단축키를 지정해야 합니다.');return}
+  try{localStorage.setItem(setting.storage,code)}catch{setPlayerShortcutStatus('단축키를 저장하지 못했습니다. 저장 공간을 확인해 주세요.');return}
+  syncPlayerShortcutUI();stopPlayerShortcutCapture(`${setting.label} 키를 ${seekShortcutLabel(code)}로 저장했습니다.`)
 }
-window.addEventListener('keydown',captureSeekShortcut,true);
-for(const [id,direction] of [['seekBackwardCapture','backward'],['psSeekBackwardCapture','backward'],['seekForwardCapture','forward'],['psSeekForwardCapture','forward']])$(`#${id}`).onclick=()=>beginSeekShortcutCapture(direction);
-$('#seekShortcutsReset').onclick=$('#psSeekShortcutsReset').onclick=()=>{for(const setting of Object.values(SEEK_SHORTCUTS))localStorage.removeItem(setting.storage);syncSeekShortcutUI();stopSeekShortcutCapture('탐색 단축키를 기본값으로 되돌렸습니다.')};
-syncSeekShortcutUI();
+window.addEventListener('keydown',capturePlayerShortcut,true);
+for(const [id,action] of [['seekBackwardCapture','backward'],['psSeekBackwardCapture','backward'],['seekForwardCapture','forward'],['psSeekForwardCapture','forward'],['skipShortcutCapture','skip'],['psSkipShortcutCapture','skip']])$(`#${id}`).onclick=()=>beginPlayerShortcutCapture(action);
+$('#seekShortcutsReset').onclick=$('#psSeekShortcutsReset').onclick=()=>{for(const setting of Object.values(PLAYER_SHORTCUTS))localStorage.removeItem(setting.storage);syncPlayerShortcutUI();stopPlayerShortcutCapture('재생 단축키를 기본값으로 되돌렸습니다.')};
+syncPlayerShortcutUI();
 // The sheet is split into 재생 / 자막 / 자막 모양; the tab used last opens next time.
 function showPlayerSettingsTab(name) {
   if (!$(`[data-ps-pane="${name}"]`)) name = 'play';
@@ -83,7 +86,7 @@ function openPlayerSettings(open, focusSection = null) {
 
 // Mirrors the settings page so both edit the same stored values.
 function syncPlayerSettingsUI() {
-  syncSeekShortcutUI();
+  syncPlayerShortcutUI();
   window.LilacAnime4K?.syncUI(); window.LilacCleanup?.syncUI();
   $('#arrowVolume').checked = playerFlag('arrowVolume');
   $('#psSkipButton').checked = playerFlag('playerSkipButton');
@@ -806,7 +809,7 @@ function handlePlayerKey(event) {
     toast(`자막 싱크 ${next > 0 ? '+' : ''}${(next / 1000).toFixed(1)}초 (${next < 0 ? '자막이 빨리 나옴' : next > 0 ? '자막이 늦게 나옴' : '원래대로'})`); return;
   }
   if (letter === 'p') { takeScreenshot(); return; }
-  if (letter === 's') { const skip = $('#skipNow'); if (skip && !skip.classList.contains('hidden')) skip.click(); else toast('지금은 건너뛸 OP/ED 구간이 아니에요'); return; }
+  if (event.code === skipShortcutCode() && !focusOnControl && !playerSettingsOpen() && !event.isComposing) { event.preventDefault(); const skip = $('#skipNow'); if (skip && !skip.classList.contains('hidden')) skip.click(); else toast('지금은 건너뛸 OP/ED 구간이 아니에요'); return; }
   if (/^[0-9]$/.test(letter) && video.duration) { const target = video.duration * Number(letter) / 10; seekPlayer(target); showSeekHint(null, target); return; }
   if (letter === '[' || letter === ']') {
     finishSpaceHold(false);
