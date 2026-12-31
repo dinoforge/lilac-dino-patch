@@ -3974,6 +3974,7 @@ mod versionless_tests {
                 "dino.patch03.module.continue-resume-position-details".to_owned(),
                 "dino.patch03.module.related-works-navigation".to_owned(),
                 "dino.patch03.module.weekly-schedule-sort".to_owned(),
+                "dino.patch03.module.episode-korean-subtitle-availability".to_owned(),
             ]));
             let set = PatchSet::parse_id("03").map_err(fail)?;
             let initial = inspect_with_registry(&install, &registry);
@@ -4019,6 +4020,7 @@ mod versionless_tests {
                 assert!(combined_plan.changes.contains_key("electron/dino-patch03-korean-tags.cjs"), "{composition} omitted the catalog tag runtime");
                 assert!(combined_plan.changes.contains_key("src/dino-patch03-related-works.js"), "{composition} omitted the related-work runtime");
                 assert!(combined_plan.changes.contains_key("src/dino-patch03-weekly-sort.js"), "{composition} omitted the weekly schedule runtime");
+                assert!(combined_plan.changes.contains_key("src/dino-patch03-episode-subtitle-availability-core.js"), "{composition} omitted the subtitle availability core");
                 let ledger = combined_plan.module_ledger.as_ref()
                     .ok_or_else(|| fail(format!("{composition} has no Patch 03 ledger")))?;
                 assert_eq!(
@@ -4055,6 +4057,12 @@ mod versionless_tests {
             assert!(patched.contains("src/dino-patch03-related-works.css"));
             assert!(patched.contains("src/dino-patch03-weekly-sort.js"));
             assert!(patched.contains("src/dino-patch03-weekly-sort.css"));
+            assert!(patched.contains("src/dino-patch03-episode-subtitle-availability-core.js"));
+            assert!(patched.contains("src/dino-patch03-episode-subtitle-availability.js"));
+            assert!(patched.contains("src/dino-patch03-episode-subtitle-availability.css"));
+            let patched_main = patched.read("electron/main.cjs")?;
+            assert!(patched_main.windows(b"dino-patch03:subtitle-availability".len())
+                .any(|part| part == b"dino-patch03:subtitle-availability"));
             assert_eq!(inspect_with_registry(&install, &registry).status, "APPLIED");
 
             let restored = uninstall_with_registry(&install, &registry)?;

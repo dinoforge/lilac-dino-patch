@@ -14,10 +14,10 @@ fn isolated_candidate_modules() -> Vec<&'static dyn PatchModule> {
         std::sync::LazyLock::new(StaticCandidateModule::continue_resume_details);
     static WEEKLY_SORT: std::sync::LazyLock<StaticCandidateModule> =
         std::sync::LazyLock::new(StaticCandidateModule::weekly_schedule_sort);
-    static RELATED_WORKS: std::sync::LazyLock<StaticCandidateModule> =
-        std::sync::LazyLock::new(StaticCandidateModule::related_works);
     static EPISODE_SUBTITLES: std::sync::LazyLock<StaticCandidateModule> =
         std::sync::LazyLock::new(StaticCandidateModule::episode_subtitle_availability);
+    static RELATED_WORKS: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::related_works);
     static ASS_DIALOGUE_STYLE: std::sync::LazyLock<StaticCandidateModule> =
         std::sync::LazyLock::new(StaticCandidateModule::ass_plain_dialogue_style);
     vec![
@@ -67,6 +67,8 @@ pub(crate) fn production_requested_module_registry() -> ModuleRegistry<'static> 
         std::sync::LazyLock::new(StaticCandidateModule::related_works);
     static WEEKLY_SORT: std::sync::LazyLock<StaticCandidateModule> =
         std::sync::LazyLock::new(StaticCandidateModule::weekly_schedule_sort);
+    static EPISODE_SUBTITLES: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::episode_subtitle_availability);
     ModuleRegistry::new(vec![
         &*GENRE,
         &*TAGS,
@@ -75,6 +77,7 @@ pub(crate) fn production_requested_module_registry() -> ModuleRegistry<'static> 
         &*CONTINUE_RESUME,
         &*RELATED_WORKS,
         &*WEEKLY_SORT,
+        &*EPISODE_SUBTITLES,
     ])
         .expect("validated production Patch 03 module manifests must be valid")
 }
@@ -584,7 +587,6 @@ impl StaticCandidateModule {
         .with_composable_files(&["src/app.js", "src/index.html"])
     }
 
-    #[cfg(any(test, feature = "isolated-validation-candidates"))]
     fn episode_subtitle_availability() -> Self {
         Self::new(
             "dino.patch03.module.episode-korean-subtitle-availability",
@@ -1017,7 +1019,7 @@ init();
             "dino.patch03.module.episode-korean-subtitle-availability";
         const ASS_STYLE_ID: &str = "dino.patch03.module.ass-plain-dialogue-user-style";
         let production = production_registry();
-        assert_eq!(production.module_count(), 7);
+        assert_eq!(production.module_count(), 8);
         assert_eq!(production.registered_ids(), BTreeSet::from([
             GENRE_ID.to_owned(),
             TAGS_ID.to_owned(),
@@ -1026,6 +1028,7 @@ init();
             CONTINUE_ID.to_owned(),
             RELATED_WORKS_ID.to_owned(),
             WEEKLY_SORT_ID.to_owned(),
+            EPISODE_SUBTITLES_ID.to_owned(),
         ]));
         assert_eq!(production.status_json()["newInstallEnabled"], true);
 
