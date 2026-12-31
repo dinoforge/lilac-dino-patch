@@ -526,15 +526,23 @@ test('Adult Catalog year sorting puts dated work newest first and unknown dates 
   const start = app.indexOf('function sortAdultCatalogItems(');
   const end = app.indexOf('\nasync function loadAdultCatalogPage', start);
   assert.ok(start >= 0 && end > start, 'missing Adult Catalog sorter');
+  const yearStart = app.indexOf('function adultCatalogItemYear(');
+  const yearEnd = app.indexOf('\nfunction adultCatalogItemFormat(', yearStart);
+  assert.ok(yearStart >= 0 && yearEnd > yearStart, 'missing Adult Catalog year resolver');
+  const adultCatalogItemYear = vm.runInNewContext(`(${app.slice(yearStart, yearEnd).trim()})`);
   const sortItems = vm.runInNewContext(`(${app.slice(start, end).trim()})`, {
-    titleOf: item => item.title
+    titleOf: item => item.title,
+    adultCatalogItemYear
   });
-  const old = { title: 'Older Work', season_year: '2019-01-01' };
+  const old = { title: 'Older Work', year: '', season_year: '2019-01-01' };
   const newest = { title: 'Newer Work', year: 2024 };
-  const sameYearEarlier = { title: 'A Work', startDate: { year: 2024 } };
-  const unknown = { title: 'Unknown Year' };
+  const sameYearEarlier = { title: 'A Work', year: '미확인', startDate: { year: 2024 } };
+  const unknown = { title: 'Unknown Year', year: 'TBA', season_year: '' };
   const items = [unknown, old, newest, sameYearEarlier];
 
+  assert.equal(adultCatalogItemYear(old), '2019', 'an empty primary year falls through to the available season year');
+  assert.equal(adultCatalogItemYear(sameYearEarlier), '2024', 'an unparseable primary year falls through to a valid start date');
+  assert.equal(adultCatalogItemYear(unknown), '', 'unparseable dates remain unknown');
   assert.equal(sortItems(items, 'year'), items, 'sorting retains the existing in-place list update contract');
   assert.deepEqual(items.map(item => item.title), ['A Work', 'Newer Work', 'Older Work', 'Unknown Year']);
   const scored = [{ title: 'Low Score', score: 7 }, { title: 'High Score', score: 9 }];

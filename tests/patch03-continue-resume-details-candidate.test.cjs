@@ -173,6 +173,12 @@ test('resume time display uses saved position and duration without changing hist
   assert.equal(context.__dinoPatch03ContinueDetails.update(card, { progress: 25 }), false);
   assert.equal(card.querySelector('.continue-resume-position').hidden, true, 'invalid stored timing stays hidden');
   assert.equal(card.attrs['aria-label'], '은하열차 · EP.3 · 25% 시청', 'invalid timing removes old resume text without duplicating it');
+  assert.equal(context.__dinoPatch03ContinueDetails.update(card, { positionSeconds: null, progress: 25 }, 1400), false,
+    'a missing stored position must not be coerced to zero when a live duration is available');
+  assert.equal(card.querySelector('.continue-resume-position').hidden, true,
+    'unknown position stays hidden instead of advertising 0:00 as a saved position');
+  assert.equal(context.__dinoPatch03ContinueDetails.update(card, { positionSeconds: '', durationSeconds: '', progress: 25 }, 1400), false,
+    'blank persisted timing is treated as missing data');
   assert.equal(context.__dinoPatch03ContinueDetails.resumeTarget(312, 25, 1460, 1480), 312 * 1480 / 1460);
   assert.equal(context.__dinoPatch03ContinueDetails.resumeTarget(null, 25, null, 1480), 370);
   assert.equal(context.__dinoPatch03ContinueDetails.resumeTarget(null, 0, null, 1480), null);

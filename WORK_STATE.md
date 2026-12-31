@@ -1597,3 +1597,11 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Cargo/Rust — BLOCKED:** `dev-env.ps1`와 공용 Cargo config는 모두 `D:/Codex-Coding-Folder/tools/rust/target`, `CARGO_INCREMENTAL=0`, MSVC/sccache를 가리킨다. `.cargo-build-lock`은 존재하고 현재 사용자 소유이며 ACL 출력에는 Authenticated Users Modify가 보이지만, 실제 Cargo open은 `Access is denied (os error 5)`였다. 확인 당시 Cargo/rustc/sccache 프로세스는 없었다. 접근 거부 원인은 미확정이며 같은 Cargo 실패를 재실행하지 않았다. rustfmt component도 현재 stable MSVC toolchain에 설치되어 있지 않다. 잠금·ACL·target 및 Hook은 변경하지 않았다.
 - **ASAR/Electron/registry — BLOCKED / NOT_TESTED:** 공식 v0.5.68 원본 SHA는 `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2`. 이번 helper 수정의 생성 ASAR, 격리 적용·조합·반복 전환·복원, 실제 ASS 표시·seek·전체 화면은 확인하지 않았다. ASS는 후보이며 운영 registry는 기존 8개를 유지하고 신규 등록하지 않았다.
 - **Git/보호:** 검증된 helper·회귀 검사만 별도 게시 대상으로 선택한다. Rust 후보 anchor 변경(기존 anchor 보정 및 이번 timeout edit)은 컴파일/격리 검증 차단으로 미게시 작업에 남긴다. unrelated 변경 7개, 공식 원본, 실제 설치본·사용자 프로필, 백업 및 v0.2.3 산출물은 보존한다. 정리 Hook과 저장공간 설정은 변경하지 않았다.
+
+## 2026-12-31 이어보기 표시 및 Adult Catalog 연도 근거
+
+- **Patch 03 — COMPLETE (source):** 이어보기 카드의 저장 위치가 `null` 또는 빈 문자열인 기록은 숫자 변환으로 0초가 되지 않도록 했다. 실제 저장 위치가 없는 기록에서는 `0:00` 및 잘못된 접근성 설명을 숨기고, 저장된 위치가 있는 기록은 기존 표시를 유지한다.
+- **Patch 02 — COMPLETE (source):** Adult Catalog 연도 resolver가 빈 값이나 해석 불가한 우선 필드 뒤의 `season_year`, `seasonYear`, `startDate.year`를 계속 확인한다. 필터와 최신 연도 정렬이 같은 resolver를 사용하므로 불완전한 앞 필드 때문에 유효한 연도가 누락되지 않는다.
+- **Patch 01 — REVIEWED:** 통합 검색의 새 검색 시작 시 공급원 필터 초기화와 기존 결과/실패 상태 흐름을 확인했다. 이번 범위에서 새로 입증된 검색 결함은 없어 알고리즘은 변경하지 않았다.
+- **검사 — PASS:** Patch 03 재개 카드 후보 집중 검사와 Patch 02 Adult Catalog metadata/필터 검사를 함께 실행: 56건 중 55 통과, 1 스킵, 실패 0. `src/app.js`, 관련 runtime/test 파일 `node --check` 및 `git diff --check` 통과. Electron/ASAR 실행 검증 결과는 아니다.
+- **미검증/보호:** Rust 및 ASS 후보는 건드리지 않았고, 기존 Cargo 접근 거부를 재실행하지 않았다. 최신 ASAR 생성, 실제 Electron UI, provider/AniList 실서비스는 이번 소스 검사에서 확인하지 않았다. unrelated 변경 7개와 미게시 ASS Rust 후보를 보존한다.

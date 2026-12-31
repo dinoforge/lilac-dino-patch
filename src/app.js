@@ -955,9 +955,11 @@ function renderAdultCatalogManualDecisions() {
 }
 
 function adultCatalogItemYear(item) {
-  const value=item?.year??item?.season_year??item?.seasonYear??item?.startDate?.year;
-  const match=String(value??'').match(/(?:19|20)\d{2}/);
-  return match?match[0]:'';
+  for(const value of [item?.year,item?.season_year,item?.seasonYear,item?.startDate?.year]){
+    const match=String(value??'').match(/(?:19|20)\d{2}/);
+    if(match)return match[0];
+  }
+  return '';
 }
 
 function adultCatalogItemFormat(item,normalize=normalizeSearchText) {
@@ -1156,9 +1158,8 @@ function sortAdultCatalogItems(items,sort) {
   if(sort==='score')return items.sort((a,b)=>(Number(b.score)||0)-(Number(a.score)||0));
   if(sort==='year'){
     const yearOf=item=>{
-      const value=item?.year??item?.season_year??item?.seasonYear??item?.startDate?.year;
-      const match=String(value??'').match(/(?:19|20)\d{2}/);
-      return match?Number(match[0]):null;
+      const year=adultCatalogItemYear(item);
+      return year?Number(year):null;
     };
     return items.sort((a,b)=>{
       const aYear=yearOf(a),bYear=yearOf(b);

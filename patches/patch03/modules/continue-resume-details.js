@@ -33,8 +33,14 @@
       original.textContent = originalTitle ? `원제 ${originalTitle.trim()}` : '';
     }
 
-    const position = Number(item.positionSeconds);
-    const storedDuration = Number(item.durationSeconds);
+    const rawPosition = item.positionSeconds;
+    const hasStoredPosition = rawPosition !== null && rawPosition !== undefined
+      && !(typeof rawPosition === 'string' && !rawPosition.trim());
+    const position = hasStoredPosition ? Number(rawPosition) : NaN;
+    const rawDuration = item.durationSeconds;
+    const hasStoredDuration = rawDuration !== null && rawDuration !== undefined
+      && !(typeof rawDuration === 'string' && !rawDuration.trim());
+    const storedDuration = hasStoredDuration ? Number(rawDuration) : NaN;
     const duration = Number.isFinite(storedDuration) && storedDuration > 0
       ? storedDuration
       : Number(liveDuration);
