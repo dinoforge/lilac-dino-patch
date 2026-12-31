@@ -13,7 +13,10 @@ assert.ok(start >= 0 && end > start, 'Missing resume helpers in app.js');
 function setup(history = []) {
   const state = { history };
   const episodeRef = episode => encodeURIComponent(String(episode.url || episode.token || episode.id || episode.number || ''));
-  const context = vm.createContext({ state, episodeRef, playLabel: label => label });
+  const context = vm.createContext({ state, episodeRef, playLabel: label => label,
+    episodeTitle: item => item?.title_korean || (Number(item?.number) ? `${Number(item.number)}화` : String(item?.name || '회차')),
+    episodeDisplayTitle: item => item?.title_korean || item?.title || item?.name || '',
+    episodeNumberOf: item => Number(item?.number) || null });
   vm.runInContext(appSource.slice(start, end), context);
   return context;
 }
@@ -222,6 +225,12 @@ test('resumeAction offers start-over alongside ordinary resume below 95 percent'
   assert.deepEqual(JSON.parse(JSON.stringify(primary.options)), { resumeMode: 'continue', resumeProgress: 28 });
   assert.equal(alternate.label, '3화 처음부터');
   assert.deepEqual(JSON.parse(JSON.stringify(alternate.options)), { resumeProgress: 0 });
+});
+
+test('resume action uses a verified Korean episode title when available', () => {
+  const context = setup();
+  const target = { episode: { ...episode('reanime', 3), title_korean: '다시 만난 날' }, progress: 28 };
+  assert.equal(context.resumeAction(target).label, '다시 만난 날 이어보기');
 });
 
 test('resumeAction lets users continue at 95 percent or restart explicitly', () => {

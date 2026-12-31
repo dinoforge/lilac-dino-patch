@@ -108,7 +108,7 @@ function refreshTitleElements(keys=null){
 // A saved item's title in the current language; items without anime info keep the name they were saved with.
 function storedTitle(item){return item?.anime&&(item.anime.title||item.anime.title_english)?titleOf(item.anime):(item?.subtitleTitle||item?.title||String(item?.name||'').split(' · ')[0]||'제목 없음')}
 // The player heading shows the Korean title, its original title, and the current episode.
-function updatePlayerTitle(){const context=currentPlaybackContext||{},anime=context.anime,episode=context.episode,heading=$('#playerTitle'),original=$('#playerOriginalTitle'),episodeHeading=$('#playerEpisodeTitle');if(!anime){if(original){original.textContent='';original.hidden=true;delete original.dataset.originalTitleFor}if(episodeHeading){episodeHeading.textContent='';episodeHeading.hidden=true}return}const title=titleOf(anime),native=originalTitleOf(anime),episodeName=episodeDisplayTitle(episode);if(heading)heading.textContent=episode?`${title} · ${episode.name||episode.number||1}화`:title;if(original){original.textContent=native;original.hidden=!native;original.dataset.originalTitleFor=animeTitleKey(anime)}if(episodeHeading){episodeHeading.textContent=episodeName;episodeHeading.hidden=!episodeName}}
+function updatePlayerTitle(){const context=currentPlaybackContext||{},anime=context.anime,episode=context.episode,heading=$('#playerTitle'),original=$('#playerOriginalTitle'),episodeHeading=$('#playerEpisodeTitle');if(!anime){if(original){original.textContent='';original.hidden=true;delete original.dataset.originalTitleFor}if(episodeHeading){episodeHeading.textContent='';episodeHeading.hidden=true}return}const title=titleOf(anime),native=originalTitleOf(anime),episodeName=episodeDisplayTitle(episode),episodeNumber=episodeNumberOf(episode),episodeLabel=episode?(episodeNumber?`${episodeNumber}화`:episodeTitle(episode)):'',playerLabel=episode?`${title} · ${episodeLabel}`:title;if(heading)heading.textContent=playerLabel;if(original){original.textContent=native;original.hidden=!native;original.dataset.originalTitleFor=animeTitleKey(anime)}if(episodeHeading){episodeHeading.textContent=episodeName;episodeHeading.hidden=!episodeName}}
 function titleAttr(a){const key=animeTitleKey(a);titleAnime.set(key,a);return `data-title-for="${escapeHtml(key)}"`}
 function nearbyEpisodes(episodes,current){
   const others=(episodes||[]).filter(ep=>episodeRef(ep)!==episodeRef(current));
@@ -1589,7 +1589,7 @@ async function removeDownload(job){
 // One episode's card (inside its series' group: nested, without the poster).
 function downloadCard(job,nested=false){
   const el=document.createElement('article');el.className=`download-card${job.missing?' missing':''}${nested?' nested':''}`;
-  const cover=job.posterUrl||job.image,titleMarkup=nested?`<b>${escapeHtml(String(job.episodeNumber))}화</b><span>${escapeHtml(downloadStatusText(job))}</span>`:`<b ${job.anime?titleAttr(job.anime):''}>${escapeHtml(storedTitle(job))}</b>${originalTitleMarkup(job.anime,'download-original')}<span>${escapeHtml(String(job.episodeNumber))}화 · ${escapeHtml(downloadStatusText(job))}</span>`;
+  const cover=job.posterUrl||job.image,episodeLabel=job.episode?episodeTitle(job.episode):`${String(job.episodeNumber)}화`,titleMarkup=nested?`<b title="${escapeHtml(episodeLabel)}">${escapeHtml(episodeLabel)}</b><span>${escapeHtml(downloadStatusText(job))}</span>`:`<b ${job.anime?titleAttr(job.anime):''}>${escapeHtml(storedTitle(job))}</b>${originalTitleMarkup(job.anime,'download-original')}<span>${escapeHtml(episodeLabel)} · ${escapeHtml(downloadStatusText(job))}</span>`;
   el.innerHTML=`<div class="download-cover"${cover?` style="background-image:url('${cover}')"`:''}></div><div class="download-copy">${titleMarkup}<div class="download-progress"><i style="width:${job.status==='completed'?100:job.progress||0}%"></i></div></div><div class="download-actions">${job.status==='completed'?`<button data-action="play">${downloadIcon('play')}<span>재생</span></button>`:job.status==='paused'||job.status==='failed'?`<button data-action="resume">${downloadIcon('retry')}<span>다시 시작</span></button>`:`<button data-action="cancel">${downloadIcon('close')}<span>중지</span></button>`}<button class="danger" data-action="remove">${downloadIcon('delete')}<span>삭제</span></button></div>`;
   el.querySelector('[data-action="play"]')?.addEventListener('click',async()=>{if(job.episode){resolveIntoPlayer(()=>window.lilac.playDownload(job.id),`${storedTitle(job)} · ${job.episodeNumber}화`,{episode:job.episode,subtitleTitle:job.title,image:job.posterUrl||job.image,anime:job.anime,resolveKind:job.resolveKind,seriesEpisodes:downloadedSeries(job)},job.title,Number(job.episodeNumber)||1);return}try{const local=await window.lilac.playDownload(job.id),seriesEpisodes=downloadedSeries(job);play(local.url,`${job.title} · ${job.episodeNumber}화`,{episode:job.episode,subtitleTitle:job.title,image:job.posterUrl||job.image,offline:true,anime:job.anime,resolveKind:job.resolveKind,seriesEpisodes});if(local.subtitleUrl)attachSubtitle(local.subtitleUrl,local.subtitleLabel||'다운로드 자막',{assUrl:local.subtitleAss?.url||null,assPath:local.subtitleAss?.path||null,fonts:local.subtitleAss?.fonts||[]})}catch(e){toast(e.message)}});
   el.querySelector('[data-action="cancel"]')?.addEventListener('click',()=>window.lilac.cancelDownload(job.id));el.querySelector('[data-action="resume"]')?.addEventListener('click',()=>window.lilac.resumeDownload(job.id));el.querySelector('[data-action="remove"]')?.addEventListener('click',()=>removeDownload(job));return el;
@@ -1879,7 +1879,7 @@ function resumePosition(progress,mode='default'){
 function resumeAction(target,intent='primary'){
   const progress=Math.max(0,Math.min(100,Number(target?.progress)||0)),hasProgress=Boolean(target?.episode)&&progress>0&&progress<100;
   const primaryMode=hasProgress&&progress<95?'continue':'start-over',mode=intent==='alternate'?(primaryMode==='continue'?'start-over':'continue'):primaryMode;
-  const episode=target?.episode,episodeName=episode?`${episode.name||episode.number||1}화`:'';
+  const episode=target?.episode,episodeDisplayName=episodeDisplayTitle(episode),episodeName=episode?(episodeDisplayName&&/[가-힣]/u.test(episodeDisplayName)?episodeDisplayName:`${episodeNumberOf(episode)||1}화`):'';
   const action=mode==='continue'?'이어보기':hasProgress?'처음부터':'재생';
   const options=mode==='continue'?{resumeMode:'continue',resumeProgress:progress}:{resumeProgress:0};
   if(mode==='continue'&&target?.crossProvider&&Number(target.positionSeconds)>0){
@@ -2201,7 +2201,7 @@ async function playLatestEpisode(anime){
     const episode=episodes.find(item=>item?.provider===anime.provider&&Number(item.number)===number&&item.playable!==false);
     if(!episode){toast(`${number}화는 현재 공급원에서 재생 가능한 회차로 확인되지 않았습니다.`);openDetail(anime.mal_id);return}
     const title=titleOf(data),context={episode,subtitleTitle:title,image:imageOf(data),anime:data,seriesEpisodes:episodes,comparisonEpisodes:nearbyEpisodes(episodes,episode),resolveKind:'provider'};
-    resolveIntoPlayer(()=>window.lilac.providerResolve(episode),`${title} · ${episode.name||number}화`,context,title,number);
+    resolveIntoPlayer(()=>window.lilac.providerResolve(episode),`${title} · ${episodeTitle(episode)}`,context,title,number);
   }catch(error){if(requestId===latestEpisodeRequestId&&playerRequest===playbackRequestId)toast(`최신 회차를 불러오지 못했습니다: ${String(error?.message||error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')}`)}
 }
 
@@ -2513,7 +2513,7 @@ function startAutomaticVideoServerFallback(instance,video){
   if(selectedTrack)next.preservedSubtitleTrack=selectedTrack;
   else if(context.preservedSubtitleTrack)next.preservedSubtitleTrack=context.preservedSubtitleTrack;
   const title=context.subtitleTitle||$('#skipTitle').value.trim()||'애니';
-  resolveIntoPlayer(()=>window.lilac.providerResolve(episode),`${title} · ${episode.name||episode.number||1}화`,next,title,Number(episode.number)||1);
+  resolveIntoPlayer(()=>window.lilac.providerResolve(episode),`${title} · ${episodeTitle(episode)}`,next,title,Number(episode.number)||1);
   $('#downloadStatus').textContent='재생이 어려워 다른 영상 서버로 전환하고 있어요...';
   return true;
 }

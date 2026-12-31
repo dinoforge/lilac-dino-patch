@@ -371,7 +371,7 @@ function selectVideoServer(label) {
   const duration = playbackDuration(), resumeProgress = duration ? Math.min(94, video.currentTime / duration * 100) : 0, title = context.subtitleTitle || $('#skipTitle').value.trim();
   const { videoServers, videoServer, resolving, currentUrl, serverOverride, serverOnly, onlyServerKind, excludeVideoServers, failedVideoServers, autoFallbackLabels, autoFallbackCount, preservedSubtitle, preservedSubtitleTrack, ...keep } = context;
   const requestedEpisode=label?{...episode,server:label}:episode;
-  resolveIntoPlayer(() => window.lilac.providerResolve(requestedEpisode), `${title} · ${episode.name || episode.number}화`, { ...keep, resumeProgress }, title, Number($('#skipEpisode').value) || episode.number || 1);
+  resolveIntoPlayer(() => window.lilac.providerResolve(requestedEpisode), `${title} · ${episodeTitle(episode)}`, { ...keep, resumeProgress }, title, Number($('#skipEpisode').value) || episode.number || 1);
 }
 
 // Miruro can return a valid playlist whose segments later stop advancing. Reuse the normal

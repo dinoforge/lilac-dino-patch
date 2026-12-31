@@ -163,7 +163,7 @@ test('prefers an explicit Korean episode title and exposes it in episode and pla
   const helperEnd = app.indexOf('\nfunction jobByRef', helperStart);
   const context = vm.createContext({});
   vm.runInContext(`${app.slice(helperStart, helperEnd)}\nthis.displayTitle=episodeDisplayTitle;this.episodeTitle=episodeTitle;`, context);
-  const episode = { number: 4, name: '4', title: 'The Reunion', title_korean: '다시 만난 날' };
+  const episode = { number: 4, name: 'The Reunion', title: 'The Reunion', title_korean: '다시 만난 날' };
   assert.equal(context.displayTitle(episode), '다시 만난 날');
   assert.equal(context.episodeTitle(episode), '다시 만난 날');
   assert.equal(context.episodeTitle({ number: 4, name: '4', title: 'Episode 4' }), '4화');
@@ -174,7 +174,7 @@ test('prefers an explicit Korean episode title and exposes it in episode and pla
   const episodeHeading = { textContent: '', hidden: true };
   const playerContext = { currentPlaybackContext: { anime: { title: '시범 작품', title_japanese: '原題', provider: 'reanime', id: 'sample' }, episode },
     titleOf: anime => anime.title, originalTitleOf: anime => anime.title_japanese, animeTitleKey: anime => `${anime.provider}:${anime.id}`,
-    episodeDisplayTitle: context.displayTitle,
+    episodeDisplayTitle: context.displayTitle, episodeNumberOf: context.episodeNumberOf, episodeTitle: context.episodeTitle,
     $: selector => selector === '#playerTitle' ? heading : selector === '#playerOriginalTitle' ? original : episodeHeading };
   vm.runInNewContext(`${app.slice(playerStart, playerEnd)}\nthis.update=updatePlayerTitle;`, playerContext);
   playerContext.update();
