@@ -4925,21 +4925,22 @@ mod versionless_tests {
     }
 
     #[test]
-    fn requested_history_grouping_applies_transitions_and_restores_from_pinned_v0568() -> Result<()> {
+    fn requested_history_and_continue_modules_apply_transition_and_restore_from_pinned_v0568() -> Result<()> {
         const HISTORY_ID: &str = "dino.patch03.module.history-group-by-work";
+        const CONTINUE_ID: &str = "dino.patch03.module.continue-resume-position-details";
         const OFFICIAL_V0568_SHA256: &str =
             "863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2";
 
         let _guard = APPDATA_LOCK.lock().map_err(|_| fail("APPDATA test lock poisoned"))?;
         let official = std::env::var_os("DINO_PATCH03_OFFICIAL_ASAR")
             .map(PathBuf::from)
-            .ok_or_else(|| fail("격리 Patch 03 기록 그룹 검증에는 고정된 공식 v0.5.68 ASAR가 필요합니다."))?;
+            .ok_or_else(|| fail("격리 Patch 03 기록·이어보기 검증에는 고정된 공식 v0.5.68 ASAR가 필요합니다."))?;
         if !official.is_file() {
             return Err(fail(format!("공식 v0.5.68 검증 ASAR를 찾지 못했습니다: {}", official.display())));
         }
 
         let base = env::temp_dir().join(format!(
-            "dino-patch03-history-group-{}-{}",
+            "dino-patch03-history-resume-{}-{}",
             std::process::id(),
             Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
@@ -4965,7 +4966,7 @@ mod versionless_tests {
             let outcome = (|| -> Result<()> {
                 let install = installed_root(&root)?;
                 let registry = patch03_registry::production_registry();
-                let selected = BTreeSet::from([HISTORY_ID.to_owned()]);
+                let selected = BTreeSet::from([CONTINUE_ID.to_owned()]);
                 let applied = apply_selection_with_request_modules(
                     &install,
                     PatchSet::parse_id("03").map_err(fail)?,
@@ -4981,25 +4982,90 @@ mod versionless_tests {
                     .map_err(|error| fail(error.to_string()))?;
                 let app = String::from_utf8(patched.read("src/app.js")?)
                     .map_err(|error| fail(error.to_string()))?;
-                assert!(html.contains("id=\"dinoHistoryGroupToggle\""));
-                let helper_index = html.find("dino-patch03-history-groups.js")
-                    .ok_or_else(|| fail("기록 그룹화 helper script가 없습니다."))?;
+                assert!(!html.contains("id=\"dinoHistoryGroupToggle\""));
+                assert!(!patched.contains("src/dino-patch03-history-groups.js"));
+                let continue_index = html.find("dino-patch03-continue-resume-details.js")
+                    .ok_or_else(|| fail("이어보기 helper script가 없습니다."))?;
                 let app_index = html.find("<script src=\"app.js\"></script>")
                     .ok_or_else(|| fail("공식 앱 script 연결점이 없습니다."))?;
-                assert!(helper_index < app_index, "history helper must load before app.js");
-                assert!(app.contains("__dinoPatch03HistoryGroups?.render"));
-                assert!(app.contains("__dinoPatch03HistoryGroups?.setRerender"));
-                assert!(patched.contains("src/dino-patch03-history-groups.js"));
-                assert!(patched.contains("src/dino-patch03-history-groups.css"));
+                assert!(continue_index < app_index, "continue helper must load before app.js");
+                assert!(app.contains("__dinoPatch03ContinueDetails?.update"));
+                assert!(app.contains("__dinoPatch03ContinueDetails?.resumeTarget"));
+                assert!(patched.contains("src/dino-patch03-continue-resume-details.js"));
+                assert!(patched.contains("src/dino-patch03-continue-resume-details.css"));
 
                 let applied_sha = sha(&archive)?;
-                let state = read_state(&install)?.ok_or_else(|| fail("기록 그룹화 적용 기록이 없습니다."))?;
+                let state = read_state(&install)?.ok_or_else(|| fail("이어보기 모듈 적용 기록이 없습니다."))?;
                 assert_eq!(state["originalSha256"].as_str(), Some(original_sha.as_str()));
                 assert_eq!(state["patchedSha256"].as_str(), Some(applied_sha.as_str()));
                 let ledger = ModuleLedger::from_json(&state["moduleLedger"])
                     .map_err(|error| fail(error.to_string()))?;
                 assert_eq!(ledger.records.keys().cloned().collect::<BTreeSet<_>>(), selected);
-                assert_eq!(ledger.records[HISTORY_ID].file_paths.len(), 4);
+                assert_eq!(ledger.records[CONTINUE_ID].file_paths.len(), 4);
+                assert_eq!(fs::read(&sentinel)?, br#"{"keep":"history-grouping-test"}"#);
+
+                let combined_selection = BTreeSet::from([HISTORY_ID.to_owned(), CONTINUE_ID.to_owned()]);
+                let combined = apply_selection_with_request_modules(
+                    &install,
+                    PatchSet::parse_id("03").map_err(fail)?,
+                    true,
+                    &registry,
+                    &combined_selection,
+                    &BTreeMap::new(),
+                )?;
+                assert_eq!(combined.status, "APPLIED", "{}", combined.reason);
+                let combined_archive = Archive::open(&archive)?;
+                let combined_html = String::from_utf8(combined_archive.read("src/index.html")?)
+                    .map_err(|error| fail(error.to_string()))?;
+                let combined_app = String::from_utf8(combined_archive.read("src/app.js")?)
+                    .map_err(|error| fail(error.to_string()))?;
+                let history_index = combined_html.find("dino-patch03-history-groups.js")
+                    .ok_or_else(|| fail("기록 그룹화 helper script가 없습니다."))?;
+                let continue_index = combined_html.find("dino-patch03-continue-resume-details.js")
+                    .ok_or_else(|| fail("이어보기 helper script가 없습니다."))?;
+                let app_index = combined_html.find("<script src=\"app.js\"></script>")
+                    .ok_or_else(|| fail("공식 앱 script 연결점이 없습니다."))?;
+                assert!(history_index < app_index && continue_index < app_index);
+                assert!(combined_html.contains("id=\"dinoHistoryGroupToggle\""));
+                assert!(combined_app.contains("__dinoPatch03HistoryGroups?.render"));
+                assert!(combined_app.contains("__dinoPatch03HistoryGroups?.setRerender"));
+                assert!(combined_app.contains("__dinoPatch03ContinueDetails?.update"));
+                assert!(combined_app.contains("__dinoPatch03ContinueDetails?.resumeTarget"));
+                assert!(combined_archive.contains("src/dino-patch03-history-groups.js"));
+                assert!(combined_archive.contains("src/dino-patch03-history-groups.css"));
+                assert!(combined_archive.contains("src/dino-patch03-continue-resume-details.js"));
+                assert!(combined_archive.contains("src/dino-patch03-continue-resume-details.css"));
+                let combined_state = read_state(&install)?.ok_or_else(|| fail("두 모듈 조합 기록이 없습니다."))?;
+                let combined_ledger = ModuleLedger::from_json(&combined_state["moduleLedger"])
+                    .map_err(|error| fail(error.to_string()))?;
+                assert_eq!(combined_ledger.records.keys().cloned().collect::<BTreeSet<_>>(), combined_selection);
+                assert_eq!(combined_ledger.records[HISTORY_ID].file_paths.len(), 4);
+                assert_eq!(combined_ledger.records[CONTINUE_ID].file_paths.len(), 4);
+                assert_eq!(fs::read(&sentinel)?, br#"{"keep":"history-grouping-test"}"#);
+
+                let history_only_selection = BTreeSet::from([HISTORY_ID.to_owned()]);
+                let history_only = apply_selection_with_request_modules(
+                    &install,
+                    PatchSet::parse_id("03").map_err(fail)?,
+                    true,
+                    &registry,
+                    &history_only_selection,
+                    &BTreeMap::new(),
+                )?;
+                assert_eq!(history_only.status, "APPLIED", "{}", history_only.reason);
+                let history_only_archive = Archive::open(&archive)?;
+                let history_only_html = String::from_utf8(history_only_archive.read("src/index.html")?)
+                    .map_err(|error| fail(error.to_string()))?;
+                assert!(history_only_html.contains("dino-patch03-history-groups.js"));
+                assert!(!history_only_archive.contains("src/dino-patch03-continue-resume-details.js"));
+                let history_only_state =
+                    read_state(&install)?.ok_or_else(|| fail("이어보기 선택 해제 기록이 없습니다."))?;
+                let history_only_ledger = ModuleLedger::from_json(&history_only_state["moduleLedger"])
+                    .map_err(|error| fail(error.to_string()))?;
+                assert_eq!(
+                    history_only_ledger.records.keys().cloned().collect::<BTreeSet<_>>(),
+                    history_only_selection
+                );
                 assert_eq!(fs::read(&sentinel)?, br#"{"keep":"history-grouping-test"}"#);
 
                 let transitioned = apply_selection_with_request_modules(
@@ -5017,6 +5083,7 @@ mod versionless_tests {
                 assert!(transitioned_html.contains("data-patch02=\"true\""));
                 assert!(transitioned_html.contains("data-patch03=\"false\""));
                 assert!(!after_transition.contains("src/dino-patch03-history-groups.js"));
+                assert!(!after_transition.contains("src/dino-patch03-continue-resume-details.js"));
                 assert_eq!(fs::read(&sentinel)?, br#"{"keep":"history-grouping-test"}"#);
 
                 assert_eq!(uninstall_with_registry(&install, &registry)?.status, "UNPATCHED");

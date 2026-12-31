@@ -61,7 +61,15 @@ pub(crate) fn production_requested_module_registry() -> ModuleRegistry<'static> 
         std::sync::LazyLock::new(StaticCandidateModule::home_rail_drag);
     static HISTORY_GROUPING: std::sync::LazyLock<StaticCandidateModule> =
         std::sync::LazyLock::new(StaticCandidateModule::history_grouping);
-    ModuleRegistry::new(vec![&*GENRE, &*TAGS, &*HOME_DRAG, &*HISTORY_GROUPING])
+    static CONTINUE_RESUME: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::continue_resume_details);
+    ModuleRegistry::new(vec![
+        &*GENRE,
+        &*TAGS,
+        &*HOME_DRAG,
+        &*HISTORY_GROUPING,
+        &*CONTINUE_RESUME,
+    ])
         .expect("validated production Patch 03 module manifests must be valid")
 }
 
@@ -373,7 +381,6 @@ impl StaticCandidateModule {
         .with_composable_files(&["src/app.js", "src/index.html"])
     }
 
-    #[cfg(any(test, feature = "isolated-validation-candidates"))]
     fn continue_resume_details() -> Self {
         let candidate_source =
             include_str!("../../../../patches/patch03/modules/continue-resume-details.candidate.cjs");
@@ -1006,12 +1013,13 @@ init();
             "dino.patch03.module.episode-korean-subtitle-availability";
         const ASS_STYLE_ID: &str = "dino.patch03.module.ass-plain-dialogue-user-style";
         let production = production_registry();
-        assert_eq!(production.module_count(), 4);
+        assert_eq!(production.module_count(), 5);
         assert_eq!(production.registered_ids(), BTreeSet::from([
             GENRE_ID.to_owned(),
             TAGS_ID.to_owned(),
             "dino.patch03.module.home-rail-drag-hover-scope".to_owned(),
             HISTORY_ID.to_owned(),
+            CONTINUE_ID.to_owned(),
         ]));
         assert_eq!(production.status_json()["newInstallEnabled"], true);
 

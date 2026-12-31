@@ -231,7 +231,7 @@ test('seek and renderer lifecycle flushes are keyed, coalesced, and do not add t
   assert.equal(snapshot.saves, 4, 'repeat ended notification is coalesced');
 });
 
-test('candidate rejects unsafe host anchors and stays outside the production modules', () => {
+test('candidate rejects unsafe host anchors and connects to the production registry', () => {
   const source = officialHost('0.5.68');
   assert.throws(() => applyCandidate(new Map([['src/app.js', 'init();'], ['src/index.html', source.get('src/index.html')]]), runtimeSource, styleSource), /supported host anchor/);
   const duplicate = new Map(source);
@@ -248,5 +248,6 @@ test('candidate rejects unsafe host anchors and stays outside the production mod
   assert.match(production[0], /StaticCandidateModule::genre_labels/);
   assert.match(production[0], /StaticCandidateModule::catalog_tags/);
   assert.match(production[0], /StaticCandidateModule::home_rail_drag/);
-  assert.doesNotMatch(production[0], /continue_resume_details/);
+  assert.match(production[0], /StaticCandidateModule::history_grouping/);
+  assert.match(production[0], /StaticCandidateModule::continue_resume_details/);
 });
