@@ -1728,3 +1728,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **집중 검사 — PASS:** 상세 ID 충돌·공급원 전환·늦은 응답·키보드·즐겨찾기 대상 테스트 3/3, 테스트 구문 검사 및 대상 diff 검사 통과.
 - **실제 GUI — NOT_TESTED:** 저장소의 전체 크기 실행 복사본은 v0.5.67이며 ASAR가 고정 v0.5.67 SHA와 일치한다. v0.5.68 격리 루트의 실행 파일은 56바이트 stub이므로 현재 버전 GUI 확인에는 사용하지 않았다. 기존 01+02+03 적용·제거·복원 결과는 앞 항목의 격리 트랜잭션 기록을 유지한다.
 - **제품 변경:** 이번 후속 변경은 회귀 테스트만 추가했으며 renderer/bridge 알고리즘과 운영 registry는 수정하지 않았다.
+
+## 2026-12-31 v0.5.68 11개 Patch 03 후보 합성 및 격리 트랜잭션
+
+- **개발 프리뷰 — PASS:** 고정 공식 v0.5.68 원본 SHA `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2`에서 기존 운영 8개 모듈과 ASS·OP/ED 단축키·한글 회차 제목 후보를 합성했다. 프리뷰 SHA `25247B030F50B74784EFCEC6D625DF9E1143350BD7930B56FB9BA3E89C7C0EC2`; receipt의 변경 파일 24개 SHA가 ASAR 내용과 모두 일치했다. 상태는 `installable=false`, `registered=false`이며 운영 registry에는 후보를 추가하지 않았다. 프리뷰 파일은 재생성 가능한 task-temp 산출물이다.
+- **격리 적용·전환·복원 — PASS:** 검증 APPDATA를 프로세스 범위에서 격리 profile로 설정한 상태에서 11개 후보 적용 `APPLIED` (ASAR `00910C0663C61B2B99496659FFB105D5FF40A601950B1462C3E717918E319F57`), 플레이어 3개 후보로 전환 `APPLIED` (`EA8E1A6E3F39F69CC4B33A5AEDD7B2EBA1DC9D6F0EF5BAF5A2263FD0EAA4D967`), 11개 재적용 `APPLIED` (첫 적용 SHA와 동일), 후보 제거 `UNPATCHED`를 확인했다. 최종 ASAR는 공식 원본 SHA와 일치했고 sentinel SHA `1F6237D332EB2A8BC247BABA9EF7CFCA3877B1AC913AB10A72797C3489010BA2`는 전후 동일했다. APPDATA는 스크립트 종료 때 기존 프로세스 값으로 복원됐다.
+- **운영 상태·UI — PARTIAL / NOT_TESTED:** 운영 Patch 03 registry는 기존 8개를 유지한다. ASS, OP/ED 단축키, 한글 회차 제목은 개발용 합성 및 격리 트랜잭션만 검증했으며 실제 렌더링 정책을 충족하기 전까지 운영 등록 및 일반 설치는 허용하지 않는다. 격리 v0.5.68의 `LilacAnime.exe`는 56바이트 stub(SHA `3EC3B1F20BA8EED436AA426B93649BD6EE6028DB4EAF540FBEE98247D7F5EE57`)이어서 앱을 실행하지 않았다. 실제 GUI, 영상 재생, 성능은 NOT_TESTED다.
+- **격리 기록:** 검증 profile에는 트랜잭션이 만든 원본 백업과 상태 이력이 남아 있어 보존했다. 앞선 8개 운영 모듈 격리 E2E는 APPDATA를 이 profile로 제한하지 않은 채 실행됐다. 제거 후 실제 사용자 APPDATA 아래 해당 설치별 상태 경로가 없음을 확인했지만 실행 전 스냅샷이 없어 일시적인 profile 쓰기 여부는 미확정이다. 실제 설치 ASAR는 이번 작업에서 변경하지 않았다.
+- **재사용 검사:** Patch 01 집중 검사 165건 중 164 통과·1 스킵, Patch 02 집중 검사 57건 중 56 통과·1 스킵 결과는 관련 제품 입력이 바뀌지 않아 기존 증거로 유지했다. 신규 전체 Node/Rust/실제 Electron 검사는 실행하지 않았다.
+- **Git/보호:** 이번 검증 기록 외 제품 소스와 운영 registry는 수정하지 않았다. 기존 unrelated 변경 11개 및 미게시 ASS 후보를 보존한다.
