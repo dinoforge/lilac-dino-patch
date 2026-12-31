@@ -3970,6 +3970,9 @@ mod versionless_tests {
                 "dino.patch03.module.korean-catalog-tags".to_owned(),
                 "dino.patch03.module.korean-genre-labels".to_owned(),
                 "dino.patch03.module.home-rail-drag-hover-scope".to_owned(),
+                "dino.patch03.module.history-group-by-work".to_owned(),
+                "dino.patch03.module.continue-resume-position-details".to_owned(),
+                "dino.patch03.module.related-works-navigation".to_owned(),
             ]));
             let set = PatchSet::parse_id("03").map_err(fail)?;
             let initial = inspect_with_registry(&install, &registry);
@@ -3977,7 +3980,7 @@ mod versionless_tests {
             assert_eq!(
                 initial.request_modules.iter().map(|module| module.status).collect::<BTreeSet<_>>(),
                 BTreeSet::from(["NEEDED"]),
-                "both modules must be individually structure-compatible before apply"
+                "all registered modules must be individually structure-compatible before apply"
             );
 
             for id in &selected_modules {
@@ -4013,6 +4016,7 @@ mod versionless_tests {
                 )?;
                 assert!(combined_plan.changes.contains_key("src/dino-patch03-korean-genre.js"), "{composition} omitted the genre runtime");
                 assert!(combined_plan.changes.contains_key("electron/dino-patch03-korean-tags.cjs"), "{composition} omitted the catalog tag runtime");
+                assert!(combined_plan.changes.contains_key("src/dino-patch03-related-works.js"), "{composition} omitted the related-work runtime");
                 let ledger = combined_plan.module_ledger.as_ref()
                     .ok_or_else(|| fail(format!("{composition} has no Patch 03 ledger")))?;
                 assert_eq!(
@@ -4045,6 +4049,8 @@ mod versionless_tests {
             assert!(patched.contains("src/dino-patch03-korean-genre.js"));
             assert!(patched.contains("electron/dino-patch03-korean-tags.cjs"));
             assert!(patched.contains("src/dino-patch03-home-rail-drag.js"));
+            assert!(patched.contains("src/dino-patch03-related-works.js"));
+            assert!(patched.contains("src/dino-patch03-related-works.css"));
             assert_eq!(inspect_with_registry(&install, &registry).status, "APPLIED");
 
             let restored = uninstall_with_registry(&install, &registry)?;

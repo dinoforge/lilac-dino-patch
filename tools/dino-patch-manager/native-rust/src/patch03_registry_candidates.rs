@@ -63,12 +63,15 @@ pub(crate) fn production_requested_module_registry() -> ModuleRegistry<'static> 
         std::sync::LazyLock::new(StaticCandidateModule::history_grouping);
     static CONTINUE_RESUME: std::sync::LazyLock<StaticCandidateModule> =
         std::sync::LazyLock::new(StaticCandidateModule::continue_resume_details);
+    static RELATED_WORKS: std::sync::LazyLock<StaticCandidateModule> =
+        std::sync::LazyLock::new(StaticCandidateModule::related_works);
     ModuleRegistry::new(vec![
         &*GENRE,
         &*TAGS,
         &*HOME_DRAG,
         &*HISTORY_GROUPING,
         &*CONTINUE_RESUME,
+        &*RELATED_WORKS,
     ])
         .expect("validated production Patch 03 module manifests must be valid")
 }
@@ -524,7 +527,6 @@ impl StaticCandidateModule {
         .with_composable_files(&["src/index.html", "src/weekly-schedule.js"])
     }
 
-    #[cfg(any(test, feature = "isolated-validation-candidates"))]
     fn related_works() -> Self {
         Self::new(
             "dino.patch03.module.related-works-navigation",
@@ -1013,13 +1015,14 @@ init();
             "dino.patch03.module.episode-korean-subtitle-availability";
         const ASS_STYLE_ID: &str = "dino.patch03.module.ass-plain-dialogue-user-style";
         let production = production_registry();
-        assert_eq!(production.module_count(), 5);
+        assert_eq!(production.module_count(), 6);
         assert_eq!(production.registered_ids(), BTreeSet::from([
             GENRE_ID.to_owned(),
             TAGS_ID.to_owned(),
             "dino.patch03.module.home-rail-drag-hover-scope".to_owned(),
             HISTORY_ID.to_owned(),
             CONTINUE_ID.to_owned(),
+            RELATED_WORKS_ID.to_owned(),
         ]));
         assert_eq!(production.status_json()["newInstallEnabled"], true);
 

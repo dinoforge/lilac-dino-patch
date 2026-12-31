@@ -200,14 +200,18 @@ function makeBridgeContext(api, options = {}) {
 test('runtime contract suite reads an explicit source tree or packaged ASAR', { skip: cleanSourceOnly }, () => {
   assert.ok(read('package.json').includes('LilacAnime'));
 });
-test('Patch 03 bridge manifest SHA matches the current runtime bridge source', () => {
+test('Patch 03 manifest SHA pins every current runtime module source', () => {
   const repoRoot = path.resolve(__dirname, '..');
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'patches', 'patch03', 'manifest.json'), 'utf8'));
-  const bridgeEntry = manifest.runtimeModules.find(item => item.destination === 'src/patch03-bridge.js');
-  assert.ok(bridgeEntry, 'integrated bridge runtime module is registered in the shared manifest');
-  const bridgeBytes = fs.readFileSync(path.join(repoRoot, bridgeEntry.source));
-  const actual = createHash('sha256').update(bridgeBytes).digest('hex').toUpperCase();
-  assert.equal(bridgeEntry.sha256.toUpperCase(), actual, 'manifest must pin exact bridge source bytes');
+  assert.ok(Array.isArray(manifest.runtimeModules) && manifest.runtimeModules.length > 0,
+    'the shared manifest must list runtime modules');
+  for (const entry of manifest.runtimeModules) {
+    const sourcePath = path.join(repoRoot, ...entry.source.split('/'));
+    assert.ok(fs.existsSync(sourcePath), `runtime source exists: ${entry.source}`);
+    const sourceBytes = fs.readFileSync(sourcePath);
+    const actual = createHash('sha256').update(sourceBytes).digest('hex').toUpperCase();
+    assert.equal(entry.sha256.toUpperCase(), actual, `manifest pins exact source bytes: ${entry.source}`);
+  }
 });
 test('pinned official IPC signatures stay the boundary for catalog, detail, and resolve', { skip: cleanSourceOnly }, () => {
   const preload = read('electron/preload.cjs');
