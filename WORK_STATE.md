@@ -1670,3 +1670,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Patch 01 UI — PARTIAL (CSS source):** 공급원 필터 4개를 좁은 화면에서도 한 줄 4개로 압축하던 배치를 650px 이하에서 2열, 380px 이하에서 1열로 전환했다. 필터 의미와 선택 동작은 변경하지 않았다.
 - **검사 — PASS:** 신규 breakpoint 집중 검사 1/1, 테스트 구문 검사 및 대상 `git diff --check` 통과. 실제 Electron 화면 캡처와 DPI별 시각 확인은 하지 않았다.
 - **보호:** 다른 검색 로직, Patch 02·03, 운영 registry와 미게시 ASS 후보는 변경하지 않았다.
+
+## 2026-12-31 누적 검색 UI 생성 연결
+
+- **공식 기준 — 확인:** 공식 데스크톱 GitHub 릴리스 페이지의 최신 공개 버전은 v0.5.68이다. 확인: https://github.com/whispelyn-byte/LilacAnime-desktop/releases
+- **Patch 01 제품 연결 — 수정:** 생성 ASAR에 들어가는 `patch03-bridge.js`는 공급원 필터를 누를 때마다 모든 검색 카드를 다시 만들고 리스너도 교체했다. 이제 같은 결과 집합에서는 카드 노드를 숨김 처리하고, 새 검색 또는 제목·공급원 등 표시 데이터 변경 때만 다시 그린다. 결과 변경 후 공급원 chip과 접근성 설명도 갱신한다. 함께 통합 검색 반응형 CSS의 오래된 manifest SHA를 현재 소스 `3853AF881131E6B676B521789F4107C79EE3B7021C63D6CEAFDA1C103A332508`에, bridge SHA를 현재 소스 `B021885A9DBE456667EF6F432FC94E87111B8A4BD6DDE3FE0D5371A922B7AA3A`에 맞췄다. Rust 생성기는 두 모듈을 `include_bytes!`로 포함하고 manifest 지문과 대조한다.
+- **Patch 02/03 — 검토:** Adult Catalog 결과 캐시는 목록 revision 및 검색·필터·정렬 기준으로 무효화되며 카드/분류 변경도 revision을 올린다. 기존 수동 결정과 HTTP 429 정책은 이번 변경에서 건드리지 않았다. 기존 Patch 03 운영 연결과 검증 후보 상태도 변경하지 않았다.
+- **집중 검사 — PASS:** bridge 카드 재사용 회귀 1/1 통과: 공급원 필터 전환 시 카드 노드·클릭 핸들러를 보존하고, 같은 결과 객체의 표시 데이터가 바뀌면 다시 그린다. manifest SHA 계약 1/1 통과, bridge/test 구문 검사 및 `git diff --check` 통과. manifest의 7개 런타임 모듈 지문이 각 소스와 일치한다.
+- **생성/실행 — NOT_TESTED:** Rust 생성기 실행, 새 ASAR 생성·적용·복원, 실제 Electron/Manager GUI 및 재생은 이 변경에서 수행하지 않았다. 기존 shared Cargo target 접근 차단을 반복하지 않았다. v0.5.68은 기존 격리 후보 경로와 구분하며 운영 설치 가능 상태로 승격하지 않았다.
+- **Git/보호:** 기존 ASS 후보, 잠금 파일, 빌드 스크립트와 미추적 자료는 보존한다. 실제 설치본·사용자 프로필·백업·정식 산출물은 변경하지 않았다.

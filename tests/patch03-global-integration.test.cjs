@@ -24,7 +24,7 @@ class Elements {
   constructor(name='div') {
     this.name=name; this.children=[]; this.parentElement=null; this.dataset={};
     this.attributes=new Map(); this.listeners=new Map(); this.textContent='';
-    this.value=''; this.open=false; this.isConnected=true; this.className='';
+    this.value=''; this.open=false; this.isConnected=true; this.className=''; this.hidden=false;
     const classes=new Set();
     this.classList={
       add:value=>classes.add(value),remove:value=>classes.delete(value),
@@ -45,6 +45,7 @@ class Elements {
     const matching = element => {
       if(selector.startsWith('.') && !selector.includes(' '))
         return element.className.split(' ').includes(selector.slice(1));
+      if(selector==='p')return element.name==='p';
       if(selector==='[data-provider-source]')
         return element.dataset.providerSource!==undefined;
       if(selector==='button')return element.name==='button';
@@ -111,7 +112,17 @@ function harness({ integrated=true, firstReturnsUnrelated=false, persistedStorag
     switchView:view=>searchView.classList.toggle('active',view==='search'),
     showHomeList:()=>{},
     syncSettingChoices:()=>{},
-    renderCards:(target,items)=>calls.render.push({target,items}),
+    renderCards:(target,items)=>{
+      calls.render.push({target,items});
+      if(target==='#searchGrid')nodes.get(target).replaceChildren(...items.map(group=>{
+        const card=new Elements('article');card.className='anime-card';
+        const source=Array.isArray(group?.sourceItems)?group.sourceItems[0]:group;
+        card.dataset.id=String(source?.mal_id??source?.id??'');
+        card.setAttribute('aria-label',String(group?.displayTitle||group?.title||source?.title||''));
+        const title=new Elements('p');title.textContent=String(group?.displayTitle||group?.title||source?.title||'');
+        card.append(title);card.addEventListener('click',()=>{});return card;
+      }));
+    },
     cancelPendingPlaybackLookups:()=>{},saveRecentSearch:()=>{},
     lilac:{
       providerCatalog:async(provider,query,offset=0,sort='')=>{
@@ -405,6 +416,47 @@ test('integrated search distinguishes verified missing results from provider fai
   assert.equal(diagnostics.find(s=>s.provider==='animenosub').results,0);
   assert.match(app.status.textContent,/응답 오류/);
   assert.match(app.status.textContent,/미발견/);
+});
+
+test('packaged integrated provider filters reuse cards and refresh them only when result data changes',async()=>{
+  const app=harness();
+  const reanime={...app.home,id:'search-one',mal_id:'reanime:search-one',anilistId:77801,malId:87801,
+    title:'Search Work One',title_english:'Search Work One',displayTitle:'Search Work One'};
+  const miruro={...app.unrelated,provider:'miruro',id:'search-two',mal_id:'miruro:search-two',
+    anilistId:77802,malId:87802,title:'Search Work Two',title_english:'Search Work Two',displayTitle:'Search Work Two'};
+  app.window.lilac.titleVariants=async()=>[];
+  app.window.lilac.providerCatalog=async provider=>provider==='reanime'?{data:[reanime]}:
+    provider==='miruro'?{data:[miruro]}:{data:[]};
+
+  await app.window.doSearch('Search Work');
+  const grid=app.nodes.get('#searchGrid');
+  assert.equal(grid.children.length,2);
+  const initialCards=[...grid.children];
+  const initialClicks=initialCards.map(card=>card.listeners.get('click'));
+  const renders=()=>app.calls.render.filter(call=>call.target==='#searchGrid').length;
+  assert.equal(renders(),1);
+
+  const filterRoot=app.nodes.get('#searchStatus').children.find(item=>item.id==='searchProviderFilters');
+  assert.ok(filterRoot);
+  filterRoot.children.find(button=>button.dataset.provider==='miruro').send('click');
+  assert.equal(renders(),1,'changing supplier visibility does not recreate result cards');
+  assert.deepEqual(grid.children,initialCards,'the same card nodes retain their existing handlers');
+  assert.equal(grid.children.find(card=>card.dataset.id===reanime.mal_id).hidden,true);
+  assert.equal(grid.children.find(card=>card.dataset.id===miruro.mal_id).hidden,false);
+
+  filterRoot.children.find(button=>button.dataset.provider==='all').send('click');
+  assert.equal(renders(),1);
+  assert.ok(grid.children.every(card=>card.hidden===false));
+  assert.deepEqual(grid.children.map(card=>card.listeners.get('click')),initialClicks);
+
+  const reanimeGroup=app.calls.render.find(call=>call.target==='#searchGrid').items
+    .find(group=>group.sourceItems.some(item=>item.mal_id===reanime.mal_id));
+  reanimeGroup.displayTitle='Search Work One Updated';
+  reanimeGroup.sourceItems[0].title='Search Work One Updated';
+  filterRoot.children.find(button=>button.dataset.provider==='miruro').send('click');
+  assert.equal(renders(),2,'changed result data invalidates the rendered-card cache');
+  assert.notEqual(grid.children[0],initialCards[0]);
+  assert.match(grid.children.find(card=>card.dataset.id===reanime.mal_id).querySelector('p').textContent,/Search Work One Updated/);
 });
 
 test('terminal playback error offers a verified same-episode alternative and preserves position',async()=>{

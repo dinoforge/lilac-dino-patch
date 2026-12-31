@@ -62,12 +62,12 @@
     {
       "source": "src/integrated-search.css",
       "destination": "src/integrated-search.css",
-      "sha256": "57EC333CE65B10F1C597A0D92A6A52650465F99154109F9E37C26AB1A11639F0"
+      "sha256": "3853AF881131E6B676B521789F4107C79EE3B7021C63D6CEAFDA1C103A332508"
     },
     {
       "source": "patches/patch03/patch03-bridge.js",
       "destination": "src/patch03-bridge.js",
-      "sha256": "12A62F28F0C003ECB67A00250E6CDC612AB1539F665D3EDF37B893F9AC7DD1CF"
+      "sha256": "B021885A9DBE456667EF6F432FC94E87111B8A4BD6DDE3FE0D5371A922B7AA3A"
     },
     {
       "source": "src/dino-sqlite-sync.js",

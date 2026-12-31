@@ -119,6 +119,9 @@
   let detailSequence = 0;
   let currentQuery = '';
   let filterRoot = document.querySelector('#searchProviderFilters');
+  let renderedSearchGroups = null;
+  let renderedSearchGroupSignatures = [];
+  let renderedSearchSourcesByCard = new WeakMap();
 
   // Integrated mode applies to every detail entry point, not only search.
   // Discoveries are read-only and require a verified anime identity.
@@ -928,38 +931,65 @@
 
   function renderFilteredGroups() {
     const visibleGroups = api.filterGroups(resultGroups, currentFilter);
-    window.renderCards('#searchGrid', visibleGroups);
+    const groupSignatures = resultGroups.map(group => JSON.stringify([
+      group?.groupKey || '', group?.displayTitle || '', group?.title || '',
+      (Array.isArray(group?.sourceItems) ? group.sourceItems : []).map(item => [
+        item?.provider || '', sourceKey(item), item?.title || '', item?.title_korean || '',
+        item?.image || item?.images?.jpg?.image_url || item?.images?.webp?.image_url || '',
+        item?.latestEpisodeNumber || '', Boolean(item?.libraryUpdateNew)
+      ])
+    ]));
+    const cardContentChanged = renderedSearchGroups === resultGroups
+      && (groupSignatures.length !== renderedSearchGroupSignatures.length
+        || groupSignatures.some((signature, index) => signature !== renderedSearchGroupSignatures[index]));
+    if (renderedSearchGroups !== resultGroups || cardContentChanged) {
+      // Filtering must not rebuild every card and its event listeners. Rebuild
+      // only for a new result set or when a result's displayed data changes.
+      window.renderCards('#searchGrid', resultGroups);
+      renderedSearchGroups = resultGroups;
+      renderedSearchGroupSignatures = groupSignatures;
+      renderedSearchSourcesByCard = new WeakMap();
+    }
     const groupBySourceId = new Map();
-    for (const group of visibleGroups) {
+    for (const group of resultGroups) {
       for (const item of group.sourceItems || []) {
         const id = String(item?.mal_id ?? item?.id ?? '').trim();
         if (id) groupBySourceId.set(id, group);
       }
     }
+    const visibleSet = new Set(visibleGroups);
     for (const card of document.querySelectorAll('#searchGrid .anime-card')) {
       const group = groupBySourceId.get(String(card.dataset.id || ''));
+      card.hidden = !group || !visibleSet.has(group);
       if (!group) continue;
       const available = [...new Set((group.sourceItems || [])
         .map(item => item?.provider).filter(provider => providers.includes(provider)))];
-      if (!available.length) continue;
+      const signature = available.join('\u0000');
+      const previous = renderedSearchSourcesByCard.get(card);
+      if (previous?.signature === signature) continue;
       const names = available.map(provider => labels[provider] || provider);
-      const availability = document.createElement('div');
-      availability.className = 'integrated-card-sources';
-      availability.setAttribute('aria-hidden', 'true');
-      const caption = document.createElement('span');
-      caption.className = 'integrated-card-sources-label';
-      caption.textContent = '공급원';
-      availability.append(caption);
-      for (const name of names) {
-        const chip = document.createElement('span');
-        chip.className = 'integrated-card-source';
-        chip.textContent = name;
-        availability.append(chip);
-      }
+      const label = previous?.label || card.getAttribute('aria-label') || card.textContent.trim();
       card.querySelector('.integrated-card-sources')?.remove();
-      card.querySelector('p')?.insertAdjacentElement('afterend', availability) || card.append(availability);
-      const existingLabel = card.getAttribute('aria-label') || card.textContent.trim();
-      card.setAttribute('aria-label', `${existingLabel} · 이용 가능한 공급원: ${names.join(', ')}`);
+      if (names.length) {
+        const availability = document.createElement('div');
+        availability.className = 'integrated-card-sources';
+        availability.setAttribute('aria-hidden', 'true');
+        const caption = document.createElement('span');
+        caption.className = 'integrated-card-sources-label';
+        caption.textContent = '공급원';
+        availability.append(caption);
+        for (const name of names) {
+          const chip = document.createElement('span');
+          chip.className = 'integrated-card-source';
+          chip.textContent = name;
+          availability.append(chip);
+        }
+        card.querySelector('p')?.insertAdjacentElement('afterend', availability) || card.append(availability);
+        card.setAttribute('aria-label', `${label} · 이용 가능한 공급원: ${names.join(', ')}`);
+      } else if (previous) {
+        card.setAttribute('aria-label', label);
+      }
+      renderedSearchSourcesByCard.set(card, { signature, label });
     }
   }
 
