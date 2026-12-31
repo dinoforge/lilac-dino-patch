@@ -50,7 +50,7 @@ dialog { max-height: calc(100vh - 48px); }
 .episode-number { flex: 0 0 38px; color: var(--lilac); font-size: 15px; font-weight: 700; text-align: center; }
 .episode-copy { display: grid; gap: 3px; min-width: 0; }
 .episode-copy b, .episode-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.episode-copy b { font-size: 13px; }
+.episode-copy b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; font-size: 13px; line-height: 1.4; }
 .episode-copy small { color: var(--muted); font-size: 11px; }
 .episode-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; color: var(--muted); font-size: 10px; }
 .episode-meta em { color: #e07a86; font-style: normal; }

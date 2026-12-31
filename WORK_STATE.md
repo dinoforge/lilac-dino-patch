@@ -1633,3 +1633,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Rust/ASAR/GUI — NOT_TESTED:** Rust 후보 변환과 anchor 단위 테스트, v0.5.68 개발 ASAR 생성, 선택별 ASAR 포함·제거, manager GUI, 실제 Electron 플레이어·회차 제목 화면은 검증하지 않았다. 기존 shared-target `.cargo-build-lock` 접근 거부를 재시도하지 않았다. 성능 수치는 측정하지 않았다.
 - **Patch 01/02:** 이번 변경에서 검색/분류 소스는 바꾸지 않았다. provider payload에서 명시된 한글 회차 제목이 renderer 공통 제목 표시에 도달하는 경로만 확인했다.
 - **Git/보호:** 이번 기능의 registry/renderer/test/상태 파일만 별도 게시 대상으로 검토한다. 보안 의존성 잠금 파일, ASS 후보 registry 변경, 빌드 스크립트, 미추적 workflow·companion·verification·vendor 파일은 변경하거나 포함하지 않는다. 실제 설치본·프로필·백업·v0.2.3 산출물은 건드리지 않았다.
+
+## 2026-12-31 상세 회차 제목 및 긴 제목 표시
+
+- **제품 수정 — COMPLETE (source):** 상세 회차 행이 일반 원제 `ep.title`을 직접 우선해 `title_korean`을 무시하던 결함을 고쳤다. 이제 상세 행과 플레이어가 같은 한국어 우선 제목 resolver를 사용하고, 한국어 제목이 없으면 공급원 제목과 회차 번호 fallback을 유지한다.
+- **회차 목록 UI — COMPLETE (source):** 제목은 최대 두 줄로 표시하고, 전체 선택 제목을 `title` 속성으로 제공한다. 이로써 좁은 화면에서 제목을 한 줄로 잘라 버리던 표시를 완화했다.
+- **검사 — PASS:** `tests/title-display.test.cjs` 12/12, `node --check src/app.js`, 수정 대상 `git diff --check` 통과. 테스트는 한국어 우선, 공급원 제목/번호 fallback, tooltip, 2줄 clamp 선언을 확인한다.
+- **화면/통합 — NOT_TESTED:** 실제 Electron 화면 캡처·조작과 생성 ASAR 반영은 수행하지 않았다. `episodeTitle` 공통 렌더러 수정이며 registry 및 Patch 03 모듈 구조는 바꾸지 않았다.
+- **Patch 01/02 — REVIEWED:** 이번 범위에서 다른 검색·분류 결함은 코드 근거로 새로 확인되지 않아 알고리즘을 변경하지 않았다. Miruro 등 공급원 응답이 한국어 회차 제목 필드를 제공하는지도 확인되지 않아 임의 매핑은 추가하지 않았다.
+- **보호:** 기존 8개 운영 모듈, 미게시 ASS Rust 후보 및 무관한 tracked/untracked 변경을 보존했다. 알려진 Cargo shared-target 접근 거부는 반복하지 않았다.

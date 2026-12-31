@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const titleDisplay = require('../src/title-display.js');
 
 const app = fs.readFileSync(path.join(__dirname, '../src/app.js'), 'utf8');
+const parityCss = fs.readFileSync(path.join(__dirname, '../src/parity-port.css'), 'utf8');
 const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
 const main = fs.readFileSync(path.join(__dirname, '../electron/main.cjs'), 'utf8');
 
@@ -180,6 +181,31 @@ test('prefers an explicit Korean episode title and exposes it in episode and pla
   assert.equal(heading.textContent, '시범 작품 · 4화');
   assert.equal(episodeHeading.textContent, '다시 만난 날');
   assert.equal(episodeHeading.hidden, false);
+});
+
+test('episode rows use the same Korean-first title as the player and retain the source-title fallback', () => {
+  const helperStart = app.indexOf('function episodeNumberOf(episode)');
+  const helperEnd = app.indexOf('\nfunction jobByRef', helperStart);
+  const rowStart = app.indexOf('function episodeRichRow(');
+  const rowEnd = app.indexOf('\nfunction mountEpisodeList', rowStart);
+  const context = vm.createContext({
+    episodeSubtitleIdentity: () => ({ key: 'reanime:sample:4' }),
+    escapeHtml: value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]),
+    episodeRef: episode => String(episode.number),
+    episodeDownloadMarkup: () => '',
+    jobByRef: () => null,
+    episodeSubtitleAvailability: true
+  });
+  vm.runInContext(`${app.slice(helperStart, helperEnd)}\n${app.slice(rowStart, rowEnd)}\nthis.renderEpisode=episodeRichRow;`, context);
+
+  const korean = context.renderEpisode({ number: 4, name: '4', title: 'The Reunion', title_korean: '다시 만난 날' }, 0, {});
+  assert.match(korean, /<b title="다시 만난 날">다시 만난 날<\/b>/);
+  assert.doesNotMatch(korean, /<b(?:\s[^>]*)?>The Reunion<\/b>/);
+  const original = context.renderEpisode({ number: 5, name: '5', title: 'The Promise' }, 1, {});
+  assert.match(original, /<b title="The Promise">The Promise<\/b>/);
+  const numbered = context.renderEpisode({ number: 6, name: 'Episode 6', title: 'Episode 6' }, 2, {});
+  assert.match(numbered, /<b title="6화">6화<\/b>/);
+  assert.match(parityCss, /\.episode-copy b\s*\{[^}]*-webkit-line-clamp:\s*2/);
 });
 
 test('maps only explicit Korean Re:Anime episode titles without translating provider text', () => {
