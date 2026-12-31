@@ -302,6 +302,16 @@ test('provider filters retain groups that include that provider and source choic
   assert.equal(chooseSource(filtered[0], { sourceId: 'miruro:b' }).provider, 'miruro');
 });
 
+test('source selection disambiguates a provider-local ID collision by provider', () => {
+  const sharedId = 'same-local-id';
+  const group = { sourceItems: [
+    item('reanime', sharedId, { title: 'Shared Work', anilistId: 500 }),
+    item('miruro', sharedId, { title: 'Shared Work', anilistId: 500 })
+  ] };
+  assert.equal(chooseSource(group, { sourceId: sharedId, preferredSourceProvider: 'miruro' }).provider, 'miruro');
+  assert.equal(chooseSource(group, { sourceId: sharedId }).provider, 'reanime', 'legacy sourceId-only calls keep the first exact match');
+});
+
 test('search checks every provider and records a successful empty result separately from an error', async () => {
   const calls = [];
   const result = await searchProviders({
@@ -995,7 +1005,7 @@ test('detail source picker identifies the active raw provider item without inven
   const markup = context.renderPicker({ sourceItems: [item('reanime', 'one'), item('miruro', 'two')] }, item('miruro', 'two'));
   assert.match(markup, /RE:Anime/);
   assert.match(markup, /Miruro/);
-  assert.match(markup, /data-detail-source="miruro:two" aria-pressed="true"/);
+  assert.match(markup, /data-detail-source="miruro:two" data-detail-provider="miruro" aria-pressed="true"/);
   assert.equal(context.renderPicker({ sourceItems: [item('reanime', 'one')] }, item('reanime', 'one')), '');
 });
 
@@ -1100,8 +1110,8 @@ test('search UI loads the grouping model before app code and routes source chang
   assert.match(appSource.slice(applyResultStart,applyResultEnd),
     /rankGroups\(\s*LilacIntegratedSearch\.groupResults\(matchItems,state\.source\),currentSearchQuery,\s*\{titleVariantEvidence:result\?\.titleVariantEvidence\}\)/,
     'verified overseas title evidence reaches the final Korean relevance filter');
-  assert.match(appSource, /LilacIntegratedSearch\.chooseSource\(group,\{provider:sourceId\?'all':currentSearchFilter,preferredProvider:state\.source,sourceId:requestedSourceId,preferredSourceProvider:sourceId\?'':savedPreference\?\.provider\}\)/);
-  assert.match(appSource, /openDetail\(button\.dataset\.detailSource,\{groupKey:group\.groupKey,sourceId:button\.dataset\.detailSource,rememberSource:true\}\)/);
+  assert.match(appSource, /LilacIntegratedSearch\.chooseSource\(group,\{provider:sourceId\?'all':currentSearchFilter,preferredProvider:state\.source,sourceId:requestedSourceId,preferredSourceProvider:preferredSourceProvider\|\|\(sourceId\?'':savedPreference\?\.provider\)\}\)/);
+  assert.match(appSource, /openDetail\(button\.dataset\.detailSource,\{groupKey:group\.groupKey,sourceId:button\.dataset\.detailSource,rememberSource:true,preferredSourceProvider:button\.dataset\.detailProvider,sourceGroup:group\}\)/);
   assert.match(appSource, /function showHomeList\(list,label\)\{invalidateIntegratedSearch\(\);switchView\('search'\);hideIntegratedSearchFilters\(\);\$\('#filterBar'\)\.classList\.toggle\('hidden',state\.source!=='linkkf'\)/);
 });
 

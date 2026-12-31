@@ -1701,3 +1701,13 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Patch 01 — 수정:** 검색 카드가 전달한 `groupKey`와 공급원 ID를 함께 확인해 상세 그룹을 찾도록 했다. 다른 공급원의 동일 로컬 ID가 캐시 역색인을 덮어도 카드에서 선택한 작품의 공급원 그룹으로 들어간다.
 - **검사 — PASS:** 동일 ID의 서로 다른 작품 중 첫 번째 그룹을 열 때 RE:Anime 공급원이 유지되는 집중 회귀 1/1 통과. manifest pin, 구문 검사 및 `git diff --check`는 변경 후 함께 재실행한다.
 - **생성/실행 — NOT_TESTED:** bridge 입력 지문을 업데이트했으며 Rust Cargo 잠금 거부로 최신 ASAR 생성·적용·복원 및 GUI는 계속 BLOCKED/NOT_TESTED다. 운영 registry는 변경하지 않았다.
+
+## 2026-12-31 생성 경로 검색 카드 공급원 충돌 보호
+
+- **Patch 01 — 수정:** 고정 v0.5.68의 공식 카드가 `openDetail(mal_id)`만 호출해, 서로 다른 검색 그룹에서 같은 provider-local ID가 재사용되면 선택 그룹을 식별하지 못할 수 있었다. 생성 ASAR에 포함되는 Patch 03 bridge가 통합 검색 카드에 그룹 참조를 `WeakMap`으로 연결하고 클릭·Enter·Space 진입 시 선택 공급원과 groupKey를 전달한다. 하트 버튼 동작은 유지하고 재렌더 시 카드별 이벤트 중복을 막는다.
+- **상세 공급원 선택 — 수정:** `chooseSource`, 상세 picker 선택 표시와 접근성 설명, 상세 그룹/회차/화질 캐시를 provider+ID 기준으로 맞췄다. 앱 진입 경로의 `preferredSourceProvider` 및 검증된 `sourceGroup`도 브리지에서 읽는다. 공급원 항목의 로컬 ID가 같아도 상세 전환과 캐시가 서로 덮이지 않는다.
+- **생성 연결 — PASS (정적 계약):** Rust transaction이 `INTEGRATED_JS`와 `PATCH_BRIDGE`를 `include_bytes!`로 읽는 경로를 대조했다. manifest의 두 runtime SHA를 소스 바이트에 맞췄고 manifest 테스트가 모든 runtime pin 일치를 확인했다.
+- **검사 — PASS:** 통합 검색·Patch 03 global integration·manifest contract 174건 중 156 통과, 18 스킵, 실패 0. 18건은 생성 ASAR/명시적 source tree가 필요한 검사라 실행하지 않았다. 변경 JS·테스트 `node --check`와 `git diff --check` 통과.
+- **통합/화면 — NOT_TESTED:** 현재 변경을 포함한 개발 ASAR 생성, 격리 적용·제거·복원, 실제 Electron/Manager 화면은 확인하지 않았다. Cargo shared target 잠금 접근 거부는 기존 확인 상태이며 재시도하지 않았다. Patch 03 운영 8개와 후보 승격 상태는 변경하지 않았다.
+- **기준 버전:** 공식 릴리스 페이지에서 v0.5.68이 최신으로 확인됐다. v0.5.68은 이어보기 카드 크기 통일을 이미 제공하므로 해당 기능은 중복 수정하지 않았다.
+- **보호:** 실제 설치본, 사용자 프로필, 기존 백업, v0.2.3 산출물, 무관한 lock/build 변경 및 ASS 후보는 변경·게시하지 않았다.

@@ -123,10 +123,11 @@
   let renderedSearchGroupSignatures = [];
   let renderedSearchGroupsByCard = new WeakMap();
   let renderedSearchSourcesByCard = new WeakMap();
+  const scopedSearchCardHandlers = new WeakSet();
 
   // Integrated mode applies to every detail entry point, not only search.
   // Discoveries are read-only and require a verified anime identity.
-  const detailGroupsBySourceId = new Map();
+  const detailGroupsBySourceKey = new Map();
   const detailFacts = new Map();
   const verifiedVideoQuality = new Map();
   const detailDiscoveryCache = new Map();
@@ -152,6 +153,7 @@
     return promise;
   }
   const sourceKey = item => String(item?.mal_id ?? item?.id ?? '');
+  const detailSourceKey = item => JSON.stringify([String(item?.provider || ''), sourceKey(item)]);
   // One canonical title per work, regardless of the provider being viewed.
   function canonicalTitleFor(item) {
     return item && isDinoProvider(item) ? workIndex.find(item)?.titles || null : null;
@@ -168,16 +170,24 @@
     workIndex.remember(group);
     for (const item of group.sourceItems) {
       if (isDinoProvider(item)) {
-        detailGroupsBySourceId.set(sourceKey(item), group);
+        detailGroupsBySourceKey.set(detailSourceKey(item), group);
         if (typeof window.rememberAnime === 'function') window.rememberAnime(item);
       }
     }
-    if (detailGroupsBySourceId.size > 600) {
-      for (const key of [...detailGroupsBySourceId.keys()].slice(0, 100)) detailGroupsBySourceId.delete(key);
+    if (detailGroupsBySourceKey.size > 600) {
+      for (const key of [...detailGroupsBySourceKey.keys()].slice(0, 100)) detailGroupsBySourceKey.delete(key);
     }
   }
-  function initialKnownSource(id, group) {
-    const known = group?.sourceItems?.find(item => sourceKey(item) === String(id));
+  function detailGroupForSource(id, provider = '') {
+    const sourceId = String(id);
+    if (provider) return detailGroupsBySourceKey.get(detailSourceKey({ provider, mal_id: sourceId })) || null;
+    const matches = [...new Set([...detailGroupsBySourceKey.values()].filter(group =>
+      group.sourceItems?.some(item => sourceKey(item) === sourceId)))];
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function initialKnownSource(id, group, provider = '') {
+    const known = group?.sourceItems?.find(item => sourceKey(item) === String(id)
+      && (!provider || item.provider === provider));
     return known || (typeof window.animeById === 'function' ? window.animeById(id) : null);
   }
   function commonTitleGroup(group) {
@@ -964,7 +974,37 @@
       renderedSearchGroupsByCard = new WeakMap();
       [...document.querySelectorAll('#searchGrid .anime-card')].forEach((card, index) => {
         const group = resultGroups[index];
-        if (group) renderedSearchGroupsByCard.set(card, group);
+        if (group) {
+          renderedSearchGroupsByCard.set(card, group);
+          if (!scopedSearchCardHandlers.has(card)) {
+            scopedSearchCardHandlers.add(card);
+            const openExactGroup = event => {
+              const exactGroup = renderedSearchGroupsByCard.get(card);
+              if (!exactGroup) return;
+              const source = api.chooseSource(exactGroup, {
+                provider: currentFilter,
+                preferredProvider: selectedProvider()
+              });
+              if (!source) return;
+              event.preventDefault?.();
+              event.stopImmediatePropagation?.();
+              const sourceId = sourceKey(source);
+              window.openDetail(sourceId, {
+                groupKey: exactGroup.groupKey,
+                sourceId,
+                sourceProvider: source.provider
+              });
+            };
+            card.addEventListener('click', event => {
+              if (event.target?.closest?.('.heart')) return;
+              openExactGroup(event);
+            }, true);
+            card.addEventListener('keydown', event => {
+              if ((event.key === 'Enter' || event.key === ' ') && event.target === card)
+                openExactGroup(event);
+            }, true);
+          }
+        }
       });
       renderedSearchSourcesByCard = new WeakMap();
     }
@@ -1324,15 +1364,19 @@
     }
   }
 
-  function renderSourcePicker(group, activeId, searching = false) {
+  function renderSourcePicker(group, activeId, searching = false, activeProvider = '') {
     if (!integratedMode() || !Array.isArray(group?.sourceItems) || !group.sourceItems.length) return;
     const content = document.querySelector('#detailContent');
     const dialog = document.querySelector('#detailDialog');
     if (!dialog?.open || !content?.querySelector('.detail-actions')) return;
     const oldPicker = content.querySelector('.detail-source-picker');
     const oldSourceChoices = Array.from(oldPicker?.querySelectorAll?.('[data-provider-source]') || []);
-    const focusedSourceId = oldSourceChoices.includes(document.activeElement)
-      ? String(document.activeElement?.dataset?.providerSource || '') : '';
+    const focusedSource = oldSourceChoices.includes(document.activeElement) ? {
+      id: String(document.activeElement?.dataset?.providerSource || ''),
+      provider: String(document.activeElement?.dataset?.provider || '')
+    } : null;
+    const isActiveSource = item => sourceKey(item) === String(activeId)
+      && (!activeProvider || item.provider === activeProvider);
     // Episode counts arrive asynchronously. Preserve an unsaved title draft
     // and keyboard caret when the three-source rail is re-rendered.
     const oldInput = oldPicker?.querySelector('.dino-work-title-input');
@@ -1383,7 +1427,7 @@
     function toggleTitleEditor(initialDraft = null) {
       const old = section.querySelector('.dino-work-title-form');
       if (old) { old.remove(); return; }
-      const reference = group.sourceItems.find(item => sourceKey(item) === String(activeId))
+      const reference = group.sourceItems.find(isActiveSource)
         || group.sourceItems[0];
       const form = document.createElement('div');
       form.className = 'dino-work-title-form';
@@ -1415,7 +1459,7 @@
           if (!ok) window.toast?.('SQLite 제목 저장 실패 · 로컬 기록은 유지됩니다.');
         }).catch(() => window.toast?.('SQLite 제목 저장 오류 · 로컬 기록은 유지됩니다.'));
         form.remove();
-        renderSourcePicker(group, activeId, searching);
+        renderSourcePicker(group, activeId, searching, activeProvider);
       };
       save.addEventListener('click', saveTitle);
       input.addEventListener('keydown', event => {
@@ -1436,7 +1480,7 @@
           if (!ok) window.toast?.('SQLite 자동 제목 전환 저장 실패 · 로컬 기록은 유지됩니다.');
         }).catch(() => window.toast?.('SQLite 자동 제목 전환 저장 오류'));
         form.remove();
-        renderSourcePicker(group, activeId, searching);
+        renderSourcePicker(group, activeId, searching, activeProvider);
       });
       form.append(input, save, reset);
       if(sqlite.isReady()){
@@ -1470,7 +1514,7 @@
     editLinks.addEventListener('click', () => {
       const existing = section.querySelector('.dino-link-repair');
       if (existing) { existing.remove(); return; }
-      const reference=group.sourceItems.find(item=>sourceKey(item)===String(activeId))
+      const reference=group.sourceItems.find(isActiveSource)
         ||group.sourceItems[0];
       const panel=document.createElement('div');
       panel.className='dino-link-repair';
@@ -1662,7 +1706,7 @@
       exportLog.textContent='진단 JSON 저장';
       exportLog.addEventListener('click',async()=>{
         if(!integratedMode())return;
-        const reference=group.sourceItems.find(item=>sourceKey(item)===String(activeId))||group.sourceItems[0];
+        const reference=group.sourceItems.find(isActiveSource)||group.sourceItems[0];
         const currentCheck=await sqlite.diagnostic('diagnostics');
         const ok=await downloadDiagnosticReport(diagnosticReport(group,reference,currentCheck));
         window.toast?.(ok?'민감한 작품 이름을 제외한 진단 보고서를 저장했습니다.'
@@ -1683,22 +1727,23 @@
     choices.setAttribute('role', 'group');
     choices.setAttribute('aria-label', '재생 공급원 선택');
     const latestAvailable = Math.max(0, ...group.sourceItems.map(item =>
-      (detailFacts.get(sourceKey(item))?.latest || workIndex.episodeState(item)?.latest || 0)));
+      (detailFacts.get(detailSourceKey(item))?.latest || workIndex.episodeState(item)?.latest || 0)));
     for (const item of group.sourceItems) {
       const id = sourceKey(item);
-      const info = detailFacts.get(id) || (() => {
+      const info = detailFacts.get(detailSourceKey(item)) || (() => {
         const saved = workIndex.episodeState(item);
         return saved?.checkedAt ? {
           episodes:saved.count,latest:saved.latest,checkedAt:saved.checkedAt,
           newEpisodes:saved.newEpisodes,noEpisodes:saved.state==='empty'
         } : null;
       })();
-      const quality = verifiedVideoQuality.get(id);
+      const quality = verifiedVideoQuality.get(detailSourceKey(item));
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'dino-source-option';
       button.dataset.providerSource = id;
-      button.setAttribute('aria-pressed', String(id === String(activeId)));
+      button.dataset.provider = item.provider;
+      button.setAttribute('aria-pressed', String(isActiveSource(item)));
       // The search catalog's episode count is only an estimate. Use only the
       // actual fetched episode list, and only measured video resolutions.
       const count = info?.unavailable ? '재생 불가'
@@ -1724,8 +1769,10 @@
       // to two columns and then one without requiring horizontal scrolling.
       button.textContent = displayName + '\n' + count + comparison + update + ' · ' + resolution;
       button.title = displayName + ' · ' + count + comparison + update + ' · ' + resolution;
-      button.setAttribute('aria-label', button.title + (id === String(activeId) ? ' · 선택됨' : ''));
-      button.addEventListener('click', () => window.openDetail(id, { sourceSelection: true }));
+      button.setAttribute('aria-label', button.title + (isActiveSource(item) ? ' · 선택됨' : ''));
+      button.addEventListener('click', () => window.openDetail(id, {
+        sourceSelection: true, groupKey: group.groupKey, sourceProvider: item.provider
+      }));
       choices.append(button);
     }
     section.append(header, choices);
@@ -1748,7 +1795,7 @@
       section.append(note);
     }
     if (!searching && group.sourceItems.length < providers.length) {
-      const reference = group.sourceItems.find(item => sourceKey(item) === String(activeId)) || group.sourceItems[0];
+      const reference = group.sourceItems.find(isActiveSource) || group.sourceItems[0];
       const scanKey = reference.provider + ':' + sourceKey(reference);
       const scan = detailSearchDiagnostics.get(scanKey) || [];
       const potential = detailUnverifiedCandidates.get(scanKey) || [];
@@ -1821,8 +1868,8 @@
                 { force: true, onlyProviders: [item.provider] });
               if (!integratedMode() || seq !== detailSequence) return;
               keepDetailGroup(discovered);
-              renderSourcePicker(discovered, activeId);
-              loadVerifiedEpisodeCounts(discovered, activeId, seq).catch(() => {});
+              renderSourcePicker(discovered, activeId, false, activeProvider);
+              loadVerifiedEpisodeCounts(discovered, activeId, seq, activeProvider).catch(() => {});
             } catch {
               retryOne.disabled = false;
               retryOne.textContent = '오류 · 다시 시도';
@@ -1838,7 +1885,7 @@
       retry.className = 'dino-source-retry';
       retry.textContent = '다른 공급원 다시 찾기';
       retry.addEventListener('click', async () => {
-        const current = group.sourceItems.find(item => sourceKey(item) === String(activeId)) || group.sourceItems[0];
+        const current = group.sourceItems.find(isActiveSource) || group.sourceItems[0];
         if (!isDinoProvider(current)) return;
         const seq = detailSequence;
         // Manual retry must clear both foreground and bounded-background
@@ -1853,8 +1900,8 @@
           const discovered = await discoverSources(current, group, { force: true });
           if (seq !== detailSequence || !integratedMode()) return;
           keepDetailGroup(discovered);
-          renderSourcePicker(discovered, activeId);
-          loadVerifiedEpisodeCounts(discovered, activeId, seq).catch(() => {});
+          renderSourcePicker(discovered, activeId, false, activeProvider);
+          loadVerifiedEpisodeCounts(discovered, activeId, seq, activeProvider).catch(() => {});
         } catch {
           if (seq !== detailSequence) return;
           retry.disabled = false;
@@ -1867,21 +1914,22 @@
     anchor?.before(section);
     // Count refreshes recreate the picker. Keep keyboard users on the same
     // supplier choice rather than dropping focus when the grid is rebuilt.
-    if (focusedSourceId) {
+    if (focusedSource) {
       const focusedChoice = Array.from(choices.querySelectorAll('[data-provider-source]'))
-        .find(button => String(button.dataset.providerSource) === focusedSourceId);
+        .find(button => String(button.dataset.providerSource) === focusedSource.id
+          && String(button.dataset.provider || '') === focusedSource.provider);
       try { focusedChoice?.focus?.({ preventScroll: true }); }
       catch { focusedChoice?.focus?.(); }
     }
   }
 
-  async function loadVerifiedEpisodeCounts(group, activeId, sequence) {
+  async function loadVerifiedEpisodeCounts(group, activeId, sequence, activeProvider = '') {
     if (!Array.isArray(group?.sourceItems)) return;
     const items = group.sourceItems.slice();
     let index = 0;
     await Promise.all(Array.from({ length: Math.min(2, items.length) }, async () => {
       while (index < items.length) {
-        const item = items[index++], id = sourceKey(item);
+        const item = items[index++], id = detailSourceKey(item);
         const existing = detailFacts.get(id);
         if (existing && (!existing.checkedAt || Date.now() - existing.checkedAt < EPISODE_DETAIL_TTL_MS))
           continue;
@@ -1918,7 +1966,7 @@
           workIndex.rememberEpisode(item,null);
           detailFacts.set(id, { error: true });
         }
-        if (sequence === detailSequence) renderSourcePicker(group, activeId);
+        if (sequence === detailSequence) renderSourcePicker(group, activeId, false, activeProvider);
       }
     }));
     if (detailFacts.size > 500) detailFacts.delete(detailFacts.keys().next().value);
@@ -1931,12 +1979,20 @@
     // aggregate from repainting the list while a source or episode is open.
     if (inIntegratedSearch) cancelIntegratedSearch();
     const requestedGroupKey = String(options?.groupKey || '');
-    const requestedGroup = requestedGroupKey ? resultGroups.find(group =>
-      group?.groupKey === requestedGroupKey
-      && (group.sourceItems || []).some(item => String(item?.mal_id ?? item?.id ?? '') === String(id))) : null;
-    const initialGroup = isIntegrated ? (requestedGroup || detailGroupsBySourceId.get(String(id))
-      || (inIntegratedSearch ? groupBySourceId.get(String(id)) : null)) : null;
-    const anchor = initialKnownSource(id, initialGroup);
+    const requestedProvider = String(options?.sourceProvider || options?.preferredSourceProvider || '');
+    const matchesRequestedGroup = group => group?.groupKey === requestedGroupKey
+      && (group.sourceItems || []).some(item => String(item?.mal_id ?? item?.id ?? '') === String(id)
+        && (!requestedProvider || item.provider === requestedProvider));
+    const requestedGroup = requestedGroupKey
+      ? resultGroups.find(matchesRequestedGroup)
+        || (matchesRequestedGroup(options?.sourceGroup) ? options.sourceGroup : null)
+      : null;
+    const searchGroup = inIntegratedSearch ? resultGroups.filter(group =>
+      (group.sourceItems || []).some(item => sourceKey(item) === String(id)
+        && (!requestedProvider || item.provider === requestedProvider))) : [];
+    const initialGroup = isIntegrated ? (requestedGroup || detailGroupForSource(id, requestedProvider)
+      || (searchGroup.length === 1 ? searchGroup[0] : null)) : null;
+    const anchor = initialKnownSource(id, initialGroup, requestedProvider);
     const stored = isIntegrated && isDinoProvider(anchor) ? await sqlite.ensure(anchor) : null;
     const reference = stored ? { ...anchor, synonyms: [
       ...(Array.isArray(anchor.synonyms) ? anchor.synonyms : []), ...stored.names
@@ -1948,35 +2004,40 @@
     const selected = group ? api.chooseSource(group, {
       provider: inIntegratedSearch ? currentFilter : 'all',
       preferredProvider: selectedProvider(),
-      sourceId: (options?.sourceSelection || !inIntegratedSearch || currentFilter === 'all') ? id : ''
+      sourceId: (options?.sourceSelection || !inIntegratedSearch || currentFilter === 'all') ? id : '',
+      preferredSourceProvider: requestedProvider
     }) : null;
     const selectedId = String(selected?.mal_id ?? id);
-    const known = initialKnownSource(selectedId, group) || anchor;
-    const result = await officialOpenDetail.call(this, selectedId);
+    const known = initialKnownSource(selectedId, group, selected?.provider || requestedProvider) || anchor;
+    const result = await officialOpenDetail.call(this, selectedId, {
+      groupKey: group?.groupKey || requestedGroupKey, sourceId: selectedId,
+      preferredSourceProvider: selected?.provider || requestedProvider,
+      sourceGroup: group, rememberSource: options?.sourceSelection === true
+    });
     if (sequence !== detailSequence || !isIntegrated) return result;
 
     if (group) {
       keepDetailGroup(group);
-      renderSourcePicker(group, selectedId);
-      loadVerifiedEpisodeCounts(group, selectedId, sequence).catch(() => {});
+      renderSourcePicker(group, selectedId, false, selected?.provider || known?.provider || '');
+      loadVerifiedEpisodeCounts(group, selectedId, sequence, selected?.provider || known?.provider || '').catch(() => {});
     }
     // Explicit source switching preserves the already verified group instead
     // of narrowing it again to whatever metadata the newly chosen site omits.
     if (options?.sourceSelection && group) return result;
     if (!isDinoProvider(known)) return result;
-    if (!group) renderSourcePicker(verifiedGroupFor(known, []), selectedId, true);
+    if (!group) renderSourcePicker(verifiedGroupFor(known, []), selectedId, true, known?.provider || '');
     try {
       const discovered = await discoverSources(known, group);
       if (sequence !== detailSequence || !integratedMode()) return result;
       keepDetailGroup(discovered);
-      renderSourcePicker(discovered, selectedId);
-      loadVerifiedEpisodeCounts(discovered, selectedId, sequence).catch(() => {});
+      renderSourcePicker(discovered, selectedId, false, known?.provider || '');
+      loadVerifiedEpisodeCounts(discovered, selectedId, sequence, known?.provider || '').catch(() => {});
     } catch {
       // Keep the official detail playable even if a remote provider fails.
       if (sequence === detailSequence && !group) {
         const single = verifiedGroupFor(known, []);
         keepDetailGroup(single);
-        renderSourcePicker(single, selectedId);
+        renderSourcePicker(single, selectedId, false, known?.provider || '');
       }
     }
     return result;
@@ -1992,7 +2053,7 @@
       if (!providers.includes(provider) || !Number.isFinite(height) || !Number.isFinite(width)
         || height < 144 || width < 200 || height > 4320 || width > 7680) return;
       const workId = String(context?.anime?.mal_id ?? '');
-      if (workId) verifiedVideoQuality.set(workId, String(height) + 'p');
+      if (workId) verifiedVideoQuality.set(detailSourceKey({ provider, mal_id: workId }), String(height) + 'p');
       // The official player hides the entire quality section when no
       // selectable variants exist. Show the actual decoded fixed resolution.
       const panel = document.querySelector('#psQuality');
@@ -2052,7 +2113,7 @@
       const context = contextNow(), anime = context?.anime, episode = context?.episode;
       if (!isDinoProvider(anime) || !episode || !playableEpisodeNumber(episode)) return;
       const originKey = contextKey(context), sequence = ++offerSequence;
-      let group = detailGroupsBySourceId.get(sourceKey(anime));
+      let group = detailGroupForSource(sourceKey(anime), anime.provider);
       if (!group) {
         try { group = await discoverSources(anime, null); keepDetailGroup(group); }
         catch { return; }
@@ -2211,22 +2272,22 @@
       usedToday: dailyPrefetchCount(), dailyLimit: PREFETCH_DAILY_LIMIT
     }),
     flushWorkIndex: () => workIndex.flush(),
-    getDiagnosticReport: id => {
-      const group = detailGroupsBySourceId.get(String(id));
-      const anchor = group?.sourceItems?.find(item=>sourceKey(item)===String(id));
+    getDiagnosticReport: (id, provider = '') => {
+      const group = detailGroupForSource(id, provider);
+      const anchor = group?.sourceItems?.find(item=>sourceKey(item)===String(id)&&(!provider||item.provider===provider));
       return anchor ? diagnosticReport(group,anchor) : null;
     },
-    getDetailRejectionReasons: id => {
+    getDetailRejectionReasons: (id, provider = '') => {
       if (!integratedMode()) return [];
-      const group = detailGroupsBySourceId.get(String(id));
-      const anchor = group?.sourceItems?.find(item => sourceKey(item) === String(id));
+      const group = detailGroupForSource(id, provider);
+      const anchor = group?.sourceItems?.find(item => sourceKey(item) === String(id)&&(!provider||item.provider===provider));
       return anchor ? [...(detailRejectionReasons.get(anchor.provider + ':' + sourceKey(anchor)) || new Map())] : [];
     },
-    getDetailConnectionDiagnostics: id => {
+    getDetailConnectionDiagnostics: (id, provider = '') => {
       if (!integratedMode()) return [];
-      const group = detailGroupsBySourceId.get(String(id));
+      const group = detailGroupForSource(id, provider);
       if (!group?.sourceItems?.length) return [];
-      const anchor = group.sourceItems.find(item => sourceKey(item) === String(id)) || group.sourceItems[0];
+      const anchor = group.sourceItems.find(item => sourceKey(item) === String(id)&&(!provider||item.provider===provider)) || group.sourceItems[0];
       const key = anchor.provider + ':' + sourceKey(anchor);
       return api.providerConnectionDiagnostics({
         linked: group.sourceItems,
@@ -2243,7 +2304,7 @@
       title: String(group.displayTitle || group.title || ''),
       sourceItems: (group.sourceItems || []).map(item => ({ provider: item.provider, sourceId: String(item.mal_id) }))
     })),
-    getDetailSnapshot: id => (detailGroupsBySourceId.get(String(id))?.sourceItems || [])
+    getDetailSnapshot: (id, provider = '') => (detailGroupForSource(id, provider)?.sourceItems || [])
       .map(item => ({ provider: item.provider, sourceId: sourceKey(item) }))
   };
 })();

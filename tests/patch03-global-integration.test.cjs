@@ -101,14 +101,14 @@ function harness({ integrated=true, firstReturnsUnrelated=false, persistedStorag
   const unrelated={...home,provider:'miruro',id:'unrelated',mal_id:'miruro:unrelated',
     anilistId:77702,malId:87002,title:'다른 작품',title_english:'Other Work'};
   const known=new Map([[home.mal_id,home]]);
-  const calls={search:[],detail:[],local:[],render:[]};
+  const calls={search:[],detail:[],detailOptions:[],local:[],render:[]};
   const window={
     LilacIntegratedSearch:api,
     animeById:id=>known.get(String(id)),
     rememberAnime:item=>known.set(String(item.mal_id),item),
     titleOf:item=>item.displayTitle||item.title,
     doSearch:async()=>{},
-    openDetail:async id=>{calls.detail.push(String(id));return id;},
+    openDetail:async (id,options)=>{calls.detail.push(String(id));calls.detailOptions.push(options||{});return id;},
     switchView:view=>searchView.classList.toggle('active',view==='search'),
     showHomeList:()=>{},
     syncSettingChoices:()=>{},
@@ -483,6 +483,40 @@ test('provider filters keep distinct works separate when source-local IDs collid
   filterRoot.children.find(button=>button.dataset.provider==='reanime').send('click');
   assert.equal(reanimeCard.hidden,false,'the selected provider result stays visible');
   assert.equal(miruroCard.hidden,true,'the unrelated provider result is filtered out');
+});
+
+test('generated search cards forward their exact group and provider into detail',async()=>{
+  const app=harness();
+  const reanime={...app.home,provider:'reanime',id:'rean-42',mal_id:'shared-local-id',
+    title:'Collision Work from RE Anime',title_english:'Collision Work from RE Anime'};
+  const miruro={...app.unrelated,provider:'miruro',id:'mir-42',mal_id:'shared-local-id',
+    title:'Collision Work from Miruro',title_english:'Collision Work from Miruro'};
+  app.window.lilac.titleVariants=async()=>[];
+  app.window.lilac.providerCatalog=async provider=>provider==='reanime'?{data:[reanime]}:
+    provider==='miruro'?{data:[miruro]}:{data:[]};
+
+  await app.window.doSearch('Collision Work');
+  const groups=app.calls.render.find(call=>call.target==='#searchGrid').items;
+  const index=groups.findIndex(group=>group.sourceItems.some(item=>item.provider==='miruro'));
+  assert.notEqual(index,-1);
+  const card=app.nodes.get('#searchGrid').children[index];
+  card.send('click');
+  await settle();
+  let opened=app.calls.detailOptions.at(-1);
+  assert.equal(opened.groupKey,groups[index].groupKey);
+  assert.equal(opened.sourceId,'shared-local-id');
+  assert.equal(opened.preferredSourceProvider,'miruro');
+
+  let defaultPrevented=false,immediateStopped=false;
+  card.listeners.get('keydown')?.({key:'Enter',target:card,
+    preventDefault:()=>{defaultPrevented=true;},
+    stopImmediatePropagation:()=>{immediateStopped=true;}});
+  await settle();
+  opened=app.calls.detailOptions.at(-1);
+  assert.equal(defaultPrevented,true);
+  assert.equal(immediateStopped,true);
+  assert.equal(opened.groupKey,groups[index].groupKey);
+  assert.equal(opened.preferredSourceProvider,'miruro');
 });
 
 test('opening a result with colliding provider IDs follows its exact group key',async()=>{
@@ -1080,6 +1114,63 @@ test('integrated picker highlights the active supplier and shows common title an
   assert.match(css,/\.dino-source-option\[aria-pressed="true"\]::after\s*\{[^}]*content:"선택 중"/s);
   assert.match(css,/\.search-provider-chip:focus-visible\s*\{/s);
   assert.match(css,/@media\(prefers-reduced-motion:reduce\)/);
+});
+
+test('detail supplier selection stays scoped when provider-local IDs collide', async()=>{
+  const app=harness();
+  const sharedId='shared-local-id';
+  const reanime={...app.home,provider:'reanime',id:'rean-shared',mal_id:sharedId,
+    anilistId:88001,malId:98001,title:'Shared Work',title_english:'Shared Work'};
+  const miruro={...app.other,provider:'miruro',id:'mir-shared',mal_id:sharedId,
+    anilistId:88001,malId:98001,title:'Shared Work',title_english:'Shared Work'};
+  app.window.lilac.titleVariants=async()=>[];
+  app.window.lilac.providerCatalog=async provider=>provider==='reanime'?{data:[reanime]}:
+    provider==='miruro'?{data:[miruro]}:{data:[]};
+
+  await app.window.doSearch('Shared Work');
+  const group=app.calls.render.find(call=>call.target==='#searchGrid').items[0];
+  assert.deepEqual(group.sourceItems.map(item=>item.provider),['reanime','miruro']);
+  await app.window.openDetail(sharedId,{groupKey:group.groupKey});
+  const sourceButtons=buttons(app);
+  assert.equal(sourceButtons.length,2);
+  assert.deepEqual(sourceButtons.map(button=>button.dataset.provider),['reanime','miruro']);
+  assert.deepEqual(sourceButtons.map(button=>button.attributes.get('aria-pressed')),['true','false']);
+  assert.deepEqual(sourceButtons.map(button=>button.attributes.get('aria-label').includes('선택됨')),[true,false]);
+
+  sourceButtons[1].send('click');
+  await settle();
+  const switched=app.calls.detailOptions.at(-1);
+  assert.equal(switched.preferredSourceProvider,'miruro');
+  assert.equal(switched.groupKey,group.groupKey);
+  assert.equal(switched.sourceId,sharedId);
+  assert.equal(switched.sourceGroup.groupKey,group.groupKey);
+  assert.ok(switched.sourceGroup.sourceItems.some(item=>item.provider==='miruro'),
+    'the exact selected provider remains in the supplied group');
+  const updatedButtons=buttons(app);
+  assert.deepEqual(updatedButtons.map(button=>button.attributes.get('aria-pressed')),['false','true']);
+});
+
+test('app detail selection forwards an exact group and provider when IDs collide',async()=>{
+  const app=harness();
+  app.window.switchView('home');
+  const sharedId='miruro:provided-only-id';
+  const group={
+    groupKey:'provided-only-group',
+    sourceItems:[
+      {...app.home,provider:'reanime',id:'rean-provided',mal_id:sharedId},
+      {...app.other,provider:'miruro',id:'mir-provided',mal_id:sharedId}
+    ]
+  };
+  await app.window.openDetail(sharedId,{
+    groupKey:group.groupKey,sourceId:sharedId,sourceSelection:true,
+    preferredSourceProvider:'miruro',sourceGroup:group
+  });
+  await settle();
+  const forwarded=app.calls.detailOptions.at(-1);
+  assert.equal(app.calls.detail.at(-1),sharedId);
+  assert.equal(forwarded.preferredSourceProvider,'miruro');
+  assert.equal(forwarded.sourceGroup,group);
+  assert.equal(forwarded.sourceGroup.groupKey,'provided-only-group');
 });
 
 

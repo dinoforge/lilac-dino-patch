@@ -2026,15 +2026,15 @@ function detailSourcePickerMarkup(group,activeSource){
   const items=group?.sourceItems||[],failed=(group?.sourceSearchStatuses||[]).filter(status=>status.state==='failed'||status.state==='partial');if(items.length<2&&!group?.sourceSearchPending&&!failed.length)return '';
   const providerCounts=new Map();items.forEach(item=>providerCounts.set(item.provider,(providerCounts.get(item.provider)||0)+1));
   const pending=group?.sourceSearchPending?'<small class="source-search-note">같은 작품의 다른 공급원을 확인 중입니다.</small>':'',failedNote=failed.length?`<small class="source-search-note">확인 실패: ${escapeHtml(failed.map(status=>SOURCE_LABELS[status.provider]||status.provider).join(', '))}</small>`:'';
-  return `<section class="detail-source-picker" aria-label="작품 공급원 선택"><b>공급원 · 회차 목록</b><div role="group" aria-label="공급원 선택">${items.map((item,index)=>{const id=String(item.mal_id),extra=providerCounts.get(item.provider)>1?` · ${item.year||`목록 ${index+1}`}`:'';return `<button type="button" data-detail-source="${escapeHtml(id)}" aria-pressed="${id===String(activeSource.mal_id)}">${escapeHtml(SOURCE_LABELS[item.provider]||item.provider)}${escapeHtml(extra)}</button>`}).join('')}</div>${pending||failedNote}</section>`;
+  return `<section class="detail-source-picker" aria-label="작품 공급원 선택"><b>공급원 · 회차 목록</b><div role="group" aria-label="공급원 선택">${items.map((item,index)=>{const id=String(item.mal_id),extra=providerCounts.get(item.provider)>1?` · ${item.year||`목록 ${index+1}`}`:'';return `<button type="button" data-detail-source="${escapeHtml(id)}" data-detail-provider="${escapeHtml(item.provider)}" aria-pressed="${id===String(activeSource.mal_id)&&item.provider===activeSource.provider}">${escapeHtml(SOURCE_LABELS[item.provider]||item.provider)}${escapeHtml(extra)}</button>`}).join('')}</div>${pending||failedNote}</section>`;
 }
 function bindDetailSourcePicker(group){
   if(!group)return;
-  $$('#detailContent [data-detail-source]').forEach(button=>button.onclick=()=>openDetail(button.dataset.detailSource,{groupKey:group.groupKey,sourceId:button.dataset.detailSource,rememberSource:true}));
+  $$('#detailContent [data-detail-source]').forEach(button=>button.onclick=()=>openDetail(button.dataset.detailSource,{groupKey:group.groupKey,sourceId:button.dataset.detailSource,rememberSource:true,preferredSourceProvider:button.dataset.detailProvider,sourceGroup:group}));
 }
 function refreshDetailSourcePicker(group){
   if(openDetail.currentGroupKey!==group?.groupKey)return;
-  const active=group.sourceItems?.find(item=>String(item.mal_id)===String(openDetail.currentSourceId))||group.sourceItems?.[0],picker=$('#detailContent .detail-source-picker');
+  const active=group.sourceItems?.find(item=>String(item.mal_id)===String(openDetail.currentSourceId)&&item.provider===openDetail.currentSourceProvider)||group.sourceItems?.[0],picker=$('#detailContent .detail-source-picker');
   if(!active){picker?.remove();return}
   const markup=detailSourcePickerMarkup(group,active);
   if(!markup){picker?.remove();return}
@@ -2108,8 +2108,12 @@ function detailPlaybackInfoMarkup(anime,providerDetail){
   const secondary=[playback,resume].filter(Boolean).join(' · ');
   return `<div class="detail-playback-info" aria-label="공급원 회차 및 확인된 재생 정보"><span>${facts.map(escapeHtml).join(' · ')}</span>${secondary?`<small>${escapeHtml(secondary)}</small>`:''}</div>`;
 }
-function detailGroupForOpen(id,groupKey=''){
+function detailGroupForOpen(id,groupKey='',providedGroup=null){
   let group=groupKey?searchGroupsByKey.get(groupKey):null;
+  if(!group&&groupKey&&providedGroup?.groupKey===groupKey&&Array.isArray(providedGroup.sourceItems)
+    &&providedGroup.sourceItems.some(item=>String(item?.mal_id??item?.id??'')===String(id))){
+    group=providedGroup;searchGroupsByKey.set(groupKey,group);
+  }
   if(!group&&state.contentSourceMode==='integrated'){
     const anime=animeById(id);
     if(anime&&LilacIntegratedSearch.PROVIDERS.includes(anime.provider)){
@@ -2119,19 +2123,20 @@ function detailGroupForOpen(id,groupKey=''){
   }
   return group;
 }
-async function openDetail(id,{groupKey='',sourceId='',rememberSource=false}={}) {
+async function openDetail(id,{groupKey='',sourceId='',rememberSource=false,preferredSourceProvider='',sourceGroup=null}={}) {
   cancelPendingPlaybackLookups();
-  const group=detailGroupForOpen(id,groupKey);
+  const group=detailGroupForOpen(id,groupKey,sourceGroup);
   renderedIntegratedSearchGroups=null;
-  const savedPreference=group?readWorkSourcePreference(group):null,requestedSourceId=sourceId||savedPreference?.sourceId||'',groupSource=group?LilacIntegratedSearch.chooseSource(group,{provider:sourceId?'all':currentSearchFilter,preferredProvider:state.source,sourceId:requestedSourceId,preferredSourceProvider:sourceId?'':savedPreference?.provider}):null;
+  const savedPreference=group?readWorkSourcePreference(group):null,requestedSourceId=sourceId||savedPreference?.sourceId||'',groupSource=group?LilacIntegratedSearch.chooseSource(group,{provider:sourceId?'all':currentSearchFilter,preferredProvider:state.source,sourceId:requestedSourceId,preferredSourceProvider:preferredSourceProvider||(sourceId?'':savedPreference?.provider)}):null;
   if(group&&!groupSource){toast('이 검색 결과에서 선택할 수 있는 공급원을 찾지 못했습니다.');return;}
   const savedProviderUnavailable=Boolean(savedPreference&&!group.sourceSearchPending&&!group.sourceItems?.some(item=>item.provider===savedPreference.provider));
   if(rememberSource&&groupSource)saveWorkSourcePreference(group,groupSource);
   if(groupSource){id=groupSource.mal_id;rememberAnime(groupSource)}
-  const dialog=$('#detailDialog'),token=Symbol(id);openDetail.token=token;openDetail.currentToken=token;openDetail.currentGroupKey=group?.groupKey||'';openDetail.currentSourceId=String(id);$('#detailContent').innerHTML='<div class="empty-state"><p>작품 정보를 불러오는 중...</p></div>';if(!dialog.open)dialog.showModal();$('#detailContent').scrollTop=0;
+  const dialog=$('#detailDialog'),token=Symbol(id);openDetail.token=token;openDetail.currentToken=token;openDetail.currentGroupKey=group?.groupKey||'';openDetail.currentSourceId=String(id);openDetail.currentSourceProvider=groupSource?.provider||preferredSourceProvider||'';$('#detailContent').innerHTML='<div class="empty-state"><p>작품 정보를 불러오는 중...</p></div>';if(!dialog.open)dialog.showModal();$('#detailContent').scrollTop=0;
   try {
-    const isLinkkf=String(id).startsWith('linkkf:'); const isExternal=/^(animenosub|reanime|miruro|ohli24|linkani):/.test(String(id));
-    const known=animeById(id);if(isExternal&&!known)throw new Error('작품 정보를 찾지 못했습니다. 목록에서 다시 선택해 주세요.');
+    const isLinkkf=String(id).startsWith('linkkf:');
+    const known=groupSource||animeById(id),isExternal=Boolean(known&&LilacIntegratedSearch.PROVIDERS.includes(known.provider))||/^(animenosub|reanime|miruro|ohli24|linkani):/.test(String(id));
+    if(isExternal&&!known)throw new Error('작품 정보를 찾지 못했습니다. 목록에서 다시 선택해 주세요.');
     const providerResult=isExternal?await window.lilac.providerDetail(known).catch(()=>({data:known,episodes:null,error:true})):null;
     const {data:a}=isLinkkf?await window.lilac.linkkfDetail(String(id).slice(7)):isExternal?providerResult:await window.lilac.detail(id);if(openDetail.token!==token)return;if(savedProviderUnavailable)toast(`이전 ${SOURCE_LABELS[savedPreference.provider]||savedPreference.provider} 선택을 찾지 못해 ${SOURCE_LABELS[a.provider]||a.provider}로 열었습니다.`);if(group?.sourceSearchPending){const base=group.sourceItems?.[0];if(base){const enriched={...base,...a,provider:group.sourceSearchBaseProvider||a.provider,id:group.sourceSearchBaseId||a.id,mal_id:base.mal_id};const enrichedGroup=LilacIntegratedSearch.groupResults([enriched],state.source)[0];group.sourceItems=[enriched];group.preferenceKeys=[...new Set([...(group.preferenceKeys||[]),...(enrichedGroup?.preferenceKeys||[])])];knownAnime.set(String(enriched.mal_id),enriched)}}const savedSource=group?.sourceItems.find(item=>state.library.some(savedItem=>String(savedItem.mal_id)===String(item.mal_id))),isSaved=Boolean(savedSource)||saved(a.mal_id),libraryItem=savedSource||a,isReAnime=a.provider==='reanime';
     const meta=[a.type,a.year,a.status,a.aired,LilacAnimeMeta.episodeLabel(a),(a.studios||[]).slice(0,2).map(x=>x.name).join(', ')].filter(Boolean).map(x=>escapeHtml(String(x))).join(' · ');

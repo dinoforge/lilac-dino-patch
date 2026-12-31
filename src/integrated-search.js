@@ -636,7 +636,8 @@
   function chooseSource(group, { provider = 'all', preferredProvider = '', sourceId = '', preferredSourceProvider = '' } = {}) {
     const items = Array.isArray(group?.sourceItems) ? group.sourceItems : [];
     if (sourceId) {
-      const exact = items.find(item => String(item.mal_id) === String(sourceId));
+      const exact = items.find(item => String(item.mal_id) === String(sourceId)
+        && (!preferredSourceProvider || item.provider === preferredSourceProvider));
       if (exact) return exact;
     }
     if (preferredSourceProvider) {
