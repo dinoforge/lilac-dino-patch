@@ -1694,7 +1694,7 @@ test('catalog page metadata requests omit fresh verified cache entries and manua
     providerCatalog:async()=>({data:[cachedItem,manualItem,unresolvedItem],done:true,total:3}),
     adultCatalogMetadata:async items=>{received=items;return {available:true,records:[],diagnostics:[],retryWorkKeys:[]}}
   }};
-  const load=extractFunction('loadAdultCatalogPage','rememberAdultCatalogMetadataRetryItems',{
+  const load=extractFunction('loadAdultCatalogPage','adultCatalogDisplayItems',{
     adultCatalog:catalog,window,store:{},renderAdultCatalog(){},hydrateAdultCatalogManualEntriesForPage(){},
     adultCatalogMetadataNeedsLookup:needsLookup,readAdultCatalogMetadata:()=>verifiedMetadata,
     readAdultCatalogOverrides:()=>new Map([[manual.workKey,manual]]),adultCatalogIdentity:identity,

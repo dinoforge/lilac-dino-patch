@@ -1711,3 +1711,13 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **통합/화면 — NOT_TESTED:** 현재 변경을 포함한 개발 ASAR 생성, 격리 적용·제거·복원, 실제 Electron/Manager 화면은 확인하지 않았다. Cargo shared target 잠금 접근 거부는 기존 확인 상태이며 재시도하지 않았다. Patch 03 운영 8개와 후보 승격 상태는 변경하지 않았다.
 - **기준 버전:** 공식 릴리스 페이지에서 v0.5.68이 최신으로 확인됐다. v0.5.68은 이어보기 카드 크기 통일을 이미 제공하므로 해당 기능은 중복 수정하지 않았다.
 - **보호:** 실제 설치본, 사용자 프로필, 기존 백업, v0.2.3 산출물, 무관한 lock/build 변경 및 ASS 후보는 변경·게시하지 않았다.
+
+## 2026-12-31 v0.5.68 생성 통합 및 격리 적용·복원 검증
+
+- **Cargo/관리자:** 저장소 공용 target의 표준 MSVC Invoke-RustDevBuild 경로에서 isolated-validation-candidates 개발 관리자를 빌드했다. 현재 관리자는 v0.5.68을 인식하고 8개 운영 Patch 03 모듈과 별도 ASS 후보를 구분한다.
+- **개발 프리뷰:** 공식 원본 SHA 863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2에서 9개 후보(운영 8개 + ASS)를 합성했다. receipt 결과는 EXPORTED, ASAR SHA F4FF5EAB1CFB5C2ADCB5314E22DFBDA23CC2923FF63A718576A439906FB59916, 변경 파일 22개다. receipt에는 installable=false, registered=false가 유지된다. 변경 파일별 SHA는 ASAR와 대조했다.
+- **격리 제품 적용:** v0.5.68 테스트 루트에서 01+02+03과 운영 registry 8개를 적용해 APPLIED를 확인했다(ASAR SHA F78919E417CECD5DD9108B070EFD2654E854AAF20CAFAED4F377F159FC447264, ASS 미포함). 주간 정렬 모듈을 제외한 7개 구성으로 전환한 뒤 8개 전체를 재적용했다. 제거 후 상태는 UNPATCHED이고 원본 ASAR SHA가 공식 지문과 일치했다. 프로필 sentinel SHA 1F6237D332EB2A8BC247BABA9EF7CFCA3877B1AC913AB10A72797C3489010BA2는 작업 전후 동일했다.
+- **Patch 01/02 집중 검사:** Patch 01 검색·renderer·bridge 검사 165건 중 164 통과, 1 스킵, 실패 0. Patch 02 metadata 검사 57건 중 56 통과, 1 스킵, 실패 0. Patch 02의 페이지 메타데이터 테스트가 캐시 함수 삽입 뒤 잘못된 함수 경계를 추출하던 테스트 헬퍼를 바로잡았다. 앱 분류 알고리즘은 변경하지 않았다.
+- **실제 화면:** NOT_TESTED. 격리 루트의 LilacAnime.exe는 56바이트 테스트 stub이라 실제 renderer 창을 띄우지 않았다. 실제 설치본·사용자 프로필은 조작하지 않았다.
+- **검증 도구 한계:** verify-combined-preview는 PATCH03_ISOLATED_CANDIDATE_PREVIEW receipt 형식을 받지 않아 원본 버전 누락으로 거부했다. 후보 preview receipt와 파일별 해시 확인, 그리고 운영 모듈의 실제 격리 트랜잭션은 각각 별도로 검증했다.
+- **Git/보호:** 기존 unrelated tracked/untracked 변경과 ASS 후보 registry는 보존했다. 정식 패키징, 태그 및 공개 릴리스는 수행하지 않았다.
