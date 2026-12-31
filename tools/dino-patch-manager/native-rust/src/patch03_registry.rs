@@ -403,6 +403,20 @@ impl<'a> ModuleRegistry<'a> {
         Ok(registry)
     }
 
+    /// Adds independently selected modules without changing whether the
+    /// registry is operational or isolated-validation-only.
+    pub(crate) fn with_additional_modules(
+        self,
+        additions: Vec<&'a dyn PatchModule>,
+    ) -> Result<Self, ModuleError> {
+        let scope = self.scope;
+        let mut modules = self.modules.into_values().collect::<Vec<_>>();
+        modules.extend(additions);
+        let mut registry = Self::new(modules)?;
+        registry.scope = scope;
+        Ok(registry)
+    }
+
     pub fn module_count(&self) -> usize {
         self.modules.len()
     }
@@ -1019,6 +1033,9 @@ pub fn production_registry() -> ModuleRegistry<'static> {
 #[path = "patch03_registry_candidates.rs"]
 mod requested_label_candidates;
 
+#[path = "patch03_player_convenience.rs"]
+mod player_convenience;
+
 #[cfg(test)]
 pub(crate) fn test_requested_label_registry() -> ModuleRegistry<'static> {
     requested_label_candidates::test_requested_label_registry()
@@ -1027,6 +1044,8 @@ pub(crate) fn test_requested_label_registry() -> ModuleRegistry<'static> {
 #[cfg(feature = "isolated-validation-candidates")]
 pub(crate) fn isolated_validation_candidate_registry() -> ModuleRegistry<'static> {
     requested_label_candidates::isolated_validation_candidate_registry()
+        .with_additional_modules(player_convenience::isolated_validation_modules())
+        .expect("Patch 03 player convenience candidate manifests must be valid")
 }
 
 /// The remote-focus candidate was discovered during code review rather than

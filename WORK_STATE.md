@@ -1623,3 +1623,13 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **ASAR/실행 — NOT_TESTED:** 공급원에서 해당 선택 필드를 실제 제공하는지 실서비스로 확인하지 않았다. 최신 ASAR 생성, 실제 renderer, Electron 화면 캡처 및 재생은 검증하지 않았다.
 - **Patch 03 registry — unchanged:** 신규 운영 모듈을 추가하지 않았다. 기존 8개 운영 모듈 및 미게시 ASS Rust 후보는 그대로 두었다.
 - **Git/보호:** 이 기능 변경은 집중 검사 후 별도 단위로 게시한다. 나머지 기존 tracked 및 untracked 변경은 스테이징하지 않는다. 실제 설치본, 사용자 데이터, 백업 및 정식 산출물은 변경하지 않았다.
+
+## 2026-12-31 Patch 03 플레이어 편의 격리 후보 연결
+
+- **OP/ED 단축키 — PARTIAL (격리 후보 소스):** 기존 v0.5.68 플레이어의 고정 S 분기와 재생 설정 rail을 대상으로 독립 후보를 추가했다. 기본 S를 유지하고 미사용 문자 키만 선택하며 기존 플레이어 키(C/F/M/P/X/Z), modifier 조합, 입력 중 상태와 반복 이벤트를 거부한다. 설정 UI는 기존 재생 설정 패널에 추가되고 localStorage 한 항목만 사용한다. API 요청과 별도 플레이어 경로는 추가하지 않았다.
+- **한글 회차 제목 — PARTIAL (격리 후보 소스):** 공식 공통 `episodeTitle()` 연결점에서 공급원이 명시한 `title_korean`, `title_ko`, `korean_title`, `titleKo` 중 실제 한글 값을 우선 표시하도록 후보를 추가했다. 해당 값이 없으면 공식 회차 번호/제목 fallback을 유지하며 자동 번역이나 네트워크 요청은 추가하지 않았다. 현재 Re:Anime episode mapper가 전달하는 명시적 제목 필드와 맞춘다.
+- **생성 경계:** 두 모듈은 Patch 03 isolated-validation 후보 registry에서만 선택·합성하도록 연결했다. 운영 registry와 기존 운영 모듈은 수정하지 않았고 신규 후보는 installable 상태가 아니다. source registry 테스트는 11개 후보 수를 기대하지만 Rust 실행은 미검증이다.
+- **집중 검사 — PASS:** 신규 플레이어 편의 Node 검사 6/6, runtime 및 검사 파일 `node --check` 통과. DOM 흉내 검사는 설정 중복 방지, 기본 키, 키 저장, reserved/modifier 거부, 취소 및 초기화를 확인한다. 후보 `episodeTitle()` 함수 본문을 VM에서 실행해 네 제목 필드와 공식 fallback을 확인했다. scoped `git diff --check` 통과.
+- **Rust/ASAR/GUI — NOT_TESTED:** Rust 후보 변환과 anchor 단위 테스트, v0.5.68 개발 ASAR 생성, 선택별 ASAR 포함·제거, manager GUI, 실제 Electron 플레이어·회차 제목 화면은 검증하지 않았다. 기존 shared-target `.cargo-build-lock` 접근 거부를 재시도하지 않았다. 성능 수치는 측정하지 않았다.
+- **Patch 01/02:** 이번 변경에서 검색/분류 소스는 바꾸지 않았다. provider payload에서 명시된 한글 회차 제목이 renderer 공통 제목 표시에 도달하는 경로만 확인했다.
+- **Git/보호:** 이번 기능의 registry/renderer/test/상태 파일만 별도 게시 대상으로 검토한다. 보안 의존성 잠금 파일, ASS 후보 registry 변경, 빌드 스크립트, 미추적 workflow·companion·verification·vendor 파일은 변경하거나 포함하지 않는다. 실제 설치본·프로필·백업·v0.2.3 산출물은 건드리지 않았다.

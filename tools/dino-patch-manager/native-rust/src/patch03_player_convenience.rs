@@ -1,0 +1,367 @@
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+const OP_ED_MODULE_ID: &str = "dino.patch03.module.op-ed-skip-shortcut";
+const OP_ED_RUNTIME_PATH: &str = "src/dino-patch03-op-ed-shortcut.js";
+const OP_ED_PLAYER_PATH: &str = "src/player.js";
+const OP_ED_HTML_PATH: &str = "src/index.html";
+const OP_ED_OLD_BRANCH: &str = "  if (letter === 's') { const skip = $('#skipNow'); if (skip && !skip.classList.contains('hidden')) skip.click(); else toast('지금은 건너뛸 OP/ED 구간이 아니에요'); return; }";
+const OP_ED_NEW_BRANCH: &str = "  const dinoStoredSkipCode = localStorage.getItem('opEdSkipKey');\n  const dinoConfiguredSkipCode = /^Key[A-Z]$/.test(dinoStoredSkipCode || '') ? dinoStoredSkipCode : 'KeyS';\n  if (event.code === dinoConfiguredSkipCode && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !document.activeElement?.matches?.('button,input,select,textarea,[contenteditable=\"true\"]') && !playerSettingsOpen() && !event.isComposing) { event.preventDefault(); if (!event.repeat) { const skip = $('#skipNow'); if (skip && !skip.classList.contains('hidden')) skip.click(); else if (typeof toast === 'function') toast('지금은 건너뛸 OP/ED 구간이 아니에요'); } return; }";
+const OP_ED_SCRIPT_TAG: &str = "  <script src=\"player.js\"></script>";
+const OP_ED_SCRIPT_PATH: &str = "dino-patch03-op-ed-shortcut.js";
+const OP_ED_RUNTIME: &str = include_str!("../../../../patches/patch03/modules/op-ed-skip-shortcut.js");
+
+const KOREAN_EPISODE_MODULE_ID: &str = "dino.patch03.module.korean-episode-title-display";
+const KOREAN_EPISODE_APP_PATH: &str = "src/app.js";
+const KOREAN_EPISODE_TITLE_WITH_EXPLICIT_KOREAN: &str = r#"function episodeTitle(episode){const korean=[episode?.title_korean,episode?.title_ko,episode?.korean_title,episode?.titleKo].map(value=>String(value||'').trim()).find(value=>value&&/[가-힣]/u.test(value));if(korean)return korean;const name=String(episode?.name||episode?.number||'');return /\d$/.test(name)?name+'화':name}"#;
+
+fn old_episode_title_function() -> String {
+    r#"function episodeTitle(episode){const name=String(episode?.name||episode?.number||'');return /\d$/.test(name)?`${name}화`:name}"#.into()
+}
+
+fn host_anchor(text: &str, anchor: &str) -> String {
+    if text.contains("\r\n") {
+        anchor.replace('\n', "\r\n")
+    } else {
+        anchor.to_owned()
+    }
+}
+
+fn replace_unique(text: &str, anchor: &str, replacement: &str, label: &str) -> Result<String, String> {
+    let host_anchor = host_anchor(text, anchor);
+    if text.matches(host_anchor.as_str()).count() != 1 {
+        return Err(format!("{label}: 공식 연결점이 없거나 중복됐습니다."));
+    }
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let replacement = replacement.replace('\n', eol);
+    Ok(text.replacen(host_anchor.as_str(), &replacement, 1))
+}
+
+fn text_at<'a>(source: &'a ModuleArtifact, path: &str) -> Result<&'a str, String> {
+    source
+        .files
+        .get(path)
+        .ok_or_else(|| format!("공식 파일이 없습니다: {path}"))
+        .and_then(|bytes| std::str::from_utf8(bytes).map_err(|_| format!("{path}가 UTF-8이 아닙니다.")))
+}
+
+fn module_manifest(
+    id: &str,
+    title: &str,
+    order: u16,
+    target: &str,
+    purpose: &str,
+    changed_files: &[&str],
+    anchors: &[&str],
+    performance_evidence: &str,
+) -> ModuleManifest {
+    ModuleManifest {
+        id: id.into(),
+        title: title.into(),
+        revision: 1,
+        order,
+        dependencies: Vec::new(),
+        conflicts: Vec::new(),
+        required_anchors: anchors.iter().map(|anchor| (*anchor).into()).collect(),
+        review: ModuleReview {
+            discovery_sources: vec![ModuleDiscoverySource::UserRequest],
+            discovery_reference: "WORK_STATE.md".into(),
+            target: target.into(),
+            purpose: purpose.into(),
+            reproduction_conditions: vec![
+                "공식 v0.5.68 고정 원본에서 명시한 연결점이 각각 한 번만 존재해야 합니다.".into(),
+            ],
+            changed_files: changed_files.iter().map(|path| (*path).into()).collect(),
+            applicability_conditions: vec![
+                "공식 소스의 UTF-8 파일과 검토된 anchor가 정확히 일치해야 합니다.".into(),
+                "anchor가 바뀌거나 중복된 구조에서는 적용을 거부합니다.".into(),
+            ],
+            performance_evidence: vec![performance_evidence.into()],
+            pre_verification: vec![
+                "공식 원본의 변경 파일 범위와 anchor 개수를 먼저 확인합니다.".into(),
+            ],
+            post_verification: vec![
+                "선택 모듈의 산출물만 포함하고 verify가 생성 내용을 확인합니다.".into(),
+                "모듈을 선택하지 않은 산출물에는 해당 런타임 파일이 없어야 합니다.".into(),
+            ],
+            official_resolution_criteria: vec![
+                "공식 원본이 같은 사용자 기능을 제공하고 해당 기능의 구조 및 수용 조건을 통과하면 그 모듈만 적용에서 제외합니다.".into(),
+            ],
+            removal_restore_conditions: vec![
+                "공통 트랜잭션이 공식 원본에서 재생성하고 해당 모듈의 파일 경로만 ledger에서 제거합니다.".into(),
+            ],
+        },
+    }
+}
+
+struct OpEdSkipShortcutModule {
+    manifest: ModuleManifest,
+}
+
+impl OpEdSkipShortcutModule {
+    fn new() -> Self {
+        Self {
+            manifest: module_manifest(
+                OP_ED_MODULE_ID,
+                "OP/ED 단축키 설정",
+                90,
+                "공식 player.js의 OP/ED 건너뛰기와 플레이어 재생 설정",
+                "기본 S 동작을 유지하면서 사용자가 겹치지 않는 문자 키를 지정하고 플레이어 설정에서 바꿀 수 있게 합니다. 기존 OP/ED 감지와 skipNow 동작은 그대로 사용합니다.",
+                &[OP_ED_PLAYER_PATH, OP_ED_HTML_PATH, OP_ED_RUNTIME_PATH],
+                &[
+                    "src/player.js:hard-coded-op-ed-skip",
+                    "src/index.html:player-seek-settings-row",
+                    "src/index.html:player-script-tail",
+                ],
+                "추가 API 요청이나 영상 작업은 없습니다. 저장하는 설정은 localStorage의 단일 키이며 CPU·RAM 변화는 실제 Electron에서 측정하지 않았습니다.",
+            ),
+        }
+    }
+
+    fn counts(&self, source: &ModuleArtifact) -> BTreeMap<String, usize> {
+        let player = source.files.get(OP_ED_PLAYER_PATH).and_then(|bytes| std::str::from_utf8(bytes).ok());
+        let html = source.files.get(OP_ED_HTML_PATH).and_then(|bytes| std::str::from_utf8(bytes).ok());
+        BTreeMap::from([
+            (self.manifest.required_anchors[0].clone(), player.map_or(0, |text| text.matches(OP_ED_OLD_BRANCH).count())),
+            (self.manifest.required_anchors[1].clone(), html.map_or(0, |text| text.matches("id=\"psSeekSteps\"").count())),
+            (self.manifest.required_anchors[2].clone(), html.map_or(0, |text| text.matches(OP_ED_SCRIPT_TAG).count())),
+        ])
+    }
+
+    fn module_output_present(&self, source: &ModuleArtifact) -> bool {
+        let Some(player) = source.files.get(OP_ED_PLAYER_PATH).and_then(|bytes| std::str::from_utf8(bytes).ok()) else {
+            return false;
+        };
+        let Some(html) = source.files.get(OP_ED_HTML_PATH).and_then(|bytes| std::str::from_utf8(bytes).ok()) else {
+            return false;
+        };
+        player.matches("dinoConfiguredSkipCode").count() == 2
+            && html.matches(&format!("src=\"{OP_ED_SCRIPT_PATH}\"")).count() == 1
+            && source.files.get(OP_ED_RUNTIME_PATH).is_some_and(|bytes| bytes.as_slice() == OP_ED_RUNTIME.as_bytes())
+    }
+}
+
+impl PatchModule for OpEdSkipShortcutModule {
+    fn manifest(&self) -> &ModuleManifest {
+        &self.manifest
+    }
+
+    fn file_scope(&self) -> Vec<String> {
+        self.manifest.review.changed_files.clone()
+    }
+
+    fn composable_file_scope(&self) -> Vec<String> {
+        vec![OP_ED_HTML_PATH.into()]
+    }
+
+    fn inspect_source(&self, source: &ModuleArtifact) -> ModuleEvidence {
+        let counts = self.counts(source);
+        let anchors_match = counts.values().all(|count| *count == 1);
+        let solved = self.module_output_present(source);
+        ModuleEvidence {
+            issue_reproduced: anchors_match && !solved,
+            source_structure_inspected: true,
+            official_solution_structure_matches: solved,
+            official_solution_acceptance_passed: solved,
+            anchor_occurrences: counts,
+            ..ModuleEvidence::default()
+        }
+    }
+
+    fn preview(&self, source: &ModuleArtifact) -> Result<ModuleArtifact, String> {
+        if !self.inspect_source(source).issue_reproduced {
+            return Err("공식 OP/ED 처리 또는 플레이어 설정 구조가 검토한 v0.5.68 anchor와 일치하지 않습니다.".into());
+        }
+        if source.files.contains_key(OP_ED_RUNTIME_PATH) {
+            return Err("OP/ED 런타임 경로가 공식 원본에 이미 있습니다.".into());
+        }
+        let player = text_at(source, OP_ED_PLAYER_PATH)?;
+        let player = replace_unique(player, OP_ED_OLD_BRANCH, OP_ED_NEW_BRANCH, "OP/ED key handler")?;
+        let html = text_at(source, OP_ED_HTML_PATH)?;
+        if html.matches("id=\"psSeekSteps\"").count() != 1 {
+            return Err("플레이어 설정의 탐색 간격 영역이 없거나 중복됐습니다.".into());
+        }
+        let eol = if html.contains("\r\n") { "\r\n" } else { "\n" };
+        let script = format!("{OP_ED_SCRIPT_TAG}{eol}  <script src=\"{OP_ED_SCRIPT_PATH}\"></script>");
+        let html = replace_unique(html, OP_ED_SCRIPT_TAG, &script, "player.js script order")?;
+        let mut candidate = source.clone();
+        candidate.files.insert(OP_ED_PLAYER_PATH.into(), player.into_bytes());
+        candidate.files.insert(OP_ED_HTML_PATH.into(), html.into_bytes());
+        candidate.files.insert(OP_ED_RUNTIME_PATH.into(), OP_ED_RUNTIME.as_bytes().to_vec());
+        Ok(candidate)
+    }
+
+    fn verify(&self, candidate: &ModuleArtifact) -> Result<(), String> {
+        let player = text_at(candidate, OP_ED_PLAYER_PATH)?;
+        let html = text_at(candidate, OP_ED_HTML_PATH)?;
+        if player.matches("dinoConfiguredSkipCode").count() != 2
+            || player.contains(OP_ED_OLD_BRANCH)
+            || html.matches(&format!("src=\"{OP_ED_SCRIPT_PATH}\"")).count() != 1
+            || candidate.files.get(OP_ED_RUNTIME_PATH).map_or(true, |bytes| bytes.as_slice() != OP_ED_RUNTIME.as_bytes())
+            || !OP_ED_RUNTIME.contains("dinoOpEdShortcutRow")
+        {
+            return Err("OP/ED 단축키 생성 결과 또는 설정 UI 연결이 예상과 다릅니다.".into());
+        }
+        Ok(())
+    }
+}
+
+struct KoreanEpisodeTitleModule {
+    manifest: ModuleManifest,
+}
+
+impl KoreanEpisodeTitleModule {
+    fn new() -> Self {
+        Self {
+            manifest: module_manifest(
+                KOREAN_EPISODE_MODULE_ID,
+                "명시된 한글 회차 제목 표시",
+                91,
+                "공식 app.js의 공통 episodeTitle() 표시 함수",
+                "공급원이 title_korean, title_ko, korean_title 또는 titleKo로 명시적으로 제공한 한글 회차 제목을 우선 표시하고, 값이 없으면 공식 회차 번호 및 제목 표시를 그대로 사용합니다. 자동 번역이나 네트워크 요청은 추가하지 않습니다.",
+                &[KOREAN_EPISODE_APP_PATH],
+                &["src/app.js:episode-title-display"],
+                "기존 episodeTitle() 호출에서 문자열 후보를 한 번 확인합니다. 새 네트워크·디스크 요청이나 별도 캐시는 없습니다. Electron 렌더링 성능은 측정하지 않았습니다.",
+            ),
+        }
+    }
+
+    fn title_function(&self, source: &ModuleArtifact) -> Option<String> {
+        let app = source.files.get(KOREAN_EPISODE_APP_PATH).and_then(|bytes| std::str::from_utf8(bytes).ok())?;
+        let start = app.find("function episodeTitle(episode){")?;
+        let tail = &app[start..];
+        let end = tail.find('\n').unwrap_or(tail.len());
+        Some(tail[..end].trim_end_matches('\r').to_owned())
+    }
+}
+
+impl PatchModule for KoreanEpisodeTitleModule {
+    fn manifest(&self) -> &ModuleManifest {
+        &self.manifest
+    }
+
+    fn file_scope(&self) -> Vec<String> {
+        self.manifest.review.changed_files.clone()
+    }
+
+    fn composable_file_scope(&self) -> Vec<String> {
+        vec![KOREAN_EPISODE_APP_PATH.into()]
+    }
+
+    fn inspect_source(&self, source: &ModuleArtifact) -> ModuleEvidence {
+        let function = self.title_function(source);
+        let old_title = old_episode_title_function();
+        let old_count = source.files.get(KOREAN_EPISODE_APP_PATH)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .map_or(0, |text| text.matches(old_title.as_str()).count());
+        let solved = function.as_deref().is_some_and(|value| value == KOREAN_EPISODE_TITLE_WITH_EXPLICIT_KOREAN);
+        let mut evidence = ModuleEvidence {
+            source_structure_inspected: true,
+            issue_reproduced: old_count == 1 && !solved,
+            official_solution_structure_matches: solved,
+            official_solution_acceptance_passed: solved,
+            ..ModuleEvidence::default()
+        };
+        evidence.anchor_occurrences.insert(self.manifest.required_anchors[0].clone(), old_count);
+        evidence
+    }
+
+    fn preview(&self, source: &ModuleArtifact) -> Result<ModuleArtifact, String> {
+        if !self.inspect_source(source).issue_reproduced {
+            return Err("공식 episodeTitle() 연결점이 검토된 v0.5.68 구조와 일치하지 않습니다.".into());
+        }
+        let app = text_at(source, KOREAN_EPISODE_APP_PATH)?;
+        let old_title = old_episode_title_function();
+        let app = replace_unique(app, &old_title, KOREAN_EPISODE_TITLE_WITH_EXPLICIT_KOREAN, "episodeTitle()")?;
+        let mut candidate = source.clone();
+        candidate.files.insert(KOREAN_EPISODE_APP_PATH.into(), app.into_bytes());
+        Ok(candidate)
+    }
+
+    fn verify(&self, candidate: &ModuleArtifact) -> Result<(), String> {
+        if self.title_function(candidate).as_deref() != Some(KOREAN_EPISODE_TITLE_WITH_EXPLICIT_KOREAN) {
+            return Err("한글 회차 제목 우선 표시와 공식 fallback이 생성 결과에 없습니다.".into());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn isolated_validation_modules() -> Vec<&'static dyn PatchModule> {
+    static OP_ED: std::sync::LazyLock<OpEdSkipShortcutModule> =
+        std::sync::LazyLock::new(OpEdSkipShortcutModule::new);
+    static KOREAN_EPISODE_TITLE: std::sync::LazyLock<KoreanEpisodeTitleModule> =
+        std::sync::LazyLock::new(KoreanEpisodeTitleModule::new);
+    vec![&*OP_ED, &*KOREAN_EPISODE_TITLE]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source() -> ModuleArtifact {
+        let mut app = old_episode_title_function();
+        app.push('\n');
+        ModuleArtifact {
+            files: BTreeMap::from([
+                (OP_ED_PLAYER_PATH.into(), format!("function handlePlayerKey(event) {{\n{OP_ED_OLD_BRANCH}\n}}").into_bytes()),
+                (OP_ED_HTML_PATH.into(), "<div id=\"playerSettings\"><div data-ps-pane=\"play\"><div class=\"ps-row\"><div id=\"psSeekSteps\"></div></div></div></div>\n  <script src=\"player.js\"></script>\n".as_bytes().to_vec()),
+                (KOREAN_EPISODE_APP_PATH.into(), app.into_bytes()),
+            ]),
+        }
+    }
+
+    fn registry() -> ModuleRegistry<'static> {
+        ModuleRegistry::new_isolated_validation_candidates(isolated_validation_modules())
+            .expect("player convenience modules should be independently selectable")
+    }
+
+    #[test]
+    fn player_convenience_modules_are_separate_candidates_and_transform_only_selected_files() {
+        let registry = registry();
+        assert_eq!(registry.module_count(), 2);
+        assert_eq!(registry.status_json()["status"], "VALIDATION_CANDIDATES_ONLY");
+        let op_ed = OP_ED_MODULE_ID.to_owned();
+        let korean_title = KOREAN_EPISODE_MODULE_ID.to_owned();
+
+        let op_ed_only = registry.prepare(&source(), &BTreeSet::from([op_ed.clone()]), &BTreeMap::new(), None)
+            .expect("OP/ED candidate should apply by itself");
+        assert!(op_ed_only.artifact.files.contains_key(OP_ED_RUNTIME_PATH));
+        assert!(!std::str::from_utf8(&op_ed_only.artifact.files[KOREAN_EPISODE_APP_PATH]).unwrap().contains("episode?.title_korean"));
+
+        let korean_only = registry.prepare(&source(), &BTreeSet::from([korean_title.clone()]), &BTreeMap::new(), None)
+            .expect("Korean episode title candidate should apply by itself");
+        assert!(!korean_only.artifact.files.contains_key(OP_ED_RUNTIME_PATH));
+        assert!(std::str::from_utf8(&korean_only.artifact.files[KOREAN_EPISODE_APP_PATH]).unwrap().contains("episode?.title_korean"));
+
+        let combined = registry.prepare(&source(), &BTreeSet::from([op_ed, korean_title]), &BTreeMap::new(), None)
+            .expect("both convenience candidates should compose");
+        assert!(combined.artifact.files.contains_key(OP_ED_RUNTIME_PATH));
+        registry.modules.values().for_each(|module| module.verify(&combined.artifact).expect("selected module output must verify"));
+    }
+
+    #[test]
+    fn unknown_or_duplicated_host_anchors_are_rejected_without_partial_output() {
+        let registry = registry();
+        let module = registry.modules.get(OP_ED_MODULE_ID).unwrap();
+        let selection = BTreeSet::from([OP_ED_MODULE_ID.to_owned()]);
+        let mut unknown = source();
+        unknown.files.insert(OP_ED_PLAYER_PATH.into(), b"function handlePlayerKey(event) { /* upstream rewrite */ }".to_vec());
+        assert!(registry.prepare(&unknown, &selection, &BTreeMap::new(), None).is_err());
+
+        let mut duplicated = source();
+        duplicated.files.get_mut(OP_ED_HTML_PATH).unwrap().extend_from_slice(source().files[OP_ED_HTML_PATH].as_slice());
+        assert!(module.preview(&duplicated).is_err());
+        assert!(!duplicated.files.contains_key(OP_ED_RUNTIME_PATH));
+    }
+
+    #[test]
+    fn official_source_that_already_has_exact_feature_is_reported_as_solved() {
+        let registry = registry();
+        let selection = BTreeSet::from([OP_ED_MODULE_ID.to_owned(), KOREAN_EPISODE_MODULE_ID.to_owned()]);
+        let prepared = registry.prepare(&source(), &selection, &BTreeMap::new(), None).unwrap();
+        let op_ed = registry.modules.get(OP_ED_MODULE_ID).unwrap().inspect_source(&prepared.artifact);
+        let korean = registry.modules.get(KOREAN_EPISODE_MODULE_ID).unwrap().inspect_source(&prepared.artifact);
+        assert_eq!(inspect_module(registry.modules[OP_ED_MODULE_ID].manifest(), &op_ed), ModuleStatus::OfficiallySolved);
+        assert_eq!(inspect_module(registry.modules[KOREAN_EPISODE_MODULE_ID].manifest(), &korean), ModuleStatus::OfficiallySolved);
+    }
+}

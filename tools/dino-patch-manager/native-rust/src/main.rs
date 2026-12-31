@@ -502,7 +502,7 @@ mod tests {
             &registry,
         );
         assert_eq!(status["requestModules"]["status"], "VALIDATION_CANDIDATES_ONLY");
-        assert_eq!(status["requestModules"]["registeredModuleCount"], 4);
+        assert_eq!(status["requestModules"]["registeredModuleCount"], 11);
         assert_eq!(status["requestModules"]["newInstallEnabled"], false);
         assert_eq!(status["requestModules"]["managerModuleSelectionAvailable"], false);
         assert_eq!(status["requestModuleCliSelectionAvailable"], false);
