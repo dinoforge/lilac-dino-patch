@@ -1028,6 +1028,8 @@ impl Default for ModuleRegistry<'_> {
 /// remain handled by the separate compatibility path.
 pub fn production_registry() -> ModuleRegistry<'static> {
     requested_label_candidates::production_requested_module_registry()
+        .with_additional_modules(player_convenience::production_modules())
+        .expect("verified Patch 03 player convenience manifests must be valid")
 }
 
 #[path = "patch03_registry_candidates.rs"]
@@ -1685,9 +1687,9 @@ mod tests {
     }
 
     #[test]
-    fn production_registry_contains_the_eight_checked_requests() {
+    fn production_registry_contains_verified_requested_modules() {
         let registry = production_registry();
-        assert_eq!(registry.module_count(), 8);
+        assert_eq!(registry.module_count(), 10);
         assert_eq!(registry.status_label(), "03 검증 모듈 등록됨 · 설치 상태 검사 필요");
         assert_eq!(registry.status_json()["status"], "VERIFIED_FIX_MODULES_REGISTERED");
         assert_eq!(
@@ -1704,8 +1706,10 @@ mod tests {
             "dino.patch03.module.related-works-navigation".into(),
             "dino.patch03.module.weekly-schedule-sort".into(),
             "dino.patch03.module.episode-korean-subtitle-availability".into(),
+            "dino.patch03.module.op-ed-skip-shortcut".into(),
+            "dino.patch03.module.korean-episode-title-display".into(),
         ]));
-        assert_eq!(registry.status_json()["registeredModules"].as_array().unwrap().len(), 8);
+        assert_eq!(registry.status_json()["registeredModules"].as_array().unwrap().len(), 10);
         assert_eq!(registry.status_json()["newInstallEnabled"], true);
         assert_eq!(registry.status_json()["newInstallPolicy"], "STRUCTURE_AND_MODULE_LEDGER_CHECKED");
         assert_eq!(registry.status_json()["sharedTransactionPathImplemented"], true);

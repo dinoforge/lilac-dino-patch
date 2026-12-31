@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const OP_ED_MODULE_ID: &str = "dino.patch03.module.op-ed-skip-shortcut";
 const OP_ED_RUNTIME_PATH: &str = "src/dino-patch03-op-ed-shortcut.js";
@@ -287,6 +287,14 @@ impl PatchModule for KoreanEpisodeTitleModule {
 }
 
 pub(crate) fn isolated_validation_modules() -> Vec<&'static dyn PatchModule> {
+    verified_modules()
+}
+
+pub(crate) fn production_modules() -> Vec<&'static dyn PatchModule> {
+    verified_modules()
+}
+
+fn verified_modules() -> Vec<&'static dyn PatchModule> {
     static OP_ED: std::sync::LazyLock<OpEdSkipShortcutModule> =
         std::sync::LazyLock::new(OpEdSkipShortcutModule::new);
     static KOREAN_EPISODE_TITLE: std::sync::LazyLock<KoreanEpisodeTitleModule> =
@@ -297,6 +305,7 @@ pub(crate) fn isolated_validation_modules() -> Vec<&'static dyn PatchModule> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     fn source() -> ModuleArtifact {
         let mut app = old_episode_title_function();
@@ -313,6 +322,18 @@ mod tests {
     fn registry() -> ModuleRegistry<'static> {
         ModuleRegistry::new_isolated_validation_candidates(isolated_validation_modules())
             .expect("player convenience modules should be independently selectable")
+    }
+
+    #[test]
+    fn verified_player_convenience_modules_are_registered_for_production() {
+        let registry = production_registry();
+        let ids = registry.registered_ids();
+        assert_eq!(registry.module_count(), 10);
+        assert!(ids.contains(OP_ED_MODULE_ID));
+        assert!(ids.contains(KOREAN_EPISODE_MODULE_ID));
+        assert!(!ids.contains("dino.patch03.module.ass-plain-dialogue-user-style"));
+        assert_eq!(registry.status_json()["newInstallEnabled"], true);
+        assert_eq!(registry.status_json()["managerModuleSelectionAvailable"], true);
     }
 
     #[test]

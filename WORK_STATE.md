@@ -1749,3 +1749,14 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **ASAR/복원 — PARTIAL:** 새 ASAR는 만들지 않았다. 실제 Electron 검사는 코드 수정 전 생성된 11개 모듈 ASAR를 사용했다. 공통 manager CLI로 격리 적용을 제거했으며 종료 상태 `UNPATCHED`, manager 종료 코드 0, 복원된 `app.asar` SHA는 공식 원본 `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2`와 일치했다. 앱은 CDP 정상 종료 후 격리 앱 경로 프로세스 0개였다. 새 source fix를 패키지에 반영하려면 기존 Rust manager를 다시 빌드하고 해당 합성을 해야 한다. 이전 shared Cargo target 잠금 접근 거부를 반복하지 않았다.
 - **프로필/관리자 — PARTIAL:** manager CLI 실행은 프로세스 전용 격리 환경을 사용했다. 통합 실행 스크립트의 즉시 환경 비교는 false를 반환했으나, 같은 APPDATA/LOCALAPPDATA/USERPROFILE/HOME/TEMP/XDG 변수 설정의 별도 round-trip 검사는 통과했고 환경 변경은 실행 셸 프로세스 범위에 한정됐다. 첫 비교의 불일치 원인은 확정하지 못했다. 과거 E2E의 실제 사용자 APPDATA 일시 쓰기 여부도 계속 미확정이다. Manager GUI는 Electron 앱 의존성이 설치되어 있지 않아 실행하지 않았고, 의존성을 다운로드하지 않았다.
 - **Git/보호:** 기존 unrelated 변경 11개와 미게시 ASS Rust 후보를 보존했다. 실제 설치본, 기존 백업, 사용자 프로필, 정식 패키지 및 v0.2.3 산출물은 변경하지 않았다. 신규 제품 변경은 weekly sort 모듈·집중 회귀 및 이 상태 기록만이다.
+
+## 2027-01-01 v0.5.68 누적 생성·Manager 및 모듈 등록
+
+- **Cargo/Manager 빌드 — PASS:** 표준 `Invoke-DevHeavyBuild`와 `Invoke-RustDevBuild`를 사용해 공용 MSVC target에서 `CARGO_INCREMENTAL=0`으로 `dino-native-manager` GUI 개발 빌드를 완료했다. 별도 target, lock 삭제, 권한 변경은 없었다. 기존 dead-code 경고 94개는 남아 있다.
+- **Patch 03 — 제품 연결:** 검증된 기존 운영 모듈 8개에 OP/ED 단축키와 명시된 한국어 회차 제목 표시를 추가해 운영 registry를 10개로 확장했다. ASS 일반 대사 스타일은 계속 미등록 후보로 둔다. Registry 집중 테스트 23개 통과·1개 의도적 skip, Manager 등록 수 회귀 1/1 통과. 이전 11개 후보의 격리 apply·전환·복원 결과는 모듈 변환 코드가 동일해 재사용한다.
+- **생성 결과 — PARTIAL:** 고정 v0.5.68 원본 SHA `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2`에서 01+02 프리뷰를 생성하고 격리 앱에 적용했다. 적용 ASAR SHA `14FA455B15FBF4AC44EF48024752A746FA342551512B5523477734BA3EC25FAA`. 별도 Patch 03 후보 프리뷰 SHA `521CB5520159F8E273E04CD6192869EE86402412D742FDA04F9354DB26920FFB`는 10개 모듈을 담지만 `installable=false`, `registered=false`다. 누적 01+02+03 생성은 공식 v0.5.65 Flix proxy 지문 불일치에서 안전하게 차단됐다.
+- **격리 복원 — PASS:** 공통 Manager `uninstall`으로 01+02 적용을 제거했고 결과 상태 `UNPATCHED`, 최종 ASAR SHA는 공식 원본과 일치했다. 첫 read-only 복원 시도는 다른 격리 프로필을 사용해 ledger 미발견으로 차단됐고, 올바른 검증 프로필에서 같은 안전 트랜잭션으로 복원했다. 우회나 직접 덮어쓰기는 없었다.
+- **Patch 02 — 실제 renderer 로컬 검증:** 서비스 요청 없이 합성 로컬 작품으로 명시 장르 자동확정, 모호한 항목의 수동 제외, 수동 포함, 복합 필터, 2건 재확인 대기열 및 현재 페이지 2건 선택을 확인했다. AniList 실서비스 분류는 검증하지 않았다. Patch 01 검색·상세 실서비스 확인은 변경 입력이 그대로인 기존 24결과/12회차 증거를 재사용했다.
+- **Manager GUI — PARTIAL:** 일반 GUI 빌드를 격리 프로필과 격리 v0.5.68 경로로 최소 실행했다. 창 제목 및 창 핸들을 확인하고 정상 종료했으며 UI 설정은 task-temp 프로필에만 저장됐다. 화면 구성의 시각 캡처는 하지 않았다. updater 설치 표식이 현재 개발 EXE와 맞지 않아 업데이트 확인은 시작 전에 차단됐으며 실제 updater 교체·복구는 검증하지 않았다.
+- **환경·성능:** 이번 실행에서 APPDATA/LOCALAPPDATA/USERPROFILE/HOME/TEMP 및 XDG 경로는 격리 프로필을 사용했고 프로세스 환경은 종료 때 복원했다. 이전 환경 비교 false의 원인은 미확정이며 과거 사용자 APPDATA의 일시 쓰기 여부도 미확정이다. 신규 실제 성능 수치는 측정하지 않았다.
+- **Git/보호:** 실제 설치본, 사용자 데이터, 기존 백업 및 v0.2.3 산출물은 변경하지 않았다. 기존 ASS 수정·의존성 lock·빌드 파일·미추적 자료는 이 작업 커밋 대상에서 제외하고 보존한다.
