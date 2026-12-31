@@ -128,7 +128,7 @@ function downloadIcon(type='download'){const paths={download:'<path d="M12 3v11m
 function updateLibraryButton(button,isSaved,withLabel=true){if(!button)return;button.classList.toggle('saved',isSaved);button.innerHTML=`${heartIcon()}${withLabel?'<span>내 목록</span>':''}`;button.setAttribute('aria-label',isSaved?'내 목록에서 삭제':'내 목록에 추가')}
 // Cards shown outside the home lists (related works, schedule, filters) must still open.
 const knownAnime=new Map();
-const searchGroupsByKey=new Map();
+const searchGroupsByKey=new Map();let renderedIntegratedSearchGroups=null;
 let currentSearchGroups=[],currentSearchStatuses=[],currentSearchFilter='all',currentSearchQuery='';
 let activeIntegratedSearchController=null;
 function invalidateIntegratedSearch(){const status=$('#searchStatus'),wasBusy=status?.getAttribute?.('aria-busy')==='true';activeIntegratedSearchController?.abort();activeIntegratedSearchController=null;doSearch.token=(doSearch.token||0)+1;if(wasBusy)setIntegratedSearchStatus('검색이 취소되었습니다.','idle',false)}
@@ -1744,7 +1744,7 @@ const episodeSubtitleAvailability=window.LilacEpisodeSubtitleAvailability?.creat
 });
 let episodeAvailabilityOwnerSequence=0;
 const episodeAvailabilityOwners=new Set();
-$('#detailDialog').addEventListener('close',()=>{for(const owner of episodeAvailabilityOwners)episodeSubtitleAvailability?.cancelOwner(owner);episodeAvailabilityOwners.clear()});
+$('#detailDialog').addEventListener('close',()=>{for(const owner of episodeAvailabilityOwners)episodeSubtitleAvailability?.cancelOwner(owner);episodeAvailabilityOwners.clear();if($('.view.active')?.id==='searchView')renderIntegratedSearchCards()});
 function episodeSubtitleIdentity(anime,ep){
   const provider=String(ep?.provider||anime?.provider||''),workId=String(anime?.id??anime?.mal_id??anime?.anilistId??''),number=Number(ep?.number??ep?.episode??0);
   const ref=String(ep?.url||ep?.id||ep?.token||episodeRef(ep)||number).slice(0,240),season=String(ep?.season??anime?.season??'').slice(0,32);
@@ -2109,6 +2109,7 @@ function detailGroupForOpen(id,groupKey=''){
 async function openDetail(id,{groupKey='',sourceId='',rememberSource=false}={}) {
   cancelPendingPlaybackLookups();
   const group=detailGroupForOpen(id,groupKey);
+  renderedIntegratedSearchGroups=null;
   const savedPreference=group?readWorkSourcePreference(group):null,requestedSourceId=sourceId||savedPreference?.sourceId||'',groupSource=group?LilacIntegratedSearch.chooseSource(group,{provider:sourceId?'all':currentSearchFilter,preferredProvider:state.source,sourceId:requestedSourceId,preferredSourceProvider:sourceId?'':savedPreference?.provider}):null;
   if(group&&!groupSource){toast('이 검색 결과에서 선택할 수 있는 공급원을 찾지 못했습니다.');return;}
   const savedProviderUnavailable=Boolean(savedPreference&&!group.sourceSearchPending&&!group.sourceItems?.some(item=>item.provider===savedPreference.provider));
@@ -2193,7 +2194,9 @@ async function playLatestEpisode(anime){
 
 function renderIntegratedSearchCards(){
   const groups=LilacIntegratedSearch.filterGroups(currentSearchGroups,currentSearchFilter);
-  renderCards('#searchGrid',groups);
+  const grid=$('#searchGrid');
+  if(renderedIntegratedSearchGroups!==currentSearchGroups){grid.replaceChildren(...currentSearchGroups.map(card));renderedIntegratedSearchGroups=currentSearchGroups}
+  const visible=new Set(groups);currentSearchGroups.forEach((group,index)=>{const node=grid.children[index];if(node)node.hidden=!visible.has(group)});
   renderIntegratedSearchEmpty(groups);
 }
 function renderIntegratedSearchEmpty(groups){

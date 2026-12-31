@@ -1100,6 +1100,45 @@ test('search UI loads the grouping model before app code and routes source chang
   assert.match(appSource, /function showHomeList\(list,label\)\{invalidateIntegratedSearch\(\);switchView\('search'\);hideIntegratedSearchFilters\(\);\$\('#filterBar'\)\.classList\.toggle\('hidden',state\.source!=='linkkf'\)/);
 });
 
+test('switching integrated provider filters reuses card nodes until the result groups change', () => {
+  if (!rendererOwnsIntegratedSearch) return;
+  const start = appSource.indexOf('function renderIntegratedSearchCards()');
+  const end = appSource.indexOf('\nfunction renderIntegratedSearchEmpty', start);
+  assert.ok(start >= 0 && end > start, 'Missing integrated search card renderer');
+  const groupA = { groupKey: 'a', sourceItems: [{ provider: 'reanime' }] };
+  const groupB = { groupKey: 'b', sourceItems: [{ provider: 'miruro' }] };
+  const grid = { children: [], replaceChildren(...items) { this.children = items; } };
+  let created = 0, lastEmptyGroups = null;
+  const context = vm.createContext({
+    currentSearchGroups: [groupA, groupB], currentSearchFilter: 'all', renderedIntegratedSearchGroups: null,
+    LilacIntegratedSearch: { filterGroups },
+    $: selector => selector === '#searchGrid' ? grid : null,
+    card: item => { created++; return { item, hidden: false }; },
+    renderIntegratedSearchEmpty: groups => { lastEmptyGroups = groups; }
+  });
+  vm.runInContext(`${appSource.slice(start, end)}\nthis.renderCards = renderIntegratedSearchCards;`, context);
+
+  context.renderCards();
+  const nodes = [...grid.children];
+  assert.equal(created, 2);
+  context.currentSearchFilter = 'reanime';
+  context.renderCards();
+  assert.equal(created, 2, 'provider filter changes must not recreate cards or their event handlers');
+  assert.equal(grid.children[0], nodes[0]);
+  assert.equal(grid.children[1], nodes[1]);
+  assert.equal(nodes[0].hidden, false);
+  assert.equal(nodes[1].hidden, true);
+  assert.equal(lastEmptyGroups.length, 1);
+
+  context.currentSearchFilter = 'all';
+  context.renderCards();
+  assert.equal(nodes.every(node => !node.hidden), true, 'resetting to all restores the existing cards');
+  context.currentSearchGroups = [{ groupKey: 'c', sourceItems: [{ provider: 'animenosub' }] }];
+  context.renderCards();
+  assert.equal(created, 3, 'a new result group list replaces the previous card set');
+  assert.equal(grid.children.length, 1);
+});
+
 
 test('Dino work index behaves like the original local Korean title cache without mutating source settings', () => {
   const {createWorkIndex,WORK_INDEX_KEY}=integratedSearch;

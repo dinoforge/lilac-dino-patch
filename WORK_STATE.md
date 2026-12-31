@@ -1634,6 +1634,13 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Patch 01/02:** 이번 변경에서 검색/분류 소스는 바꾸지 않았다. provider payload에서 명시된 한글 회차 제목이 renderer 공통 제목 표시에 도달하는 경로만 확인했다.
 - **Git/보호:** 이번 기능의 registry/renderer/test/상태 파일만 별도 게시 대상으로 검토한다. 보안 의존성 잠금 파일, ASS 후보 registry 변경, 빌드 스크립트, 미추적 workflow·companion·verification·vendor 파일은 변경하거나 포함하지 않는다. 실제 설치본·프로필·백업·v0.2.3 산출물은 건드리지 않았다.
 
+## 2026-12-31 통합 검색 공급원 필터 카드 재사용
+
+- **Patch 01 — COMPLETE (renderer source):** 공급원 필터 전환마다 검색 결과 전체 카드와 이벤트 핸들러를 다시 만들지 않고, 같은 결과 묶음에서는 카드 노드를 유지하며 `hidden`만 갱신한다. 새 검색 결과는 전체 교체하고 상세 화면에서 돌아올 때는 공급원 연결 갱신을 반영해 재구성한다.
+- **집중 검사 — PASS:** 신규 `switching integrated provider filters` 회귀 1/1, `node --check src/app.js`, `node --check tests/integrated-search.test.cjs`, 대상 diff 검사 통과. 실제 Electron 성능 수치는 측정하지 않았다.
+- **Patch 02/03 및 통합 — NOT_CHANGED / NOT_TESTED:** 이 변경은 통합 검색 renderer에만 적용했다. Adult Catalog 로직, Patch 03 registry, 최신 ASAR 생성과 실제 화면 검증은 변경하거나 수행하지 않았다.
+- **보호:** 미게시 ASS Rust 후보 및 기존 무관 변경을 보존했다. Cargo 환경 진단은 반복하지 않았다.
+
 ## 2026-12-31 상세 회차 제목 및 긴 제목 표시
 
 - **제품 수정 — COMPLETE (source):** 상세 회차 행이 일반 원제 `ep.title`을 직접 우선해 `title_korean`을 무시하던 결함을 고쳤다. 이제 상세 행과 플레이어가 같은 한국어 우선 제목 resolver를 사용하고, 한국어 제목이 없으면 공급원 제목과 회차 번호 fallback을 유지한다.
