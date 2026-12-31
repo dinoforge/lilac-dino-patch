@@ -1930,7 +1930,11 @@
     // Opening a detail from search leaves the result flow. Prevent any older
     // aggregate from repainting the list while a source or episode is open.
     if (inIntegratedSearch) cancelIntegratedSearch();
-    const initialGroup = isIntegrated ? (detailGroupsBySourceId.get(String(id))
+    const requestedGroupKey = String(options?.groupKey || '');
+    const requestedGroup = requestedGroupKey ? resultGroups.find(group =>
+      group?.groupKey === requestedGroupKey
+      && (group.sourceItems || []).some(item => String(item?.mal_id ?? item?.id ?? '') === String(id))) : null;
+    const initialGroup = isIntegrated ? (requestedGroup || detailGroupsBySourceId.get(String(id))
       || (inIntegratedSearch ? groupBySourceId.get(String(id)) : null)) : null;
     const anchor = initialKnownSource(id, initialGroup);
     const stored = isIntegrated && isDinoProvider(anchor) ? await sqlite.ensure(anchor) : null;

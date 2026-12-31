@@ -1695,3 +1695,9 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **생성 연결 — 소스:** 변경된 bridge SHA pin을 갱신했다. `manifest` 계약 검사가 입력 파일 SHA와 pin 일치를 확인한다. 생성 ASAR 자체는 새로 만들지 않았다.
 - **집중 검사 — PASS:** ID 충돌, 카드 재사용·갱신, manifest SHA 검사 3/3; bridge와 테스트 `node --check`; 변경 파일 `git diff --check` 통과.
 - **나머지 영역:** Patch 02 캐시 코드는 앱 추출 범위에 포함되는 것을 정적으로 확인했으며 추가 변경은 하지 않았다. Patch 03 기존 운영 8개와 후보 registry는 변경하지 않았다. 생성 ASAR/실제 Electron은 NOT_TESTED이며 Cargo 표준 개발 빌드는 앞 섹션의 lock 접근 거부로 BLOCKED 상태다.
+
+## 2026-12-31 검색 결과 상세 진입 ID 충돌 보호
+
+- **Patch 01 — 수정:** 검색 카드가 전달한 `groupKey`와 공급원 ID를 함께 확인해 상세 그룹을 찾도록 했다. 다른 공급원의 동일 로컬 ID가 캐시 역색인을 덮어도 카드에서 선택한 작품의 공급원 그룹으로 들어간다.
+- **검사 — PASS:** 동일 ID의 서로 다른 작품 중 첫 번째 그룹을 열 때 RE:Anime 공급원이 유지되는 집중 회귀 1/1 통과. manifest pin, 구문 검사 및 `git diff --check`는 변경 후 함께 재실행한다.
+- **생성/실행 — NOT_TESTED:** bridge 입력 지문을 업데이트했으며 Rust Cargo 잠금 거부로 최신 ASAR 생성·적용·복원 및 GUI는 계속 BLOCKED/NOT_TESTED다. 운영 registry는 변경하지 않았다.

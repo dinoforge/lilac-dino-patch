@@ -485,6 +485,26 @@ test('provider filters keep distinct works separate when source-local IDs collid
   assert.equal(miruroCard.hidden,true,'the unrelated provider result is filtered out');
 });
 
+test('opening a result with colliding provider IDs follows its exact group key',async()=>{
+  const app=harness();
+  const reanime={...app.home,provider:'reanime',id:'rean-42',mal_id:'shared-local-id',
+    title:'Collision Work from RE Anime',title_english:'Collision Work from RE Anime'};
+  const miruro={...app.unrelated,provider:'miruro',id:'mir-42',mal_id:'shared-local-id',
+    title:'Collision Work from Miruro',title_english:'Collision Work from Miruro'};
+  app.window.lilac.titleVariants=async()=>[];
+  app.window.lilac.providerCatalog=async provider=>provider==='reanime'?{data:[reanime]}:
+    provider==='miruro'?{data:[miruro]}:{data:[]};
+
+  await app.window.doSearch('Collision Work');
+  const groups=app.calls.render.at(-1).items;
+  const reanimeGroup=groups.find(group=>group.sourceItems.some(item=>item.provider==='reanime'));
+  assert.ok(reanimeGroup);
+  await app.window.openDetail(reanimeGroup.mal_id,{groupKey:reanimeGroup.groupKey});
+  await settle();await settle();
+  assert.equal(buttons(app).length,1);
+  assert.match(buttons(app)[0].textContent,/RE:Anime/);
+});
+
 test('terminal playback error offers a verified same-episode alternative and preserves position',async()=>{
   const app=harness();
   await app.window.openDetail(app.home.mal_id);
