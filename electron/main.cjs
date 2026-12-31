@@ -406,8 +406,10 @@ async function reanimeDetail(anime,page){
 }
 function reanimeEpisode(raw,anime){
   const number=Number(raw.episode_number);if(!Number.isFinite(number)||number<=0)return null;
+  const koreanTitle=[raw.title_korean,raw.title_ko,raw.korean_title,raw.titleKo].map(value=>String(value||'').trim()).find(value=>value&&/[가-힣]/u.test(value))?.slice(0,240)||'';
   return {name:String(number),number,url:`${REANIME_WEB}/watch/${encodeURIComponent(anime.id)}?ep=${number}`,dub:false,provider:'reanime',anilistId:anime.anilistId||null,malId:anime.malId||null,
     title:String(raw.title||'').trim()||`Episode ${number}`,nativeTitle:String(raw.title_japanese||'').trim(),airedDate:String(raw.aired||''),
+    ...(koreanTitle?{title_korean:koreanTitle}:{}),
     isFiller:raw.is_filler===true,isRecap:raw.is_recap===true,playable:raw.playable!==false,subbed:raw.subbed===true,dubbed:raw.dubbed===true,thumbnail:String(raw.thumbnail||'')};
 }
 function reanimeSsrEpisodes(html,anime){
@@ -418,7 +420,7 @@ function reanimeSsrEpisodes(html,anime){
   for(const match of payload.matchAll(/\{aired:"((?:\\.|[^"])*)",[^{}]*?\}/g)){
     const body=match[0],field=key=>body.match(new RegExp(`[{,]${key}:("(?:\\\\.|[^"])*"|true|false|\\d+)`))?.[1];
     const text=key=>{const value=field(key);return value?.startsWith('"')?decodeJsString(value.slice(1,-1)):''},flag=key=>field(key)==='true';
-    const episode=reanimeEpisode({episode_number:Number(field('episode_number')),title:text('title'),title_japanese:text('title_japanese'),aired:text('aired'),is_filler:flag('is_filler'),is_recap:flag('is_recap'),playable:field('playable')!=='false',subbed:flag('subbed'),dubbed:flag('dubbed'),thumbnail:text('thumbnail')},anime);
+    const episode=reanimeEpisode({episode_number:Number(field('episode_number')),title:text('title'),title_japanese:text('title_japanese'),title_korean:text('title_korean')||text('title_ko')||text('korean_title')||text('titleKo'),aired:text('aired'),is_filler:flag('is_filler'),is_recap:flag('is_recap'),playable:field('playable')!=='false',subbed:flag('subbed'),dubbed:flag('dubbed'),thumbnail:text('thumbnail')},anime);
     if(episode)episodes.push(episode);
   }
   return episodes;

@@ -1614,3 +1614,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **검사 — PASS:** `tests/player-interactions.test.cjs` 41/41, `node --check src/player.js`, 대상 파일 `git diff --check`. 새 회귀는 사용자 지정, 충돌 거부, 기본값 복원, 기존 `S` 차단 및 새 키로 버튼 실행, 두 설정 화면의 요소 중복 여부를 확인한다.
 - **Patch 03/ASAR — NOT_TESTED:** 이번 변경은 renderer source와 UI에 구현했다. 기존 8개 운영 모듈 및 미게시 ASS Rust 후보를 수정하지 않았고, 새 운영 모듈 등록·생성 ASAR·실제 Electron 렌더링은 하지 않았다. 회차 제목 번역과 장면 썸네일 미리보기도 추가하지 않았다.
 - **Git/보호:** 실제 설치본, 사용자 프로필과 정식 산출물은 변경하지 않았다. 다른 변경 및 미추적 항목은 게시 범위에서 제외하고 보존한다.
+
+## 2026-12-31 공급원 회차 제목 표시
+
+- **Patch 03 UX — PARTIAL (source):** Re:Anime episode mapper가 제공 데이터에 실제 한글 문자열이 있을 때만 `title_korean`으로 보존한다. 상세 회차 행과 플레이어가 이 제목을 원문보다 우선 표시하고, 없으면 기존 공급원 제목 또는 회차 번호를 유지한다. 번역 API와 추가 네트워크 요청은 만들지 않았다.
+- **플레이어 UI — COMPLETE (source):** 현재 회차 제목을 시리즈 원제와 재생 메타데이터 사이에 별도 한 줄로 보여주며, 직접 재생이나 제목 없는 회차로 바꿀 때 이전 회차 제목을 비운다. CSS는 기존 축약 규칙을 사용한다.
+- **검사 — PASS:** `tests/title-display.test.cjs` 11/11, `src/app.js` 및 `electron/main.cjs` `node --check`, 대상 파일 `git diff --check` 통과.
+- **ASAR/실행 — NOT_TESTED:** 공급원에서 해당 선택 필드를 실제 제공하는지 실서비스로 확인하지 않았다. 최신 ASAR 생성, 실제 renderer, Electron 화면 캡처 및 재생은 검증하지 않았다.
+- **Patch 03 registry — unchanged:** 신규 운영 모듈을 추가하지 않았다. 기존 8개 운영 모듈 및 미게시 ASS Rust 후보는 그대로 두었다.
+- **Git/보호:** 이 기능 변경은 집중 검사 후 별도 단위로 게시한다. 나머지 기존 tracked 및 untracked 변경은 스테이징하지 않는다. 실제 설치본, 사용자 데이터, 백업 및 정식 산출물은 변경하지 않았다.

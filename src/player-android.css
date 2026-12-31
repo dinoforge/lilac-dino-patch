@@ -4,6 +4,7 @@
 .immersive-player.windowed .player-top { padding-right: 158px; }
 .player-heading { min-width: 0; }
 .player-heading h1, .player-heading p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-heading .player-episode-title { margin: 2px 0 0; color: #ffffffc7; font-size: 12px; line-height: 1.35; }
 
 .player-center { gap: 18px; }
 .player-episode {

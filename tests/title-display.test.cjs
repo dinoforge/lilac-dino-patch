@@ -146,12 +146,52 @@ test('clears a previous player original title when switching to direct playback'
   const end = app.indexOf('\nfunction titleAttr', start);
   const heading = { textContent: '재생 준비 중' };
   const original = { textContent: '이전 작품', hidden: false, dataset: { originalTitleFor: 'reanime:12' } };
-  const context = { currentPlaybackContext: {}, $: selector => selector === '#playerTitle' ? heading : original };
+  const episodeHeading = { textContent: '이전 회차 제목', hidden: false };
+  const context = { currentPlaybackContext: {}, $: selector => selector === '#playerTitle' ? heading : selector === '#playerOriginalTitle' ? original : episodeHeading };
   vm.runInNewContext(`${app.slice(start, end)}\nthis.clearPlayerTitle=updatePlayerTitle;`, context);
   context.clearPlayerTitle();
   assert.equal(original.textContent, '');
   assert.equal(original.hidden, true);
   assert.equal(original.dataset.originalTitleFor, undefined);
+  assert.equal(episodeHeading.textContent, '');
+  assert.equal(episodeHeading.hidden, true);
+});
+
+test('prefers an explicit Korean episode title and exposes it in episode and player labels', () => {
+  const helperStart = app.indexOf('function episodeNumberOf(episode)');
+  const helperEnd = app.indexOf('\nfunction jobByRef', helperStart);
+  const context = vm.createContext({});
+  vm.runInContext(`${app.slice(helperStart, helperEnd)}\nthis.displayTitle=episodeDisplayTitle;this.episodeTitle=episodeTitle;`, context);
+  const episode = { number: 4, name: '4', title: 'The Reunion', title_korean: '다시 만난 날' };
+  assert.equal(context.displayTitle(episode), '다시 만난 날');
+  assert.equal(context.episodeTitle(episode), '다시 만난 날');
+  assert.equal(context.episodeTitle({ number: 4, name: '4', title: 'Episode 4' }), '4화');
+
+  const playerStart = app.indexOf('function updatePlayerTitle(){');
+  const playerEnd = app.indexOf('\nfunction titleAttr', playerStart);
+  const heading = { textContent: '' }, original = { textContent: '', hidden: true, dataset: {} };
+  const episodeHeading = { textContent: '', hidden: true };
+  const playerContext = { currentPlaybackContext: { anime: { title: '시범 작품', title_japanese: '原題', provider: 'reanime', id: 'sample' }, episode },
+    titleOf: anime => anime.title, originalTitleOf: anime => anime.title_japanese, animeTitleKey: anime => `${anime.provider}:${anime.id}`,
+    episodeDisplayTitle: context.displayTitle,
+    $: selector => selector === '#playerTitle' ? heading : selector === '#playerOriginalTitle' ? original : episodeHeading };
+  vm.runInNewContext(`${app.slice(playerStart, playerEnd)}\nthis.update=updatePlayerTitle;`, playerContext);
+  playerContext.update();
+  assert.equal(heading.textContent, '시범 작품 · 4화');
+  assert.equal(episodeHeading.textContent, '다시 만난 날');
+  assert.equal(episodeHeading.hidden, false);
+});
+
+test('maps only explicit Korean Re:Anime episode titles without translating provider text', () => {
+  const start = main.indexOf('function reanimeEpisode(raw,anime){');
+  const end = main.indexOf('\nasync function reanimeEpisodes', start);
+  const context = vm.createContext({ REANIME_WEB: 'https://rean.example', decodeJsString: value => value });
+  vm.runInContext(`${main.slice(start, end)}\nthis.mapEpisode=reanimeEpisode;this.mapSsr=reanimeSsrEpisodes;`, context);
+  const anime = { id: 'sample', anilistId: 77 };
+  assert.equal(context.mapEpisode({ episode_number: 2, title: 'The Reunion', title_korean: '다시 만난 날' }, anime).title_korean, '다시 만난 날');
+  assert.equal(context.mapEpisode({ episode_number: 3, title: 'The Promise' }, anime).title_korean, undefined);
+  const rows = context.mapSsr('episodes:{data:[{aired:"2026-10-01",episode_number:4,title:"The Return",title_ko:"돌아온 날"}],limit:100,offset:0,total:1,totalPages:1}', anime);
+  assert.equal(rows[0].title_korean, '돌아온 날');
 });
 
 test('wires Korean-first and original-title display into home, detail, continue, and player views', () => {
