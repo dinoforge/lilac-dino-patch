@@ -9,6 +9,8 @@
   let requestedMode = 'default';
   let activeMode = 'default';
   let availableModes = new Set(['default']);
+  let scheduleStatusBaseText = null;
+  let lastScheduleStatusText = null;
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (modes.includes(saved)) requestedMode = saved;
@@ -76,7 +78,27 @@
       ? '' : '이 공급원은 선택한 정렬 정보를 제공하지 않아 기본 순서로 표시합니다.';
   }
 
+  function syncScheduleStatus() {
+    const scheduleStatus = document.querySelector('#scheduleStatus');
+    if (!scheduleStatus) return;
+    const current = String(scheduleStatus.textContent || '');
+    if (current !== lastScheduleStatusText) scheduleStatusBaseText = current;
+    let next = String(scheduleStatusBaseText ?? current);
+    if (activeMode !== 'default') {
+      const labels = {
+        time: '방영 시간순', episode: '회차 번호순', popularity: '인기 정보순',
+        score: '평점순', uploaded: '최신 업로드순'
+      };
+      next = next.replace(/\s*·\s*(?:방영\s*)?시간순\s*$/, '').trimEnd();
+      const label = labels[activeMode];
+      if (label) next = next ? `${next} · 정렬: ${label}` : `정렬: ${label}`;
+    }
+    if (scheduleStatus.textContent !== next) scheduleStatus.textContent = next;
+    lastScheduleStatusText = next;
+  }
+
   function sort(items) {
+    syncScheduleStatus();
     if (!Array.isArray(items) || activeMode === 'default') return items;
     const direction = activeMode === 'time' ? 1 : -1;
     return items.map((item, index) => ({ item, index, value: valueFor(item, activeMode) }))

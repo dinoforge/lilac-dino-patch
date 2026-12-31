@@ -1737,3 +1737,15 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **격리 기록:** 검증 profile에는 트랜잭션이 만든 원본 백업과 상태 이력이 남아 있어 보존했다. 앞선 8개 운영 모듈 격리 E2E는 APPDATA를 이 profile로 제한하지 않은 채 실행됐다. 제거 후 실제 사용자 APPDATA 아래 해당 설치별 상태 경로가 없음을 확인했지만 실행 전 스냅샷이 없어 일시적인 profile 쓰기 여부는 미확정이다. 실제 설치 ASAR는 이번 작업에서 변경하지 않았다.
 - **재사용 검사:** Patch 01 집중 검사 165건 중 164 통과·1 스킵, Patch 02 집중 검사 57건 중 56 통과·1 스킵 결과는 관련 제품 입력이 바뀌지 않아 기존 증거로 유지했다. 신규 전체 Node/Rust/실제 Electron 검사는 실행하지 않았다.
 - **Git/보호:** 이번 검증 기록 외 제품 소스와 운영 registry는 수정하지 않았다. 기존 unrelated 변경 11개 및 미게시 ASS 후보를 보존한다.
+
+## 2027-01-01 v0.5.68 격리 Electron 실제 화면 및 방영표 정렬 상태
+
+- **격리 실행 — PASS:** 기존 전체 v0.5.68 검증 복사본만 실행했다. ASAR는 11개 모듈 적용 SHA `00910C0663C61B2B99496659FFB105D5FF40A601950B1462C3E717918E319F57`였고, 앱 URL·UA와 프로세스 경로가 격리 복사본인지 CDP로 확인했다. `--user-data-dir`, APPDATA, LOCALAPPDATA, USERPROFILE, HOME, TEMP/TMP 및 XDG 경로는 validation profile 아래에 제한했다. 검색·상세·카탈로그·설정 화면을 실제 renderer로 확인하고 임시 캡처를 남겼다.
+- **Patch 01 — PARTIAL (실제 UI):** `진격의 거인` 검색이 공급원 응답 24개를 표시했고 검색 카드에서 상세 화면을 열었다. 실제 상세에는 원제·연도·형식, 12개 회차 및 관련 작품 그룹이 나타났고 renderer 오류는 없었다. 공급원 필터 전환과 실제 재생/이어보기는 이번 실행에서 확인하지 않았다.
+- **Patch 02 — PARTIAL / BLOCKED by service:** Adult Catalog의 검색·정렬·공급원/연도/형식/분류 필터, 대기열 영역이 렌더링됐다. 실서비스 AniList가 HTTP 429를 반환해 재확인 필요 12개로 멈췄고 자동 재시도는 없었다. 목록이 비어 있어 자동 분류 정확도, 수동 분류 및 대량 작업 동작은 NOT_TESTED다.
+- **Patch 03 — PARTIAL (실제 UI):** 적용본에서 기존 8개 운영 모듈과 3개 후보 스크립트가 실제 renderer에 로드됐다. 한국어 장르 및 관련 작품 그룹 라벨을 상세에서 확인했고 회차 자막 확인 1건은 `한글 자막 없음`으로 표시됐다. 설정 화면의 OP/ED 기본 키는 `S`, ASS 일반 대사 스타일은 꺼짐이었다. 격리 프로필에 시청 기록이 없어 기록 그룹화 및 이어보기 카드 동작은 NOT_TESTED이며 실제 영상·seek·ASS 렌더링도 확인하지 않았다. 운영 registry는 변경하지 않았다.
+- **발견/수정 — 주간 방영표:** 실제 실행에서 정렬을 `회차 번호순`으로 바꾸면 카드 순서는 바뀌지만 상태는 계속 `방영 시간순`이라고 표시되는 결함을 재현했다. `weekly-schedule-sort.js`가 선택된 모드로 상태 설명을 갱신하고 기본 순서 또는 공급원 정보 부재 때 이전 라벨을 복구하도록 수정했다. 고정 v0.5.68 renderer에 새 소스만 임시 주입한 CDP smoke에서 `14화, 11화` 순서와 `정렬: 회차 번호순`을 확인하고 기본 순서로 복구했다. 이 smoke는 생성 ASAR 검증이 아니다.
+- **검사 — PASS:** `tests/patch03-weekly-schedule-sort-candidate.test.cjs` 5/5, 모듈 및 테스트 `node --check`, `git diff --check` 통과. 실제 병목 및 성능 수치는 측정하지 않았다.
+- **ASAR/복원 — PARTIAL:** 새 ASAR는 만들지 않았다. 실제 Electron 검사는 코드 수정 전 생성된 11개 모듈 ASAR를 사용했다. 공통 manager CLI로 격리 적용을 제거했으며 종료 상태 `UNPATCHED`, manager 종료 코드 0, 복원된 `app.asar` SHA는 공식 원본 `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2`와 일치했다. 앱은 CDP 정상 종료 후 격리 앱 경로 프로세스 0개였다. 새 source fix를 패키지에 반영하려면 기존 Rust manager를 다시 빌드하고 해당 합성을 해야 한다. 이전 shared Cargo target 잠금 접근 거부를 반복하지 않았다.
+- **프로필/관리자 — PARTIAL:** manager CLI 실행은 프로세스 전용 격리 환경을 사용했다. 통합 실행 스크립트의 즉시 환경 비교는 false를 반환했으나, 같은 APPDATA/LOCALAPPDATA/USERPROFILE/HOME/TEMP/XDG 변수 설정의 별도 round-trip 검사는 통과했고 환경 변경은 실행 셸 프로세스 범위에 한정됐다. 첫 비교의 불일치 원인은 확정하지 못했다. 과거 E2E의 실제 사용자 APPDATA 일시 쓰기 여부도 계속 미확정이다. Manager GUI는 Electron 앱 의존성이 설치되어 있지 않아 실행하지 않았고, 의존성을 다운로드하지 않았다.
+- **Git/보호:** 기존 unrelated 변경 11개와 미게시 ASS Rust 후보를 보존했다. 실제 설치본, 기존 백업, 사용자 프로필, 정식 패키지 및 v0.2.3 산출물은 변경하지 않았다. 신규 제품 변경은 weekly sort 모듈·집중 회귀 및 이 상태 기록만이다.

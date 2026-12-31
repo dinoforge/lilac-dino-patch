@@ -99,19 +99,20 @@ function loadSortHelper(savedMode = '') {
   const listeners = new Map();
   const select = { options, value: 'default', title: '', addEventListener(type, callback) { listeners.set(type, callback); } };
   const status = { textContent: '' };
+  const scheduleStatus = { textContent: '' };
   const values = new Map(savedMode ? [['dinoPatch03.weeklyScheduleSort.v1', savedMode]] : []);
   const context = vm.createContext({
-    document: { querySelector: selector => selector === '#dinoPatch03ScheduleSort' ? select : selector === '#dinoPatch03ScheduleSortStatus' ? status : null },
+    document: { querySelector: selector => selector === '#dinoPatch03ScheduleSort' ? select : selector === '#dinoPatch03ScheduleSortStatus' ? status : selector === '#scheduleStatus' ? scheduleStatus : null },
     localStorage: { getItem: key => values.get(key) || null, setItem: (key, value) => values.set(key, value) },
     window: { LilacWeeklySchedule: { setSort: mode => context.__dinoPatch03WeeklySort.setMode(mode) } },
     Date, Number, String, Set, Array, Object, Math, RegExp,
   });
   vm.runInContext(scriptSource, context, { filename: 'weekly-schedule-sort.js' });
-  return { context, select, status, values, listeners };
+  return { context, select, status, scheduleStatus, values, listeners };
 }
 
-test('sort modes only enable when provider data exists, sort stably, and never mutate provider arrays', () => {
-  const { context, select, status, values } = loadSortHelper('score');
+test('sort modes only enable when provider data exists, sort stably, report the selected order, and never mutate provider arrays', () => {
+  const { context, select, status, scheduleStatus, values } = loadSortHelper('score');
   const data = [
     { id: 'a', time: '22:00', episode: 2, views: 100, score: 7.8, uploadedAt: '2026-10-01T00:00:00Z' },
     { id: 'b', time: '19:30', episode: 8, views: 300, score: 8.4, uploadedAt: '2026-10-03T00:00:00Z' },
@@ -122,16 +123,23 @@ test('sort modes only enable when provider data exists, sort stably, and never m
   const sort = context.__dinoPatch03WeeklySort;
   sort.update(data, true);
   assert.equal(sort.mode, 'score'); assert.equal(select.value, 'score');
+  scheduleStatus.textContent = '목요일 · 13개 일정 · 방영 시간순';
   assert.deepEqual(Array.from(sort.sort(data), item => item.id), ['b', 'c', 'a', 'missing']);
+  assert.equal(scheduleStatus.textContent, '목요일 · 13개 일정 · 정렬: 평점순');
   sort.setMode('time'); assert.deepEqual(Array.from(sort.sort(data), item => item.id), ['b', 'c', 'a', 'missing']);
+  assert.equal(scheduleStatus.textContent, '목요일 · 13개 일정 · 정렬: 방영 시간순');
   sort.setMode('episode'); assert.deepEqual(Array.from(sort.sort(data), item => item.id), ['b', 'c', 'a', 'missing']);
+  assert.equal(scheduleStatus.textContent, '목요일 · 13개 일정 · 정렬: 회차 번호순');
   sort.setMode('popularity'); assert.deepEqual(Array.from(sort.sort(data), item => item.id), ['b', 'c', 'a', 'missing']);
   sort.setMode('uploaded'); assert.deepEqual(Array.from(sort.sort(data), item => item.id), ['b', 'c', 'a', 'missing']);
+  assert.equal(scheduleStatus.textContent, '목요일 · 13개 일정 · 정렬: 최신 업로드순');
   assert.equal(JSON.stringify(data), before);
   assert.equal(values.get('dinoPatch03.weeklyScheduleSort.v1'), 'uploaded');
 
   sort.update([{ id: 'no-metadata', time: '', episode: null, score: null }], false);
   assert.equal(sort.mode, 'default'); assert.equal(select.value, 'default');
+  sort.sort([{ id: 'no-metadata' }]);
+  assert.equal(scheduleStatus.textContent, '목요일 · 13개 일정 · 방영 시간순', 'a provider without sort metadata restores its own status without a stale mode label');
   assert.equal(select.options.find(option => option.value === 'time').disabled, true);
   assert.equal(select.options.find(option => option.value === 'score').disabled, true);
   assert.match(status.textContent, /기본 순서로 표시합니다/);
