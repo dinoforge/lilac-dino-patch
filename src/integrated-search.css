@@ -19,7 +19,8 @@
 .detail-playback-info{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;margin:-8px 0 14px;color:var(--muted);font-size:11px;line-height:1.45}
 .detail-playback-info span{color:var(--text)}
 .detail-playback-info small{color:var(--muted);font-size:10.5px}
-@media(max-width:650px){.search-provider-filters{gap:6px}.search-provider-chip{padding:7px 10px;font-size:10px}.detail-source-picker{padding:10px}.detail-source-picker>div{gap:6px}}
+@media(max-width:650px){.search-provider-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.search-provider-chip{padding:7px 10px;font-size:10px}.detail-source-picker{padding:10px}.detail-source-picker>div{gap:6px}}
+@media(max-width:380px){.search-provider-filters{grid-template-columns:minmax(0,1fr)}}
 
 /* Integrated source choices use a compact responsive three-source grid. */
 .detail-source-picker .dino-source-track{

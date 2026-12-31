@@ -172,6 +172,11 @@ test('integrated search cards preserve long translated titles across two visible
   assert.doesNotMatch(integratedSearchCss, /\.poster-grid \.anime-card h3\s*\{/);
 });
 
+test('integrated source filters adapt to two and one column layouts on narrow screens', () => {
+  assert.match(integratedSearchCss, /@media\(max-width:650px\)\{\.search-provider-filters\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(integratedSearchCss, /@media\(max-width:380px\)\{\.search-provider-filters\{grid-template-columns:minmax\(0,1fr\)\}/);
+});
+
 test('groups exact AniList identities while retaining each provider item', () => {
   const groups = groupResults([
     item('reanime', 'a', { anilistId: 100, title: '한국어 제목' }),
