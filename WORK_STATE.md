@@ -1588,3 +1588,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **검사:** 통합 검색 상태 병합의 관련 회귀 2/2 통과. `src/integrated-search.js`, 검사 파일 `node --check` 및 `git diff --check` 통과.
 - **제품 검증 범위:** Patch 01 source 경로 수정이다. 새 ASAR 생성과 실제 LilacAnime 검색 UI는 이번 변경에서 실행하지 않았다.
 - **Git/보호:** Patch 03 연결 커밋 `337c59c009a97c6cf242caae909bb422a3f928cc`가 `origin/main`과 일치한다. 이전 unrelated 변경 7개는 보존한다.
+
+## 2026-12-30 ASS 자막 후보 연결 재개
+
+- **제품 연결 결함 수정 — PARTIAL:** 브라우저에 로드되는 ASS 설정 모듈이 `prepare`/`release`를 renderer 전역에 공개하지 않아 후보의 `src/app.js` 연결이 비활성화되는 문제를 수정했다. 자막·영상 전환 때 renderer generation을 무효화하며, 재생 종료 때 생성 Blob URL과 ASS renderer를 정리한다. 종료와 겹친 늦은 변환이 다시 붙지 않게 하고, 종료 후 seek 시 style-change 이벤트로 현재 ASS 렌더를 다시 요청한다. 설정은 기본 꺼짐이고 입력 ASS 파일은 읽기만 한다.
+- **renderer 준비 실패 — source only:** Patch 03 후보에 `lilac-ass-ready` 대기 5초 제한, timeout listener 제거, renderer 부재 상태 표시 및 attach 실패 시 generated URL release를 추가했다. v0.5.68 고정 ASAR에서 신규 적용 anchor 3개가 각각 1회임을 확인했고 후보 JavaScript 조각을 VM에서 파싱했다. Rust candidate plan의 실제 실행과 컴파일은 미완료다.
+- **집중 검사 — PASS:** `node --test tests/ass-dialogue-style.test.cjs` 9/9, helper·검사 파일 `node --check`, 관련 파일 `git diff --check`. 실제 Electron renderer 동작을 뜻하지 않는다.
+- **Cargo/Rust — BLOCKED:** `dev-env.ps1`와 공용 Cargo config는 모두 `D:/Codex-Coding-Folder/tools/rust/target`, `CARGO_INCREMENTAL=0`, MSVC/sccache를 가리킨다. `.cargo-build-lock`은 존재하고 현재 사용자 소유이며 ACL 출력에는 Authenticated Users Modify가 보이지만, 실제 Cargo open은 `Access is denied (os error 5)`였다. 확인 당시 Cargo/rustc/sccache 프로세스는 없었다. 접근 거부 원인은 미확정이며 같은 Cargo 실패를 재실행하지 않았다. rustfmt component도 현재 stable MSVC toolchain에 설치되어 있지 않다. 잠금·ACL·target 및 Hook은 변경하지 않았다.
+- **ASAR/Electron/registry — BLOCKED / NOT_TESTED:** 공식 v0.5.68 원본 SHA는 `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2`. 이번 helper 수정의 생성 ASAR, 격리 적용·조합·반복 전환·복원, 실제 ASS 표시·seek·전체 화면은 확인하지 않았다. ASS는 후보이며 운영 registry는 기존 8개를 유지하고 신규 등록하지 않았다.
+- **Git/보호:** 검증된 helper·회귀 검사만 별도 게시 대상으로 선택한다. Rust 후보 anchor 변경(기존 anchor 보정 및 이번 timeout edit)은 컴파일/격리 검증 차단으로 미게시 작업에 남긴다. unrelated 변경 7개, 공식 원본, 실제 설치본·사용자 프로필, 백업 및 v0.2.3 산출물은 보존한다. 정리 Hook과 저장공간 설정은 변경하지 않았다.

@@ -16,6 +16,24 @@ function loadAssDialogueSettings() {
   return sandbox.module.exports;
 }
 
+function loadBrowserAssDialogueSettings() {
+  const videoListeners = new Map(), emitted = [], revoked = [];
+  const enabled = 'true';
+  const video = { addEventListener: (name, listener) => videoListeners.set(name, listener) };
+  const window = {
+    document: { querySelectorAll: () => [], querySelector: selector => selector === '#video' ? video : null },
+    localStorage: { getItem: key => key === 'dinoPatch03AssDialogueStyleEnabled' ? enabled : null },
+    URL: { createObjectURL: () => 'blob:styled-ass', revokeObjectURL: url => revoked.push(url) },
+    lilac: { dinoPatch03StyleAssSubtitle: async () => ({ changed: 1, text: 'styled ASS' }) },
+    LilacAss: { destroy: () => emitted.push('renderer-destroyed') },
+    dispatchEvent: event => emitted.push(event.type)
+  };
+  class TestEvent { constructor(type) { this.type = type; } }
+  const sandbox = { window, Event: TestEvent, Blob, setTimeout, clearTimeout };
+  vm.runInNewContext(assDialogueSettingsSource, sandbox);
+  return { api: window.__dinoPatch03AssDialogueStyle, emitted, revoked, videoListeners };
+}
+
 const header = `[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&H00F0F0F0,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,30,1\nStyle: Sign,Arial,18,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,30,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`;
 
 test('plain default dialogue uses a cloned style while special ASS and named styles stay intact', () => {
@@ -90,6 +108,23 @@ test('ASS style settings stay opt-in and invalid saved colors fall back safely',
   assert.equal(assDialogueSettings.getEnabled(), false);
   assert.equal(assDialogueSettings.getColor(), '#ffffff');
   assert.equal(await assDialogueSettings.prepare({ assPath: 'user-data/subtitles/item.ass' }), null);
+});
+
+test('browser renderer API is exposed and generated ASS resources are released on end, then restored after seek', async () => {
+  const { api, emitted, revoked, videoListeners } = loadBrowserAssDialogueSettings();
+  assert.equal(typeof api?.prepare, 'function');
+  const subtitle = { assUrl: 'file:///original.ass', assPath: 'user-data/subtitles/item.ass' };
+
+  assert.equal(await api.prepare(subtitle), 'blob:styled-ass');
+  videoListeners.get('ended')();
+  assert.deepEqual(revoked, ['blob:styled-ass']);
+  assert.deepEqual(emitted, ['renderer-destroyed']);
+  assert.equal(subtitle.assRenderGeneration, 1);
+  assert.equal(api.isPlaybackEnded(), true);
+
+  videoListeners.get('seeked')();
+  assert.deepEqual(emitted, ['renderer-destroyed', 'dino-patch03-ass-dialogue-style-change']);
+  assert.equal(api.isPlaybackEnded(), false);
 });
 
 test('the main-process ASS helper only reads real subtitle files under userData/subtitles', async t => {

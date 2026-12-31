@@ -4,6 +4,8 @@
   const colorKey = 'dinoPatch03AssDialogueColor';
   const colorPattern = /^#[0-9a-f]{6}$/i;
   const styledFiles = new WeakMap();
+  let activeAssSubtitle = null;
+  let rendererReleasedAtEnd = false;
   let announceTimer = null;
   const getEnabled = () => {
     try { return root.localStorage?.getItem(enabledKey) === 'true'; } catch { return false; }
@@ -18,17 +20,24 @@
     clearTimeout(announceTimer);
     announceTimer = setTimeout(() => root.dispatchEvent(new Event('dino-patch03-ass-dialogue-style-change')), 120);
   };
-  function release(subtitle) {
+  function release(subtitle, invalidateRender = false) {
     if (!subtitle || typeof subtitle !== 'object') return;
+    if (invalidateRender) subtitle.assRenderGeneration = (Number(subtitle.assRenderGeneration) || 0) + 1;
+    if (activeAssSubtitle === subtitle) activeAssSubtitle = null;
+    rendererReleasedAtEnd = false;
     const previous = styledFiles.get(subtitle);
     styledFiles.delete(subtitle);
     if (previous?.url) root.URL?.revokeObjectURL(previous.url);
   }
   async function prepare(subtitle, preferences = {}) {
+    if (rendererReleasedAtEnd) return null;
+    if (subtitle?.assUrl) activeAssSubtitle = subtitle;
     if (!subtitle?.assPath || !getEnabled() || typeof root.lilac?.dinoPatch03StyleAssSubtitle !== 'function') {
       release(subtitle);
+      if (subtitle?.assUrl) activeAssSubtitle = subtitle;
       return null;
     }
+    rendererReleasedAtEnd = false;
     const picked = { ...preferences, color: getColor(), preserveFileColor: false };
     const signature = JSON.stringify(picked);
     const previous = styledFiles.get(subtitle);
@@ -74,8 +83,25 @@
         announce();
       });
     }
+    const video = root.document.querySelector('#video');
+    if (video?.addEventListener) {
+      video.addEventListener('ended', () => {
+        const subtitle = activeAssSubtitle;
+        if (subtitle?.assUrl) release(subtitle, true);
+        rendererReleasedAtEnd = true;
+        root.LilacAss?.destroy();
+      });
+      video.addEventListener('seeked', () => {
+        if (!rendererReleasedAtEnd) return;
+        rendererReleasedAtEnd = false;
+        root.dispatchEvent?.(new Event('dino-patch03-ass-dialogue-style-change'));
+      });
+    }
   }
-  const publicApi = { getEnabled, getColor, prepare, release };
+  const publicApi = { getEnabled, getColor, prepare, release, isPlaybackEnded: () => rendererReleasedAtEnd };
   if (typeof module !== 'undefined' && module.exports) module.exports = publicApi;
-  if (root.document) bind();
+  if (root.document) {
+    root.__dinoPatch03AssDialogueStyle = publicApi;
+    bind();
+  }
 })(typeof window !== 'undefined' ? window : globalThis);
