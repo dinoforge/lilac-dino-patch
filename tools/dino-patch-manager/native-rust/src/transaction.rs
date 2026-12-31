@@ -3973,6 +3973,7 @@ mod versionless_tests {
                 "dino.patch03.module.history-group-by-work".to_owned(),
                 "dino.patch03.module.continue-resume-position-details".to_owned(),
                 "dino.patch03.module.related-works-navigation".to_owned(),
+                "dino.patch03.module.weekly-schedule-sort".to_owned(),
             ]));
             let set = PatchSet::parse_id("03").map_err(fail)?;
             let initial = inspect_with_registry(&install, &registry);
@@ -4017,6 +4018,7 @@ mod versionless_tests {
                 assert!(combined_plan.changes.contains_key("src/dino-patch03-korean-genre.js"), "{composition} omitted the genre runtime");
                 assert!(combined_plan.changes.contains_key("electron/dino-patch03-korean-tags.cjs"), "{composition} omitted the catalog tag runtime");
                 assert!(combined_plan.changes.contains_key("src/dino-patch03-related-works.js"), "{composition} omitted the related-work runtime");
+                assert!(combined_plan.changes.contains_key("src/dino-patch03-weekly-sort.js"), "{composition} omitted the weekly schedule runtime");
                 let ledger = combined_plan.module_ledger.as_ref()
                     .ok_or_else(|| fail(format!("{composition} has no Patch 03 ledger")))?;
                 assert_eq!(
@@ -4051,6 +4053,8 @@ mod versionless_tests {
             assert!(patched.contains("src/dino-patch03-home-rail-drag.js"));
             assert!(patched.contains("src/dino-patch03-related-works.js"));
             assert!(patched.contains("src/dino-patch03-related-works.css"));
+            assert!(patched.contains("src/dino-patch03-weekly-sort.js"));
+            assert!(patched.contains("src/dino-patch03-weekly-sort.css"));
             assert_eq!(inspect_with_registry(&install, &registry).status, "APPLIED");
 
             let restored = uninstall_with_registry(&install, &registry)?;
