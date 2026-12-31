@@ -1679,3 +1679,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **집중 검사 — PASS:** bridge 카드 재사용 회귀 1/1 통과: 공급원 필터 전환 시 카드 노드·클릭 핸들러를 보존하고, 같은 결과 객체의 표시 데이터가 바뀌면 다시 그린다. manifest SHA 계약 1/1 통과, bridge/test 구문 검사 및 `git diff --check` 통과. manifest의 7개 런타임 모듈 지문이 각 소스와 일치한다.
 - **생성/실행 — NOT_TESTED:** Rust 생성기 실행, 새 ASAR 생성·적용·복원, 실제 Electron/Manager GUI 및 재생은 이 변경에서 수행하지 않았다. 기존 shared Cargo target 접근 차단을 반복하지 않았다. v0.5.68은 기존 격리 후보 경로와 구분하며 운영 설치 가능 상태로 승격하지 않았다.
 - **Git/보호:** 기존 ASS 후보, 잠금 파일, 빌드 스크립트와 미추적 자료는 보존한다. 실제 설치본·사용자 프로필·백업·정식 산출물은 변경하지 않았다.
+
+## 2026-12-31 통합 검색 공급원 ID 충돌 수정
+
+- **Patch 01 — 수정:** 서로 다른 공급원 항목이 같은 provider-local `mal_id`를 갖는 경우 별개 작품 결과가 유지돼도, 필터 렌더러가 ID 역색인에서 뒤쪽 그룹으로 덮어써 앞 카드까지 숨길 수 있었다. 재사용 카드와 결과 그룹을 `WeakMap`으로 직접 연결해 공급원 ID 충돌과 필터 표시를 분리했다.
+- **생성 경로 — 소스 대조:** manifest의 통합 검색 JS·CSS·bridge 연결을 확인했고 bridge 입력 SHA를 갱신했다. Adult Catalog 추출 구간(`const adultCatalog=`부터 `function toggleLibrary(`) 안에 계산 캐시가 포함된다. 고정 SHA의 v0.5.68 원본 앱에서 `episodeTitle()` 공통 호출 지점도 확인했지만, 해당 한글 제목 모듈은 격리 후보로만 유지한다.
+- **집중 검사 — PASS:** 충돌·카드 재사용·manifest SHA 검사 3/3, bridge와 회귀 테스트 `node --check`, 변경 파일 `git diff --check` 통과.
+- **생성/트랜잭션 — BLOCKED / NOT_TESTED:** 저장소 표준 `Invoke-RustDevBuild`로 `isolated-validation-candidates` 개발 바이너리를 만들려 했으나 Cargo가 `D:\Codex-Coding-Folder\tools\rust\target\debug\.cargo-build-lock` 열기에서 `Access is denied (os error 5)`로 종료했다. 동일 빌드를 재시도하지 않았다. 현재 소스의 새 ASAR, 적용·제거·복원, 실제 Electron/Manager UI는 확인하지 않았다.
+- **Patch 02/03 상태:** Adult Catalog 캐시·생성 구간은 정적 대조만 완료했다. 운영 registry 8개 모듈은 수정하지 않았고, ASS·OP/ED·한글 회차 제목 후보를 운영 등록하지 않았다.
+- **보호:** 기존 ASS Rust 후보, 잠금 파일 및 무관한 변경을 보존했다. 실제 설치본, 프로필, 백업, 정식 산출물은 변경하지 않았다.

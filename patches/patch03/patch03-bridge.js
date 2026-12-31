@@ -121,6 +121,7 @@
   let filterRoot = document.querySelector('#searchProviderFilters');
   let renderedSearchGroups = null;
   let renderedSearchGroupSignatures = [];
+  let renderedSearchGroupsByCard = new WeakMap();
   let renderedSearchSourcesByCard = new WeakMap();
 
   // Integrated mode applies to every detail entry point, not only search.
@@ -948,18 +949,18 @@
       window.renderCards('#searchGrid', resultGroups);
       renderedSearchGroups = resultGroups;
       renderedSearchGroupSignatures = groupSignatures;
+      renderedSearchGroupsByCard = new WeakMap();
+      [...document.querySelectorAll('#searchGrid .anime-card')].forEach((card, index) => {
+        const group = resultGroups[index];
+        if (group) renderedSearchGroupsByCard.set(card, group);
+      });
       renderedSearchSourcesByCard = new WeakMap();
-    }
-    const groupBySourceId = new Map();
-    for (const group of resultGroups) {
-      for (const item of group.sourceItems || []) {
-        const id = String(item?.mal_id ?? item?.id ?? '').trim();
-        if (id) groupBySourceId.set(id, group);
-      }
     }
     const visibleSet = new Set(visibleGroups);
     for (const card of document.querySelectorAll('#searchGrid .anime-card')) {
-      const group = groupBySourceId.get(String(card.dataset.id || ''));
+      // Provider-local IDs are not globally unique. Match the reused node to
+      // the exact result group it rendered instead of the shared card ID.
+      const group = renderedSearchGroupsByCard.get(card);
       card.hidden = !group || !visibleSet.has(group);
       if (!group) continue;
       const available = [...new Set((group.sourceItems || [])

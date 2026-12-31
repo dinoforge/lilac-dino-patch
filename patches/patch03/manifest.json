@@ -67,7 +67,7 @@
     {
       "source": "patches/patch03/patch03-bridge.js",
       "destination": "src/patch03-bridge.js",
-      "sha256": "B021885A9DBE456667EF6F432FC94E87111B8A4BD6DDE3FE0D5371A922B7AA3A"
+      "sha256": "F2F42D94685A5B1ED1DC5B35DF4A438395AF146196DD0D3A50B269BD757F140E"
     },
     {
       "source": "src/dino-sqlite-sync.js",

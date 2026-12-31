@@ -459,6 +459,28 @@ test('packaged integrated provider filters reuse cards and refresh them only whe
   assert.match(grid.children.find(card=>card.dataset.id===reanime.mal_id).querySelector('p').textContent,/Search Work One Updated/);
 });
 
+test('provider filters keep distinct works separate when source-local IDs collide',async()=>{
+  const app=harness();
+  const reanime={...app.home,provider:'reanime',id:'rean-42',mal_id:'shared-local-id',
+    title:'Collision Work from RE Anime',title_english:'Collision Work from RE Anime'};
+  const miruro={...app.unrelated,provider:'miruro',id:'mir-42',mal_id:'shared-local-id',
+    title:'Collision Work from Miruro',title_english:'Collision Work from Miruro'};
+  app.window.lilac.titleVariants=async()=>[];
+  app.window.lilac.providerCatalog=async provider=>provider==='reanime'?{data:[reanime]}:
+    provider==='miruro'?{data:[miruro]}:{data:[]};
+
+  await app.window.doSearch('Collision Work');
+  const grid=app.nodes.get('#searchGrid');
+  assert.equal(grid.children.length,2,'the two distinct works remain separate search groups');
+  const [reanimeCard,miruroCard]=grid.children;
+  assert.equal(reanimeCard.dataset.id,miruroCard.dataset.id);
+
+  const filterRoot=app.nodes.get('#searchStatus').children.find(item=>item.id==='searchProviderFilters');
+  filterRoot.children.find(button=>button.dataset.provider==='reanime').send('click');
+  assert.equal(reanimeCard.hidden,false,'the selected provider result stays visible');
+  assert.equal(miruroCard.hidden,true,'the unrelated provider result is filtered out');
+});
+
 test('terminal playback error offers a verified same-episode alternative and preserves position',async()=>{
   const app=harness();
   await app.window.openDetail(app.home.mal_id);
