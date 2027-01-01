@@ -1845,3 +1845,10 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **집중 검사 — PASS:** `subtitle-track-status.test.cjs`, `subtitle-source.test.cjs`, `adult-catalog-metadata.test.cjs` 총 65건 중 64 통과, 1 스킵, 실패 0. 스킵은 패치된 AniList client를 요구하는 조건부 검사다. 변경 JS/테스트 구문 검사 및 `git diff --check` 통과.
 - **통합/성능 — NOT_TESTED:** ASAR를 재생성하지 않아 generated ASAR와 실제 Electron 플레이어/성인 카탈로그 UI에 반영된 상태는 확인하지 않았다. CPU/RAM/렌더링/네트워크 실측도 없다. Cargo 공유 잠금 원인은 이전 항목과 동일하게 미확정 `BLOCKED`; 동일 환경 빌드는 반복하지 않았다.
 - **Git — 완료:** 사용자의 후속 게시 승인에 따라 기능 변경만 커밋 `7518466514e7cf4a579a5d6f1520d14b1da6536a`으로 기록하고 `origin/main`에 일반 푸시했다. 푸시 확인 시 원격 SHA가 동일했다. 기존 unrelated tracked 6개와 untracked 5개는 staging하거나 변경하지 않았다. 실제 설치본·프로필·백업은 변경하지 않았다.
+
+## 2027-01-02 Patch 01 한국어 별칭 검색 보완
+
+- **Patch 01 — PARTIAL:** 통합 검색에서 초성 후보를 대표 제목만이 아니라 기존 제한된 별칭·제목 변형까지 검사하도록 수정했다. `originalTitle`과 `original_title`도 별칭 검색에 포함해 원제만 제공되는 행을 검색할 수 있게 했다. 별칭/초성/검증 제목 변형의 일치 종류를 검색 카드와 카드 접근성 이름에 표시한다.
+- **집중 검사 — PASS:** 변경된 검색 순위 및 카드 접근성 검사 2/2 통과. `src/integrated-search.js`, `src/app.js` 구문 검사와 `git diff --check` 통과.
+- **미검증:** 최신 생성 ASAR, Electron 실화면, 외부 공급원/재생 및 동일 조건 성능 측정은 이번 변경 기준으로 실행하지 않았다. Patch 02/03 동작은 변경하지 않았다.
+- **보호:** 현재 unrelated tracked/untracked 작업 파일은 staging하지 않았다. 실제 설치본, 사용자 데이터, 백업, Hook, 패키지 산출물은 변경하지 않았다.

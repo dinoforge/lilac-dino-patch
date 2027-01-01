@@ -363,6 +363,16 @@ test('completed Hangul titles stay normal searches while explicit consonant quer
     assert.equal(integratedSearch.isKoreanInitialQuery(query), true);
   }
 
+  const aliasOnlyKoreanTitle = item('reanime', 'frieren-alias', {
+    title: 'Frieren', synonyms: ['장송의 프리렌']
+  });
+  assert.equal(integratedSearch.itemSearchMatch(aliasOnlyKoreanTitle, 'ㅈㅅㅇㅍㄹㄹ'), 'chosung',
+    'initial search also checks Korean aliases when the provider title is English');
+  assert.equal(rankGroups([groupResults([aliasOnlyKoreanTitle])[0]], 'ㅈㅅㅇㅍㄹㄹ')[0].searchMatchKind, 'chosung');
+  assert.equal(integratedSearch.itemSearchMatch(item('reanime', 'frieren-original', {
+    title: 'Frieren', originalTitle: '장송의 프리렌'
+  }), '장송의 프리렌'), 'alias', 'provider originalTitle fields are searchable as title aliases');
+
   const catalog = [
     { provider: 'reanime', mal_id: 'reanime:frieren', title: 'Frieren', title_korean: '장송의 프리렌', anilistId: 100 },
     { provider: 'reanime', mal_id: 'reanime:season-2', title: 'Frieren Season 2', title_korean: '프리렌 2기', anilistId: 200 }

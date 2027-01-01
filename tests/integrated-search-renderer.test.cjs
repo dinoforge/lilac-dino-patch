@@ -449,6 +449,10 @@ test('integrated search cards show only distinct supported source labels and exp
   const cardSource = app.slice(cardStart, cardEnd);
   assert.match(cardSource, /chip\.textContent=source\.label/);
   assert.match(cardSource, /검색 공급원 \$\{integratedSourceNames\.join\(', '\)\}/);
+  assert.match(cardSource, /variant:'제목 변형 일치'/,
+    'verified title-variant matches have a visible and accessible relevance label');
+  assert.match(cardSource, /originalTitleOf\(a\),searchMatchLabel,integratedSourceNames/,
+    'screen readers hear whether a result matched by alias, initials, or typo');
   assert.match(cardSource, /row\.setAttribute\('aria-hidden','true'\)/,
     'visible source chips are decorative because the card role exposes the same labels as its accessible name');
 });

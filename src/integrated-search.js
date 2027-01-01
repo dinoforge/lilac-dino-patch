@@ -554,7 +554,7 @@
     return false;
   }
   function searchAliasValues(item = {}) {
-    return ['synonyms', 'aliases', 'titleVariants', 'title_variants'].flatMap(field => {
+    return ['synonyms', 'aliases', 'titleVariants', 'title_variants', 'originalTitle', 'original_title'].flatMap(field => {
       const value = item?.[field];
       return Array.isArray(value) ? value.slice(0, 24)
         : typeof value === 'string' ? value.split(/[,|/]/).slice(0, 24) : [];
@@ -593,7 +593,11 @@
 
     const initialKey = initialQueryKey(query);
     if (initialKey) {
-      const candidateInitials = explicit.filter(value => /[가-힣]/u.test(value)).map(value =>
+      // Search aliases may be the only Korean title on an English-only source
+      // row. Use the same bounded alias set as title matching so initials do
+      // not silently miss a verified Korean synonym or title variant.
+      const candidateInitials = [...explicit, ...aliasesForSearch]
+        .filter(value => /[가-힣]/u.test(value)).map(value =>
         Array.from(value.normalize('NFKC')).map(initialFor).filter(Boolean).join(''));
       return candidateInitials.some(value => value.includes(initialKey)) || item?.dinoKoreanSearchMatch === 'chosung'
         ? 'chosung' : '';

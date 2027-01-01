@@ -191,11 +191,11 @@ function card(a) {
     for(const source of integratedSources){const chip=document.createElement('span');chip.className='integrated-card-source';chip.textContent=source.label;row.append(chip)}
     el.append(row);
   }
-  const searchMatchLabel={alias:'별칭 일치',chosung:'초성 일치',typo:'오타 유사'}[a.searchMatchKind];
+  const searchMatchLabel={alias:'별칭 일치',variant:'제목 변형 일치',chosung:'초성 일치',typo:'오타 유사'}[a.searchMatchKind];
   if(searchMatchLabel){const badge=document.createElement('span');badge.className='search-match-badge';badge.textContent=searchMatchLabel;el.querySelector('.poster')?.append(badge)}
   setBackgroundImage(el.querySelector('.poster'),imageOf(a));
   // The whole card opens the anime (its title and facts too, the row in 인기 순위), with Enter or Space as well.
-  el.tabIndex=0;el.setAttribute('role','button');el.setAttribute('aria-label',[titleOf(a),originalTitleOf(a),integratedSourceNames.length?`검색 공급원 ${integratedSourceNames.join(', ')}`:'',latestEpisode?`${latestEpisode}화 ${a.latestEpisodeKind==='updated'?'최신 업데이트':'최신 방영'} 회차 재생`:'',libraryNew?'새 회차 있음':''].filter(Boolean).join(' '));
+  el.tabIndex=0;el.setAttribute('role','button');el.setAttribute('aria-label',[titleOf(a),originalTitleOf(a),searchMatchLabel,integratedSourceNames.length?`검색 공급원 ${integratedSourceNames.join(', ')}`:'',latestEpisode?`${latestEpisode}화 ${a.latestEpisodeKind==='updated'?'최신 업데이트':'최신 방영'} 회차 재생`:'',libraryNew?'새 회차 있음':''].filter(Boolean).join(' '));
   const open=()=>a.groupKey?openDetail(a.mal_id,{groupKey:a.groupKey}):openDetail(a.mal_id);
   el.addEventListener('click', e => { if(e.target.closest('.heart'))return;if(latestEpisode)playLatestEpisode(a);else open(); });
   el.addEventListener('keydown', e => { if((e.key==='Enter'||e.key===' ')&&e.target===el){e.preventDefault();if(latestEpisode)playLatestEpisode(a);else open()} });
