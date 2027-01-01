@@ -43,7 +43,7 @@ function harness(provider, tracks = [], providerSubtitleTracks = async () => ({ 
     selectSubtitleTrack() {},
     document: { createElement: () => element() }
   });
-  vm.runInContext(`${trackSource}\nglobalThis.renderTracks = renderSubtitleTracks; globalThis.loadTracks = loadMissingSubtitleTracks;`, context);
+  vm.runInContext(`${trackSource}\nglobalThis.renderTracks = renderSubtitleTracks; globalThis.loadTracks = loadMissingSubtitleTracks; globalThis.preferredKoreanSubtitleTrack = preferredKoreanSubtitleTrack;`, context);
   return { context, elements, calls: () => calls };
 }
 
@@ -83,4 +83,26 @@ test('available tracks remain selectable and hide retry', () => {
   assert.equal(h.elements.get('#subtitleTrackState').textContent, '1개 트랙');
   assert.equal(h.elements.get('#subtitleTrackList').children.length, 1);
   assert.equal(h.elements.get('#reloadSubtitleTracks').classList.contains('hidden'), true);
+});
+
+test('Korean dialogue tracks sort before translated and signs-only tracks while manual selection stays marked', () => {
+  const tracks = [
+    { url: 'signs', label: '한국어 Signs & Songs', language: 'ko' },
+    { url: 'default', label: '한국어', language: 'ko', default: true },
+    { url: 'ai', label: '한국어 AI 번역', language: 'ko', translatedUrl: 'https://example.invalid/translated.vtt' },
+    { url: 'full', label: '한국어 Full', language: 'ko' },
+    { url: 'english', label: 'English Full', language: 'en' },
+    { url: 'japanese', label: 'Japanese Full', language: 'ja' }
+  ];
+  const h = harness('reanime', tracks);
+  h.context.currentPlaybackContext.selectedSubtitleTrack = 'signs';
+  assert.equal(h.context.preferredKoreanSubtitleTrack(tracks).url, 'full');
+
+  h.context.renderTracks();
+  const buttons = h.elements.get('#subtitleTrackList').children;
+  assert.deepEqual(Array.from(buttons, button => button.title), [
+    '한국어 Full', '한국어', '한국어 AI 번역', '한국어 Signs & Songs', 'English Full', 'Japanese Full'
+  ]);
+  assert.equal(buttons.find(button => button.title === '한국어 Signs & Songs').attributes['aria-pressed'], 'true',
+    'reordering the choices keeps the user-selected track visibly selected');
 });

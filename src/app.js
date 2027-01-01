@@ -1120,14 +1120,20 @@ function renderAdultCatalogActiveFilters(query,filters){
     const button=document.createElement('button');
     button.type='button';
     button.className='adult-catalog-filter-chip';
+    button.dataset.filterKey=entry.key;
     button.textContent=`${entry.label} ×`;
     button.setAttribute('aria-label',`검색 조건 해제: ${entry.label}`);
     button.title='이 검색 조건만 해제합니다.';
     button.addEventListener('click',()=>{
+      const restoreFocus=document.activeElement===button,index=entries.findIndex(item=>item.key===entry.key),remaining=entries.filter(item=>item.key!==entry.key),focusEntry=remaining[index]||remaining[index-1]||null;
       const control=$(`#${entry.controlId}`);
       if(control)control.value='';
       adultCatalog.displayPage=0;
       renderAdultCatalog();
+      if(restoreFocus){
+        const chips=Array.from(container.querySelectorAll?.('.adult-catalog-filter-chip')||container.children||[]),nextChip=focusEntry&&chips.find(item=>item.dataset?.filterKey===focusEntry.key);
+        (nextChip||$(`#${focusEntry?.controlId||entry.controlId}`))?.focus?.();
+      }
     });
     return button;
   }));
@@ -2917,7 +2923,7 @@ async function ensureSubtitle(stream,title,episode,{skipSaved=false}={}){
   const reanime=currentPlaybackContext.episode?.provider==='reanime',koreanUrl=url=>/(?:^|[^a-z])(?:kor|korean|ko)(?:[^a-z]|$)|한국/i.test(decodeURIComponent(String(url||'')));
   // A downloaded episode's subtitle was picked for it when it was saved (a fansub, or the track the user chose).
   const fromDownload=Boolean(stream?.downloaded),fansub=fromDownload&&/Kairan|Csora|Anissia/.test(stream.subtitleLabel||'');
-  const track=(stream?.subtitleTracks||[]).find(isKoreanTrack),legacyDownloadedKorean=currentPlaybackContext.episode?.provider==='linkani'&&Boolean(stream?.subtitleUrl),streamKorean=Boolean(track)||currentPlaybackContext.resolveKind==='linkkf'||legacyDownloadedKorean||(reanime&&koreanUrl(stream?.subtitleUrl))||fromDownload;
+  const track=preferredKoreanSubtitleTrack(stream?.subtitleTracks),legacyDownloadedKorean=currentPlaybackContext.episode?.provider==='linkani'&&Boolean(stream?.subtitleUrl),streamKorean=Boolean(track)||currentPlaybackContext.resolveKind==='linkkf'||legacyDownloadedKorean||(reanime&&koreanUrl(stream?.subtitleUrl))||fromDownload;
   // The site's own Korean subtitle (a Korean track, Linkkf's): the next episode most likely has one too, so it is not
   // translated ahead unless the user asks for a translation (see prepareNextEpisode).
   currentPlaybackContext.siteKorean=Boolean(track)||currentPlaybackContext.resolveKind==='linkkf'||legacyDownloadedKorean||(reanime&&koreanUrl(stream?.subtitleUrl));
@@ -2989,6 +2995,9 @@ function syncAssEffectsUI(){$('#assEffectsSheet').checked=assEffectsEnabled()}
 function syncSubtitleFontUI(){const choice=localStorage.getItem('subtitleFont')||'기본체',file=localStorage.getItem('subtitleFontPath')||'';$$('#fontChoices button').forEach(button=>button.classList.toggle('selected',!file&&button.dataset.value===choice));$('#subtitleFontFile').textContent=file?`사용자 폰트: ${file.split(/[\\/]/).pop()}`:'폰트 파일을 지정하면 선택한 폰트 대신 사용합니다.';$('#resetSubtitleFont').classList.toggle('hidden',!file)}
 async function subtitleFontChanged(){subtitleFontPromise=null;syncSubtitleFontUI();await applyCueStyle();if(currentSubtitle?.assUrl)renderAssSubtitle()}
 function isKoreanTrack(track){return /kor|korean|한국/i.test(`${track.language} ${track.label}`)||/^ko(?:[-_]|$)/i.test(track.language||"")||/_kor_/i.test(track.url)}
+function koreanSubtitleTrackRank(track){const label=`${track?.label||''} ${track?.language||''}`,special=/\bsigns?\b|\bsongs?\b|\bs\s*&\s*s\b|\bforced\b|\bcommentary\b|\bkaraoke\b|간판|노래/i.test(label),translated=Boolean(track?.translatedUrl)||/\bai\b|\bauto(?:matic)?\b|\bmachine\b|번역/i.test(label);if(special)return 3;if(translated)return 2;if(/\bfull\b|\bdialog(?:ue)?\b|\bcomplete\b|\bmain\b|대사|전체/i.test(label))return 0;return 1}
+function preferredKoreanSubtitleTrack(tracks){return (Array.isArray(tracks)?tracks:[]).map((track,index)=>({track,index})).filter(item=>item.track&&isKoreanTrack(item.track)).sort((a,b)=>koreanSubtitleTrackRank(a.track)-koreanSubtitleTrackRank(b.track)||Number(!(a.track.default||a.track.isDefault))-Number(!(b.track.default||b.track.isDefault))||a.index-b.index)[0]?.track||null}
+function subtitleTrackDisplayRank(track){if(isKoreanTrack(track))return koreanSubtitleTrackRank(track);if(/english|^en(?:[-_]|$)/i.test(`${track?.label||''} ${track?.language||''}`))return 4;if(/japanese|^ja(?:[-_]|$)/i.test(`${track?.label||''} ${track?.language||''}`))return 5;return 6}
 // Re:ANIME/FlixCloud and Miruro expose every subtitle language; Android v0.3.9 lets the user pick one. The "reanime"
 // subtitle source stands for the playing source's tracks.
 const TRACK_PROVIDERS=['reanime','miruro'];
@@ -3004,8 +3013,7 @@ function renderSubtitleTracks(){
   $('#subtitleTrackState').textContent=status;$('#reloadSubtitleTracks').classList.toggle('hidden',provider!=='reanime'||Boolean(tracks.length||loading));
   // Korean, English and Japanese first; a label like "Chinese (Chinese (Han, Simplified) - Full Subtitles)" shows the
   // language on top and the rest small underneath.
-  const rank=track=>isKoreanTrack(track)?0:/english|^en(?:[-_]|$)/i.test(`${track.label} ${track.language||''}`)?1:/japanese|^ja(?:[-_]|$)/i.test(`${track.label} ${track.language||''}`)?2:3;
-  list.replaceChildren(...tracks.map((track,index)=>({track,index})).sort((a,b)=>rank(a.track)-rank(b.track)||a.index-b.index).map(({track})=>{const button=document.createElement('button'),selected=currentPlaybackContext.selectedSubtitleTrack===track.url;button.type='button';button.className=`track-option${selected?' selected':''}`;button.setAttribute('aria-pressed',String(selected));button.title=track.label;
+  list.replaceChildren(...tracks.map((track,index)=>({track,index})).sort((a,b)=>subtitleTrackDisplayRank(a.track)-subtitleTrackDisplayRank(b.track)||Number(!(a.track.default||a.track.isDefault))-Number(!(b.track.default||b.track.isDefault))||a.index-b.index).map(({track})=>{const button=document.createElement('button'),selected=currentPlaybackContext.selectedSubtitleTrack===track.url;button.type='button';button.className=`track-option${selected?' selected':''}`;button.setAttribute('aria-pressed',String(selected));button.title=track.label;
     const parts=String(track.label||'').match(/^(.*?)\s*\((.*)\)$/),name=parts?.[1]||track.label,detail=parts?parts[2].replace(name,'').replace(/^[\s-]+/,'').trim():'';
     button.innerHTML=`<span><b>${escapeHtml(name)}</b>${detail?`<em>${escapeHtml(detail)}</em>`:''}</span><small>${escapeHtml(String(track.format||'vtt').toUpperCase())}${track.translatedUrl?' · 번역됨':''}</small>`;button.onclick=()=>selectSubtitleTrack(track);return button}));
 }

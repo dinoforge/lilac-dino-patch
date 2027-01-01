@@ -31,6 +31,7 @@ test('switching episodes while Jimaku loads cannot read or apply the old source'
   assert.equal(result,null);assert.equal(reads,0);
 });
 const appSource=fs.readFileSync(path.resolve(__dirname,'../src/app.js'),'utf8');
+const koreanTrackHelpers=appSource.slice(appSource.indexOf('function isKoreanTrack(track)'),appSource.indexOf('// Re:ANIME/FlixCloud and Miruro expose every subtitle language'));
 const ensure=appSource.slice(appSource.indexOf('async function ensureSubtitle('),appSource.indexOf('// No Korean subtitle anywhere',appSource.indexOf('async function ensureSubtitle(')));
 for(const source of ['kairan','csora','anissia'])for(const saved of [false,true])test(`${source} ${saved?'saved':'online'} Korean subtitle is used without background translation`,async()=>{
   let translated=0,applied=0;
@@ -38,8 +39,28 @@ for(const source of ['kairan','csora','anissia'])for(const saved of [false,true]
     $:()=>({classList:{add(){}},textContent:''}),subtitleStoreKey:()=> 'episode',preferredSubtitleSource:()=> 'reanime',prefersAiSubtitle:()=>false,
     renderSavedSubtitleList:()=>{},setSubtitleAvailability:()=>{},translateAlongside:()=>{},applySavedSubtitle:async()=>{applied++},attachOnlineSubtitle:()=>{applied++},onlineSubtitleFor:async()=>({source,result:{}}),subtitleSearchAnime:()=>({}),
     isKoreanTrack:()=>false,autoTranslate:async()=>{translated++;return true},offerKoreanSubtitle:()=>{},renderSubtitleTracks:()=>{}};
-  vm.createContext(context);vm.runInContext(ensure,context);
+  vm.createContext(context);vm.runInContext(`${koreanTrackHelpers}\n${ensure}`,context);
   assert.equal(await context.ensureSubtitle(null,'show',1),true);assert.equal(applied,1);assert.equal(translated,0);
+});
+test('automatic stream subtitle selection prefers a full Korean dialogue track over signs-only and AI tracks', async () => {
+  const attached=[];
+  const tracks=[
+    {url:'signs',language:'ko',label:'한국어 Signs & Songs'},
+    {url:'ai',language:'ko',label:'한국어 AI 번역',translatedUrl:'translated'},
+    {url:'dialogue',language:'ko',label:'Korean Full'},
+    {url:'plain',language:'ko',label:'한국어'}
+  ];
+  const context={window:{lilac:{savedSubtitles:async()=>[]}},localStorage:{getItem:()=>null},playbackRequestId:1,subtitleSelectionRequestId:0,
+    ONLINE_SUBTITLE_SOURCES:['kairan','csora','anissia'],currentPlaybackContext:{episode:{provider:'reanime'},subtitleTracks:tracks},currentSubtitle:null,
+    subtitleStoreKey:()=> 'episode',preferredSubtitleSource:()=> 'reanime',prefersAiSubtitle:()=>false,renderSavedSubtitleList:()=>{},setSubtitleAvailability:()=>{},
+    translateAlongside:()=>{},applySavedSubtitle:async()=>{},attachOnlineSubtitle:()=>{},onlineSubtitleFor:async()=>null,subtitleSearchAnime:()=>({}),
+    autoTranslate:async()=>false,offerKoreanSubtitle:()=>{},renderSubtitleTracks:()=>{},trackSourceLabel:()=> 'Re:Anime',attachSubtitle:(...args)=>attached.push(args),
+    $:()=>({classList:{add(){}},textContent:''})};
+  vm.createContext(context);vm.runInContext(`${koreanTrackHelpers}\n${ensure}\nthis.ensureSubtitle=ensureSubtitle`,context);
+
+  assert.equal(await context.ensureSubtitle({subtitleUrl:'https://example.invalid/stream.vtt',subtitleTracks:tracks},'작품',1),true);
+  assert.equal(context.currentPlaybackContext.selectedSubtitleTrack,'dialogue');
+  assert.equal(attached[0][1],'Re:Anime Korean Full 자막');
 });
 test('downloaded Korean fansubs do not trigger Jimaku or track translation',async t=>{
   const {DownloadManager}=require('../electron/download-manager.cjs');

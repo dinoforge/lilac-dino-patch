@@ -666,6 +666,10 @@ test('Adult Catalog active-filter chips identify each condition and allow one co
   assert.match(html,/id="adultCatalogActiveFilters"[^>]*aria-label="적용 중인 검색 조건"[^>]*hidden/);
   assert.match(app,/button\.setAttribute\('aria-label',`검색 조건 해제: \$\{entry\.label\}`\)/);
   assert.match(app,/if\(control\)control\.value='';\s*adultCatalog\.displayPage=0;\s*renderAdultCatalog\(\);/);
+  assert.match(app,/const restoreFocus=document\.activeElement===button/);
+  assert.match(app,/nextChip\|\|/);
+  assert.match(app,/focusEntry\?\.controlId\|\|entry\.controlId/);
+  assert.match(app,/\.focus\?\.\(\)/);
   const css=readFileSync(path.join(__dirname,'..','src','adult-catalog.css'),'utf8');
   assert.match(css,/\.adult-catalog-active-filters\{display:flex;flex-wrap:wrap/);
   assert.match(css,/\.adult-catalog-filter-chip:focus-visible/);
@@ -681,20 +685,24 @@ test('Adult Catalog reuses stable filter chips before clearing one condition and
   ]);
   const container={hidden:true,dataset:{},children:[],replaceChildren(...children){this.children=children;}};
   const buttons=[];
+  const document={activeElement:null,createElement(tag){
+    const button={tag,attributes:{},handlers:{},dataset:{},setAttribute(name,value){this.attributes[name]=value;},
+      focus(){document.activeElement=this;},
+      addEventListener(name,handler){this.handlers[name]=handler;}};
+    buttons.push(button);
+    return button;
+  }};
   const catalog={displayPage:4};
   let renders=0;
+  let render;
   const activeEntries=extractFunction('adultCatalogActiveFilterEntries','renderAdultCatalogActiveFilters');
-  const render=extractFunction('renderAdultCatalogActiveFilters','renderAdultCatalogFilterOptions',{
+  render=extractFunction('renderAdultCatalogActiveFilters','renderAdultCatalogFilterOptions',{
     adultCatalogActiveFilterEntries:activeEntries,
     adultCatalog:catalog,
     $:selector=>selector==='#adultCatalogActiveFilters'?container:controls.get(selector.slice(1))||null,
-    document:{createElement(tag){
-      const button={tag,attributes:{},handlers:{},setAttribute(name,value){this.attributes[name]=value;},
-        addEventListener(name,handler){this.handlers[name]=handler;}};
-      buttons.push(button);
-      return button;
-    }},
-    renderAdultCatalog(){renders++;}
+    document,
+    renderAdultCatalog(){renders++;render('frieren',{provider:controls.get('adultCatalogProviderFilter').value,year:controls.get('adultCatalogYearFilter').value,
+      format:controls.get('adultCatalogFormatFilter').value,status:controls.get('adultCatalogStatusFilter').value});}
   });
 
   render('frieren',{provider:'reanime',year:'2023',format:'tv',status:'manual'});
@@ -716,6 +724,7 @@ test('Adult Catalog reuses stable filter chips before clearing one condition and
   assert.ok(updatedYearChip);
   assert.notEqual(updatedYearChip,yearChip,'a changed facet creates the updated accessible chip');
   assert.equal(updatedYearChip.attributes['aria-label'],'검색 조건 해제: 연도: 2024');
+  document.activeElement=updatedYearChip;
   updatedYearChip.handlers.click();
   assert.equal(controls.get('adultCatalogYearFilter').value,'');
   assert.equal(controls.get('adultCatalogProviderFilter').value,'reanime');
@@ -724,6 +733,8 @@ test('Adult Catalog reuses stable filter chips before clearing one condition and
   assert.equal(controls.get('adultCatalogSearch').value,'Frieren');
   assert.equal(catalog.displayPage,0);
   assert.equal(renders,1);
+  assert.equal(document.activeElement.dataset.filterKey,'format',
+    'keyboard removal focuses the adjacent active condition instead of dropping focus');
 });
 
 test('Adult Catalog search and management controls form one responsive query panel above the result grid', () => {
