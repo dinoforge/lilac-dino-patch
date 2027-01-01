@@ -1689,7 +1689,7 @@ mod tests {
     #[test]
     fn production_registry_contains_verified_requested_modules() {
         let registry = production_registry();
-        assert_eq!(registry.module_count(), 10);
+        assert_eq!(registry.module_count(), 11);
         assert_eq!(registry.status_label(), "03 검증 모듈 등록됨 · 설치 상태 검사 필요");
         assert_eq!(registry.status_json()["status"], "VERIFIED_FIX_MODULES_REGISTERED");
         assert_eq!(
@@ -1708,8 +1708,9 @@ mod tests {
             "dino.patch03.module.episode-korean-subtitle-availability".into(),
             "dino.patch03.module.op-ed-skip-shortcut".into(),
             "dino.patch03.module.korean-episode-title-display".into(),
+            "dino.patch03.module.korean-subtitle-track-priority".into(),
         ]));
-        assert_eq!(registry.status_json()["registeredModules"].as_array().unwrap().len(), 10);
+        assert_eq!(registry.status_json()["registeredModules"].as_array().unwrap().len(), 11);
         assert_eq!(registry.status_json()["newInstallEnabled"], true);
         assert_eq!(registry.status_json()["newInstallPolicy"], "STRUCTURE_AND_MODULE_LEDGER_CHECKED");
         assert_eq!(registry.status_json()["sharedTransactionPathImplemented"], true);

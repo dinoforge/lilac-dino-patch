@@ -1019,7 +1019,7 @@ init();
             "dino.patch03.module.episode-korean-subtitle-availability";
         const ASS_STYLE_ID: &str = "dino.patch03.module.ass-plain-dialogue-user-style";
         let production = production_registry();
-        assert_eq!(production.module_count(), 10);
+        assert_eq!(production.module_count(), 11);
         assert_eq!(production.registered_ids(), BTreeSet::from([
             GENRE_ID.to_owned(),
             TAGS_ID.to_owned(),
@@ -1031,6 +1031,7 @@ init();
             EPISODE_SUBTITLES_ID.to_owned(),
             "dino.patch03.module.op-ed-skip-shortcut".to_owned(),
             "dino.patch03.module.korean-episode-title-display".to_owned(),
+            "dino.patch03.module.korean-subtitle-track-priority".to_owned(),
         ]));
         assert_eq!(production.status_json()["newInstallEnabled"], true);
 

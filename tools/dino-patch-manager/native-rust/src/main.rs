@@ -486,7 +486,7 @@ mod tests {
     fn manager_status_reports_verified_patch03_modules_separately_from_legacy_flix() {
         let status = status_json(transaction::Status::new("UNPATCHED", "0.5.68", "read-only"));
         assert_eq!(status["requestModules"]["status"], "VERIFIED_FIX_MODULES_REGISTERED");
-        assert_eq!(status["requestModules"]["registeredModuleCount"], 10);
+        assert_eq!(status["requestModules"]["registeredModuleCount"], 11);
         assert_eq!(status["requestModules"]["newInstallEnabled"], true);
         assert_eq!(status["requestModuleCliSelectionAvailable"], true);
         assert_eq!(status["requestModules"]["managerModuleSelectionAvailable"], true);
