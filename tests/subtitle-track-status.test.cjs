@@ -122,3 +122,20 @@ test('Korean dialogue tracks sort before translated and signs-only tracks while 
   assert.equal(buttons.find(button => button.title === '한국어 Signs & Songs').attributes['aria-pressed'], 'true',
     'reordering the choices keeps the user-selected track visibly selected');
 });
+
+test('English translation labels receive translated-track priority and an honest UI marker', () => {
+  const tracks = [
+    { url: 'translated', label: 'Korean Translation', language: 'ko', default: true },
+    { url: 'regular', label: '한국어', language: 'ko' },
+    { url: 'dialogue', label: 'Korean Full', language: 'ko' }
+  ];
+  const h = harness('reanime', tracks);
+
+  assert.equal(h.context.preferredKoreanSubtitleTrack(tracks).url, 'dialogue');
+  h.context.renderTracks();
+  const buttons = h.elements.get('#subtitleTrackList').children;
+  assert.deepEqual(Array.from(buttons, button => button.title), [
+    'Korean Full', '한국어', 'Korean Translation'
+  ]);
+  assert.match(buttons.find(button => button.title === 'Korean Translation').innerHTML, /번역 트랙/);
+});

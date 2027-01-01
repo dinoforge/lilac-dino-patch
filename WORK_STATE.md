@@ -1880,3 +1880,12 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **최신 ASAR — BLOCKED:** v0.5.68 고정 원본의 로컬 SHA는 기준값과 일치했다. 다만 최신 연도 판정 변경을 포함한 ASAR는 생성·내용 대조되지 않았고 최신 ASAR SHA도 없다. 이전 임시 시도는 최종 내용 검사에서 검증 스크립트의 `@electron/asar` 모듈 경로 오류가 났으며, 임시 산출물이 정리돼 재사용하지 않는다. 생성 프리뷰 정책은 계속 `registered=false`, `installable=false`다.
 - **실제 제품 — NOT_TESTED:** 최신 ASAR 기반 Electron UI, 공급원·AniList, 영상 및 자막 재생, ASS 특수 효과, 격리 적용·제거·원본 복원, Manager GUI, Updater 및 동일 조건 성능 비교는 이번 변경 기준으로 수행하지 않았다.
 - **보호·Git:** 실제 설치본·프로필·백업은 변경하지 않았다. 요청 변경은 `7763c94bd26c9f54de74cd83f5e0508f4a80f9b4`로 커밋하고 `git push origin HEAD:refs/heads/main`으로 일반 푸시했다. 푸시 확인에서 `origin/main` SHA가 로컬과 일치했다. 무관 tracked 변경 7개와 미추적 항목 5개는 unstaged 상태로 보존한다.
+
+## 2027-01-02 Patch 03 번역 자막 우선순위 및 통합 빌드 재개
+
+- **Patch 03 플레이어 — PARTIAL:** 자동 한국어 트랙 분류가 `translatedUrl`, AI/자동/기계 표기와 한국어 `번역`은 낮은 우선순위로 내렸지만 영문 `Translation`/`Translated`를 놓쳐, 기본 표시가 붙은 번역 트랙이 일반 한국어 트랙보다 먼저 선택될 수 있었다. 영문 translation/transcript 표기도 낮은 우선순위로 처리하고 선택 목록에 `번역 트랙`을 표시한다. 대사/전체 트랙 우선순위와 기존 사용자 선택 표시를 유지한다.
+- **집중 검사 — PASS:** `tests/subtitle-track-status.test.cjs` 6/6, 변경 `src/app.js` 및 테스트의 `node --check`, `git diff --check` 통과. 실서비스 자막 목록/재생은 호출하지 않았다.
+- **공식 입력 — PARTIAL:** 공식 GitHub 최신 릴리스 페이지에서 v0.5.68을 확인했다. 저장된 격리 테스트 복사본의 `app.asar`는 SHA-256 `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2` 및 패키지 버전 `0.5.68`과 일치했다. 격리 E scratch에서 `src/app.js`의 기존 source-setting anchor가 원본에 한 번 존재함은 확인했지만, 전체 manifest 연결 및 모든 Patch 03 모듈 수용 조건 검증은 아니다.
+- **Cargo/Manager — BLOCKED:** 사용자가 환경 복구를 알린 뒤 승인된 표준 `Invoke-RustDevBuild` 경로를 한 번 실행했지만 공유 target의 `.cargo-build-lock`에서 컴파일 전에 `Access denied (os error 5)`, Cargo exit 101로 다시 멈췄다. 잠금·권한·프로세스·정리 훅은 변경하지 않았고 동일 경로 진단을 반복하지 않았다. 기존 별도 target은 확인되지 않았다. 최신 바이너리 생성을 위해 별도 target이 필요하지만, 예상 디스크 사용량과 재사용 가능성 확인 및 사용자 승인 전에는 만들지 않았다.
+- **최신 ASAR/조합/실제 제품 — BLOCKED 또는 NOT_TESTED:** 기존 MSVC exe는 현재 manifest 변경 커밋보다 오래되어 최신 `src/app.js`와 manifest를 포함한다고 확인할 수 없다. 따라서 이 회차 소스로 새 ASAR를 생성하지 않았고 7개 조합, 격리 적용·제거·복원, 최신 ASAR 기반 Electron GUI, 외부 공급원/재생, Manager GUI, Updater 및 성능 비교를 수행하지 않았다. ASS 실제 렌더링도 `NOT_TESTED`; 후보 미등록 상태를 유지한다.
+- **보호/Git:** 실제 사용자 설치본·프로필·백업·v0.2.3 산출물은 변경하지 않았다. 기존 무관 tracked 7개와 untracked 5개는 보존했다. 새 별도 target 승인 전까지 Rust/ASAR 통합 단계는 차단 상태다.
