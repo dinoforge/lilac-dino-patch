@@ -74,9 +74,12 @@ class FakeElement {
     if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(item => item !== this);
     this.isConnected = false;
   }
-  click() { this.listeners.get('click')?.({ target: this, currentTarget: this }); }
+  click() { this.listeners.get('click')?.({ target: this, currentTarget: this, stopPropagation() {} }); }
   matches(selector) {
     if (selector === 'button') return this.tagName === 'BUTTON';
+    if (selector === '.search-provider-chip') return this.className === 'search-provider-chip';
+    if (selector.startsWith('[data-retry-provider="') && selector.endsWith('"]'))
+      return this.dataset.retryProvider === selector.slice(21, -2);
     if (selector === 'option[value="integrated"]') return this.tagName === 'OPTION' && this.value === 'integrated';
     if (selector === 'button[data-value="integrated"]') return this.tagName === 'BUTTON' && this.dataset.value === 'integrated';
     if (selector === '[data-provider-source][aria-pressed="true"]') return this.dataset.providerSource != null && this.attributes.get('aria-pressed') === 'true';
@@ -164,7 +167,10 @@ function makeBridgeContext(api, options = {}) {
   const window = {
     LilacIntegratedSearch: api,
     lilac: {
-      providerCatalog: async (provider, query) => { calls.catalog.push({ provider, query }); return results[provider] || []; },
+      providerCatalog: async (provider, query, _offset, _sort, request) => {
+        calls.catalog.push({ provider, query, request });
+        return options.providerCatalog ? options.providerCatalog(provider, query, results[provider] || []) : results[provider] || [];
+      },
       providerDetail: async item => ({ data: item, episodes: [] }),
       providerResolve: async episode => episode
     },
@@ -299,6 +305,7 @@ test('group source selection calls the original detail entry point and renders o
 test('a provider filter selects that provider as the initial detail source', { skip: cleanSourceOnly }, async () => {
   const app = makeBridgeContext(loadIntegratedSearch());
   await app.window.doSearch('Frieren Season 2');
+  assert.equal(app.document.querySelector('#searchProviderFilters').getAttribute('role'), 'group');
   app.document.querySelector('#searchProviderFilters').querySelectorAll('button')
     .find(button => button.dataset.provider === 'miruro').click();
 
@@ -312,14 +319,17 @@ test('a provider filter selects that provider as the initial detail source', { s
 test('provider failures remain distinct from empty results and do not suppress healthy providers', { skip: cleanSourceOnly }, async () => {
   const api = loadIntegratedSearch();
   const app = makeBridgeContext(api);
+  let failMiruroOnce = true;
   const reanime = {
     provider: 'reanime', id: 'known-title', mal_id: 'reanime:known-title', anilistId: 999001,
     title: 'Independent result', year: 2025, type: 'TV'
   };
+  const miruro = { ...reanime, provider: 'miruro', id: 'miruro-known-title', mal_id: 'miruro:miruro-known-title' };
   app.window.lilac.providerCatalog = async (provider, query) => {
     app.calls.catalog.push({ provider, query });
-    if (provider === 'miruro') throw new Error('test-only provider failure');
+    if (provider === 'miruro' && failMiruroOnce) { failMiruroOnce = false; throw new Error('test-only provider failure'); }
     if (provider === 'reanime') return [reanime];
+    if (provider === 'miruro') return [miruro];
     return [];
   };
   await app.window.doSearch('Independent result');
@@ -328,6 +338,25 @@ test('provider failures remain distinct from empty results and do not suppress h
   assert.ok(statuses.some(button => button.dataset.provider === 'miruro' && button.dataset.state === 'failed'));
   assert.ok(statuses.some(button => button.dataset.provider === 'animenosub' && button.dataset.state === 'ready'));
   assert.match(app.document.querySelector('#searchStatus').textContent, /응답 오류: Miruro/);
+  const retry = statuses.find(button => button.dataset.retryProvider === 'miruro');
+  assert.equal(retry.getAttribute('aria-label'), 'Miruro 공급원 다시 검색');
+  retry.click();
+  for (let attempt = 0; attempt < 20; attempt++) {
+    await new Promise(resolve => setImmediate(resolve));
+    if (!app.document.querySelector('#searchProviderFilters').querySelectorAll('button')
+      .some(button => button.dataset.retryProvider === 'miruro')) break;
+  }
+  const afterRetry = app.document.querySelector('#searchProviderFilters').querySelectorAll('button');
+  assert.ok(!afterRetry.some(button => button.dataset.retryProvider === 'miruro'),
+    'a successful targeted retry removes only the stale failure action');
+  assert.ok(afterRetry.some(button => button.dataset.provider === 'miruro' && button.dataset.state === 'ready'),
+    'the previously failed supplier is shown as ready after its retry');
+  assert.ok(app.window.__dinoPatch03Bridge.getSearchSnapshot().some(group =>
+    group.sourceItems.some(item => item.provider === 'reanime')
+      && group.sourceItems.some(item => item.provider === 'miruro')),
+  'the retried provider is merged with the healthy result without dropping it');
+  assert.equal(app.calls.catalog.filter(call => call.provider === 'miruro').length, 2,
+    'retry issues one additional request to the failed provider only');
 });
 
 test('title variants query ready-empty and skipped providers, avoid failed providers, and remain capped at three terms', { skip: cleanSourceOnly }, async () => {

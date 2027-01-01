@@ -70,7 +70,9 @@
     }).catch(()=>{});
   const groupBySourceId = new Map();
   let resultGroups = [];
+  let resultItems = [];
   let resultStatuses = [];
+  let resultTitleVariantEvidence = [];
   let currentFilter = 'all';
   let searchSequence = 0;
   let activeSearchController = null;
@@ -81,7 +83,7 @@
     activeSearchController = null;
     if (statusMessage) {
       const status = document.querySelector('#searchStatus');
-      if (status) status.textContent = statusMessage;
+      if (status) { status.textContent = statusMessage; status.setAttribute('aria-busy', 'false'); }
     }
     return true;
   }
@@ -935,6 +937,7 @@
     filterRoot = document.createElement('div');
     filterRoot.id = 'searchProviderFilters';
     filterRoot.className = 'search-provider-filters hidden';
+    filterRoot.setAttribute('role', 'group');
     filterRoot.setAttribute('aria-label', '검색 결과 공급원 필터');
     status.insertAdjacentElement('afterend', filterRoot);
     return filterRoot;
@@ -1071,7 +1074,11 @@
     const joinedText = combinedSources ? ` · 동일 작품 공급원 ${combinedSources}개 자동 묶음` : '';
     const advice = api.diagnoseProviderStatuses?.(resultStatuses);
     const adviceText = advice?.message ? ` · 안내: ${advice.message}` : '';
-    document.querySelector('#searchStatus').textContent = `“${currentQuery}” 검색 결과 ${summary}${failureText}${missingText}${limitedText}${joinedText}${adviceText}`;
+    const status = document.querySelector('#searchStatus');
+    if (status) {
+      status.textContent = `“${currentQuery}” 검색 결과 ${summary}${failureText}${missingText}${limitedText}${joinedText}${adviceText}`;
+      status.setAttribute('aria-busy', 'false');
+    }
   }
 
   function renderFilters() {
@@ -1080,6 +1087,8 @@
     container.replaceChildren();
     container.classList.remove('hidden');
     const add = (provider, label, count, state = 'ready') => {
+      const entry = document.createElement('div');
+      entry.className = 'search-provider-entry';
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'search-provider-chip';
@@ -1104,11 +1113,26 @@
       button.append(labelNode, detailNode);
       button.addEventListener('click', () => {
         currentFilter = provider;
-        container.querySelectorAll('button').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+        container.querySelectorAll('.search-provider-chip').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
         renderFilteredGroups();
         updateSearchStatus();
       });
-      container.append(button);
+      entry.append(button);
+      if (state === 'failed' || state === 'partial') {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'search-provider-retry';
+        retry.dataset.retryProvider = provider;
+        retry.textContent = '재시도';
+        retry.title = `${label}만 다시 검색`;
+        retry.setAttribute('aria-label', `${label} 공급원 다시 검색`);
+        retry.addEventListener('click', event => {
+          event.stopPropagation();
+          retrySearchProvider(provider, retry);
+        });
+        entry.append(retry);
+      }
+      container.append(entry);
     };
     add('all', '전체', resultGroups.length);
     for (const status of resultStatuses) {
@@ -1117,9 +1141,54 @@
     }
   }
 
+  async function retrySearchProvider(provider, button) {
+    const priorStatus = resultStatuses.find(status => status.provider === provider);
+    if (!integratedMode() || !currentQuery || !providers.includes(provider)
+      || !['failed', 'partial'].includes(priorStatus?.state)) return;
+    activeSearchController?.abort();
+    const controller = new AbortController();
+    activeSearchController = controller;
+    const sequence = ++searchSequence;
+    if (button) button.disabled = true;
+    const status = document.querySelector('#searchStatus');
+    if (status) {
+      status.textContent = `${status.textContent} · ${labels[provider] || provider} 다시 검색 중`;
+      status.setAttribute('aria-busy', 'true');
+    }
+    try {
+      const retry = await api.searchProviders({
+        providers: [provider], concurrency: 2, maxPages: 2, timeoutMs: 12000,
+        signal: controller.signal, search: cachedCatalog, localSearch: localKoreanCatalog,
+        query: currentQuery
+      });
+      if (sequence !== searchSequence || controller.signal.aborted) return;
+      const retained = {
+        items: resultItems.filter(item => item?.provider !== provider),
+        statuses: resultStatuses.filter(item => item.provider !== provider),
+        titleVariantEvidence: resultTitleVariantEvidence
+      };
+      const merged = api.mergeSearchResults(retained, retry);
+      merged.titleVariantsResolved = true;
+      applyResults(merged);
+      workIndex.rememberSearch(currentQuery, merged);
+    } catch (error) {
+      if (sequence !== searchSequence || controller.signal.aborted || error?.name === 'AbortError') return;
+      renderFilters();
+      updateSearchStatus();
+      if (status) {
+        status.textContent += ` · ${labels[provider] || provider} 재시도 실패`;
+        status.setAttribute('aria-busy', 'false');
+      }
+    } finally {
+      if (activeSearchController === controller) activeSearchController = null;
+    }
+  }
+
   function applyResults(result) {
     const items = Array.isArray(result?.items) ? result.items : [];
+    resultItems = items;
     resultStatuses = Array.isArray(result?.statuses) ? result.statuses : [];
+    resultTitleVariantEvidence = Array.isArray(result?.titleVariantEvidence) ? result.titleVariantEvidence : [];
     window.DinoPatchSettings?.recordProviderStatuses?.(resultStatuses);
     for (const item of items) {
       if (typeof window.rememberAnime === 'function') window.rememberAnime(item);
@@ -1154,7 +1223,9 @@
     currentQuery = query;
     currentFilter = 'all';
     resultGroups = [];
+    resultItems = [];
     resultStatuses = [];
+    resultTitleVariantEvidence = [];
     groupBySourceId.clear();
     if (typeof window.cancelPendingPlaybackLookups === 'function') window.cancelPendingPlaybackLookups();
     if (typeof window.saveRecentSearch === 'function') window.saveRecentSearch(query);
@@ -1162,6 +1233,7 @@
     document.querySelector('#pageSearch').value = query;
     document.querySelector('#globalSearch').value = query;
     document.querySelector('#searchStatus').textContent = 'RE:Anime · Miruro · Animenosub에서 검색 중...';
+    document.querySelector('#searchStatus').setAttribute('aria-busy', 'true');
     document.querySelector('#searchGrid').replaceChildren();
     document.querySelector('#filterMore')?.classList.add('hidden');
     document.querySelector('#filterBar')?.classList.add('hidden');
@@ -1279,6 +1351,7 @@
     } catch (error) {
       if (sequence === searchSequence && !searchController.signal.aborted) {
         document.querySelector('#searchStatus').textContent = `통합 검색을 완료하지 못했습니다: ${String(error?.message || error)}`;
+        document.querySelector('#searchStatus').setAttribute('aria-busy', 'false');
       }
     } finally {
       if (activeSearchController === searchController) activeSearchController = null;

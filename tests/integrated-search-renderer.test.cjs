@@ -77,6 +77,111 @@ test('search status exposes loading, warning and completion through the existing
   assert.equal(status.attributes['aria-busy'], 'false');
 });
 
+test('failed and partial integrated providers expose a separate accessible retry action', () => {
+  class FakeElement {
+    constructor(tag) { this.tagName = tag; this.dataset = {}; this.children = []; this.attributes = {}; this.listeners = {}; this.className = ''; this.textContent = ''; this.title = ''; this.type = ''; }
+    append(...items) { this.children.push(...items); }
+    replaceChildren(...items) { this.children = items; }
+    addEventListener(name, listener) { this.listeners[name] = listener; }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    get classList() { return { remove: () => {}, add: () => {} }; }
+    querySelectorAll(selector) {
+      const found = [];
+      const visit = element => {
+        if (selector === '.search-provider-chip' && element.className === 'search-provider-chip') found.push(element);
+        if (selector === 'button' && element.tagName === 'button') found.push(element);
+        for (const child of element.children || []) visit(child);
+      };
+      visit(this);
+      return found;
+    }
+  }
+  const container = new FakeElement('div');
+  const groups = [{ sourceItems: [{ provider: 'reanime' }] }];
+  const requestedRetries = [];
+  const env = {
+    $: selector => selector === '#searchProviderFilters' ? container : null,
+    document: { createElement: tag => new FakeElement(tag) },
+    currentSearchGroups: groups,
+    currentSearchFilter: 'all',
+    currentSearchStatuses: [
+      { provider: 'reanime', state: 'ready' },
+      { provider: 'miruro', state: 'failed' },
+      { provider: 'animenosub', state: 'partial' }
+    ],
+    SOURCE_LABELS: { reanime: 'RE:Anime', miruro: 'Miruro', animenosub: 'Animenosub' },
+    LilacIntegratedSearch: { filterGroups: (items, provider) => provider === 'all' ? items : items.filter(group => group.sourceItems.some(item => item.provider === provider)) },
+    renderIntegratedSearchCards() {},
+    updateIntegratedSearchStatus() {},
+    retryIntegratedSearchProvider: provider => requestedRetries.push(provider)
+  };
+  const start = app.indexOf('function renderIntegratedSearchFilters(');
+  const end = app.indexOf('\nasync function retryIntegratedSearchProvider(', start);
+  assert.ok(start >= 0 && end > start, 'missing integrated search filter renderer');
+  const render = vm.runInNewContext(`(${app.slice(start, end).trim()})`, env);
+  render();
+
+  const retryButtons = container.querySelectorAll('button').filter(button => button.dataset.retryProvider);
+  assert.deepEqual(retryButtons.map(button => button.dataset.retryProvider), ['miruro', 'animenosub']);
+  assert.deepEqual(retryButtons.map(button => button.getAttribute('aria-label')), [
+    'Miruro 공급원 다시 검색', 'Animenosub 공급원 다시 검색'
+  ]);
+  const filterButtons = container.querySelectorAll('.search-provider-chip');
+  assert.equal(filterButtons.length, 4, 'the all-results and provider filter controls remain separate from retries');
+  let stopped = false;
+  retryButtons[0].listeners.click({ stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true, 'retry activation does not also change the selected provider filter');
+  assert.deepEqual(requestedRetries, ['miruro']);
+});
+
+test('retrying one provider replaces only that provider and preserves prior search evidence', async () => {
+  const button = { disabled: false };
+  const status = { textContent: '기존 검색 상태' };
+  const retryRun = { items: [{ provider: 'miruro', id: 'new' }], statuses: [{ provider: 'miruro', state: 'ready' }] };
+  const calls = [];
+  let applied = null;
+  const baseItems = [{ provider: 'miruro', id: 'old' }, { provider: 'reanime', id: 'kept' }];
+  const evidence = [{ term: 'verified title', kind: 'anilist' }];
+  const env = {
+    state: { contentSourceMode: 'integrated', source: 'reanime' },
+    currentSearchQuery: '작품 검색',
+    currentSearchStatuses: [{ provider: 'miruro', state: 'partial' }, { provider: 'reanime', state: 'ready' }],
+    currentSearchItems: baseItems,
+    currentSearchTitleVariantEvidence: evidence,
+    activeIntegratedSearchController: null,
+    doSearch: {},
+    AbortController,
+    contentSearchProviders: () => ['reanime', 'miruro', 'animenosub'],
+    LilacIntegratedSearch: {
+      searchProviders: async options => { calls.push(options); return retryRun; },
+      mergeSearchResults: (...runs) => ({ items: runs.flatMap(run => run.items), statuses: runs.flatMap(run => run.statuses), evidence: runs[0].titleVariantEvidence })
+    },
+    SOURCE_LABELS: { miruro: 'Miruro' },
+    $: selector => selector.includes('data-retry-provider') ? button : status,
+    setIntegratedSearchStatus: (message, state, busy) => Object.assign(status, { textContent: message, state, busy }),
+    applyIntegratedSearchResult: result => { applied = result; env.setIntegratedSearchStatus('완료', 'ready', false); },
+    renderIntegratedSearchFilters() {}, updateIntegratedSearchStatus() {},
+    window: { lilac: { providerCatalog: (...args) => args } },
+    searchKoreanCatalog() {}
+  };
+  const start = app.indexOf('async function retryIntegratedSearchProvider(');
+  const end = app.indexOf('\nasync function loadIntegratedSearchTitleVariants(', start);
+  assert.ok(start >= 0 && end > start, 'missing integrated provider retry');
+  const retry = vm.runInNewContext(`(${app.slice(start, end).trim()})`, env);
+  await retry('miruro');
+
+  assert.equal(calls.length, 1);
+  assert.deepEqual([...calls[0].providers], ['miruro']);
+  assert.equal(calls[0].query, '작품 검색');
+  assert.equal(button.disabled, true, 'the retry control is disabled while the targeted request is running');
+  assert.deepEqual(JSON.parse(JSON.stringify(applied.items)), [baseItems[1], retryRun.items[0]],
+    'the stale result from the retried provider is replaced while other providers are preserved');
+  assert.deepEqual(JSON.parse(JSON.stringify(applied.evidence)), evidence);
+  assert.equal(env.activeIntegratedSearchController, null);
+  assert.equal(status.busy, false);
+});
+
 test('leaving a busy search cancels it and clears the live region busy state', () => {
   const start = app.indexOf('function invalidateIntegratedSearch()');
   const end = app.indexOf('\n', start);

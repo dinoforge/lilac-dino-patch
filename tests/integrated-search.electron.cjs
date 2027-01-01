@@ -44,6 +44,18 @@ const preloadSource = officialSourceRoot
 const appScriptSource = officialSourceRoot
   ? fs.readFileSync(path.join(officialSourceRoot, 'src', 'app.js'), 'utf8')
   : asar.extractFile(asarPath, 'src/app.js').toString('utf8');
+const rendererHtmlSource = officialSourceRoot
+  ? fs.readFileSync(path.join(officialSourceRoot, 'src', 'index.html'), 'utf8')
+  : asar.extractFile(asarPath, 'src/index.html').toString('utf8');
+const continueResumeRuntimeSource = officialSourceRoot
+  ? (() => {
+    const file = path.join(officialSourceRoot, 'src', 'dino-patch03-continue-resume-details.js');
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  })()
+  : (() => {
+    try { return asar.extractFile(asarPath, 'src/dino-patch03-continue-resume-details.js').toString('utf8'); }
+    catch { return ''; }
+  })();
 const adultCatalogCssSource = expectPatch02
   ? (officialSourceRoot
     ? fs.readFileSync(path.join(officialSourceRoot, 'src', 'adult-catalog.css'), 'utf8')
@@ -64,8 +76,12 @@ if (expectPatch02) assert.ok(supportsAdultCatalogSyncRefresh,
 if (expectPatch02) assert.match(adultCatalogCssSource,
   /#adultCatalogView \.adult-catalog-manual-decisions\{\s*box-sizing:border-box;width:100%;/,
   'the generated Patch 02 ASAR includes the full-width manual decision manager layout');
-const supportsLiveProgressFlush = appScriptSource.includes('window.addEventListener(\'beforeunload\',flushPlaybackHistory)')
-  && appScriptSource.includes('window.addEventListener(\'pagehide\',flushPlaybackHistory)');
+const supportsLiveProgressFlush = (appScriptSource.includes('window.addEventListener(\'beforeunload\',flushPlaybackHistory)')
+  && appScriptSource.includes('window.addEventListener(\'pagehide\',flushPlaybackHistory)'))
+  || (rendererHtmlSource.includes('dino-patch03-continue-resume-details.js')
+    && appScriptSource.includes('window.__dinoPatch03ContinueDetails?.bindSave')
+    && continueResumeRuntimeSource.includes("video.addEventListener('seeked', flush)")
+    && continueResumeRuntimeSource.includes("globalThis.addEventListener('pagehide', flush)"));
 const expectsExpiredProxyHistoryMigration = expectPatch01 && !isPatchedOfficialProfile && supportsExpiredProxyHistoryMigration;
 const channels = [...new Set([
   ...[...preloadSource.matchAll(/(?:ipcRenderer\.invoke|dinoSearchInvoke|cancelableSearchInvoke)\(\s*['"]([^'"]+)['"]/g)].map(match => match[1])
@@ -1271,12 +1287,21 @@ app.whenReady().then(async () => {
       'arbitrary error text and full media URLs are excluded from the copied report');
   }
 
-  testStage = 'window close progress flush';
+  testStage = 'pagehide progress flush before window close';
   const closeTime = await win.webContents.executeJavaScript(`(async () => {
     const video = document.querySelector('#video');
     const seeked = new Promise(resolve => video.addEventListener('seeked', resolve, { once: true }));
     video.currentTime = 6.25;
     await Promise.race([seeked, new Promise(resolve => setTimeout(resolve, 1000))]);
+    const windowCloseCurrentTime = video.currentTime;
+    const continueRuntimeAvailable = typeof window.__dinoPatch03ContinueDetails?.bindSave === 'function';
+    const continueSaveBound = video.dataset.dinoContinueSaveBound === 'true';
+    if (${JSON.stringify(supportsLiveProgressFlush)} && (!continueRuntimeAvailable || !continueSaveBound)) {
+      throw new Error('Patch 03 resume flush integration missing (runtime=' + continueRuntimeAvailable + ', bound=' + continueSaveBound + ')');
+    }
+    let liveSaveCalls = 0;
+    const originalSaveHistorySoon = saveHistorySoon;
+    saveHistorySoon = function (...args) { liveSaveCalls++; return originalSaveHistorySoon.apply(this, args); };
     if (${JSON.stringify(isPatchedOfficialProfile)}) {
       video.dispatchEvent(new Event('timeupdate'));
       video.pause();
@@ -1290,8 +1315,12 @@ app.whenReady().then(async () => {
       const inMemoryEpisode = state.history.find(entry => entry.episode?.provider === 'reanime' && Number(entry.episode?.number) === 1);
       if (!inMemoryEpisode) throw new Error('The in-memory Re:Anime episode is missing before the window-close check');
       inMemoryEpisode.progress = 96;
+      if (${JSON.stringify(supportsLiveProgressFlush)}) {
+        video.currentTime = 5.75;
+        window.dispatchEvent(new Event('pagehide'));
+      }
     }
-    return { currentTime: video.currentTime, duration: video.duration };
+    return { currentTime: windowCloseCurrentTime, flushedTime: video.currentTime, duration: video.duration, flushedProgress: Math.round(video.currentTime / video.duration * 100), liveSaveCalls };
   })()`);
   assert.ok(Math.abs(closeTime.currentTime - 6.25) < 0.05,
     `the test seek resolves near 6.25 seconds (${closeTime.currentTime}s)`);
@@ -1312,10 +1341,12 @@ app.whenReady().then(async () => {
     assert.ok(closeResumedProgress >= 50 && closeResumedProgress <= 54,
       `the target persists the most recent timeupdate near 52% (${closeResumedProgress}%)`);
   } else if (supportsLiveProgressFlush) {
-    assert.equal(closeResumedProgress, 52,
-      'closing the Electron window flushes the live position instead of retaining the older saved value');
+    assert.ok(closeTime.liveSaveCalls > 0,
+      `the selected pagehide handler invokes the history persistence path (${closeTime.liveSaveCalls} calls)`);
+    assert.equal(closeResumedProgress, closeTime.flushedProgress,
+      'the selected Patch 03 pagehide handler flushes the changed live position before the Electron window closes');
   } else {
-    console.log(`LIVE_PROGRESS_CLOSE=NOT_TESTED; target ASAR does not register beforeunload/pagehide flush handlers (stored value after close: ${closeResumedProgress}%).`);
+    console.log(`LIVE_PROGRESS_PAGEHIDE=NOT_TESTED; target ASAR has no detected live-position flush handler (stored value after close: ${closeResumedProgress}%).`);
   }
   const persistedProfileAfterFlow = await win.webContents.executeJavaScript(`({
     theme: localStorage.getItem('theme'),
@@ -1952,10 +1983,10 @@ app.whenReady().then(async () => {
   assert.deepEqual(rendererErrors, [], `renderer console errors: ${rendererErrors.join('; ')}`);
   const searchCalls = ipcCalls.filter(call => ['provider:catalog', 'catalog:search-korean', 'linkkf:search'].includes(call.channel));
   assert.ok(searchCalls.length >= 8, `synthetic provider search calls recorded (${searchCalls.length})`);
-  console.log(`Phase 1 smoke passed (${sourceProfile}): ${isPatchedOfficialProfile ? 'valid synthetic watch-history persistence' : (supportsExpiredProxyHistoryMigration ? 'expired proxy history migration' : 'valid synthetic history persistence')}, integrated search, source picker, local episode playback, active Korean VTT, saved progress and continue-watch resume, ${supportsDetailResumeChoice ? 'detail resume-choice UI' : 'detail resume-choice UI absent in this ASAR and not tested'}, ${supportsPlaybackDiagnostics ? 'privacy-filtered playback diagnostics' : 'playback diagnostics UI absent in this ASAR and not tested'}, ${supportsLiveProgressFlush ? 'live progress flush on Electron window close' : 'live progress flush is not provided by this ASAR and was not tested'}.`);
+  console.log(`Phase 1 smoke passed (${sourceProfile}): ${isPatchedOfficialProfile ? 'valid synthetic watch-history persistence' : (supportsExpiredProxyHistoryMigration ? 'expired proxy history migration' : 'valid synthetic history persistence')}, integrated search, source picker, local episode playback, active Korean VTT, saved progress and continue-watch resume, ${supportsDetailResumeChoice ? 'detail resume-choice UI' : 'detail resume-choice UI absent in this ASAR and not tested'}, ${supportsPlaybackDiagnostics ? 'privacy-filtered playback diagnostics' : 'playback diagnostics UI absent in this ASAR and not tested'}, ${isPatchedOfficialProfile ? 'watch-history timeupdate/pause persistence' : supportsLiveProgressFlush ? 'live progress flush on pagehide and persistence across Electron window restart' : 'live progress flush was not tested'}.`);
   console.log(`Synthetic search IPC calls: ${searchCalls.length}; provider resolve calls: ${ipcCalls.filter(call => call.channel === 'provider:resolve').length}; saved progress: ${savedProgress.progress}%; resumed at: ${resumedPlayback.currentTime.toFixed(2)}s.`);
   if (detailResumedPlayback) console.log(`Detail alternate resume position: ${detailResumedPlayback.currentTime.toFixed(2)}s / ${detailResumedPlayback.duration.toFixed(2)}s.`);
-  console.log(`Window-close resume position: ${closeResumedProgress}% (current playback was ${closeTime.currentTime.toFixed(2)}s / ${closeTime.duration.toFixed(2)}s).`);
+  console.log(`Window-restart resume position: ${closeResumedProgress}% (last test checkpoint was ${closeTime.flushedTime.toFixed(2)}s / ${closeTime.duration.toFixed(2)}s).`);
   console.log(`Renderer errors: ${rendererErrors.length}; blocked external request attempts: ${blockedRequests.length}; userData and synthetic media: isolated temp folder.`);
   console.log(`Input: ${officialSourceRoot ? `source root ${officialSourceRoot}` : `app.asar ${asarPath}`}. Synthetic settings, theme, favorite, subtitle preference and watch history survived the renderer and window restart.`);
   const actualElectronPaths = Object.fromEntries(['appData', 'userData', 'sessionData', 'temp', 'logs', 'crashDumps']

@@ -129,7 +129,7 @@ function updateLibraryButton(button,isSaved,withLabel=true){if(!button)return;bu
 // Cards shown outside the home lists (related works, schedule, filters) must still open.
 const knownAnime=new Map();
 const searchGroupsByKey=new Map();let renderedIntegratedSearchGroups=null;
-let currentSearchGroups=[],currentSearchStatuses=[],currentSearchFilter='all',currentSearchQuery='';
+let currentSearchGroups=[],currentSearchItems=[],currentSearchStatuses=[],currentSearchTitleVariantEvidence=[],currentSearchFilter='all',currentSearchQuery='';
 let activeIntegratedSearchController=null;
 function invalidateIntegratedSearch(){const status=$('#searchStatus'),wasBusy=status?.getAttribute?.('aria-busy')==='true';activeIntegratedSearchController?.abort();activeIntegratedSearchController=null;doSearch.token=(doSearch.token||0)+1;if(wasBusy)setIntegratedSearchStatus('검색이 취소되었습니다.','idle',false)}
 function rememberAnime(a){if(a?.mal_id!=null&&!knownAnime.has(String(a.mal_id)))knownAnime.set(String(a.mal_id),a);return a}
@@ -2237,6 +2237,8 @@ function renderIntegratedSearchEmpty(groups){
 function hideIntegratedSearchFilters(){const container=$('#searchProviderFilters');container?.classList.add('hidden');container?.replaceChildren();$('#searchEmpty')?.classList.add('hidden')}
 function applyIntegratedSearchResult(result){
   const items=Array.isArray(result?.items)?result.items:[];
+  currentSearchItems=items;
+  currentSearchTitleVariantEvidence=Array.isArray(result?.titleVariantEvidence)?result.titleVariantEvidence:[];
   for(const item of items)rememberAnime(item);
   currentSearchStatuses=Array.isArray(result?.statuses)?result.statuses:[];searchGroupsByKey.clear();
   window.DinoPatchSettings?.recordProviderStatuses?.(currentSearchStatuses);
@@ -2265,15 +2267,56 @@ function renderIntegratedSearchFilters(){
   const container=$('#searchProviderFilters'),groups=currentSearchGroups;
   container.replaceChildren();container.classList.remove('hidden');
   const add=(provider,label,count,status='ready')=>{
+    const entry=document.createElement('div');entry.className='search-provider-entry';
     const button=document.createElement('button');button.type='button';button.className='search-provider-chip';button.dataset.provider=provider;button.dataset.state=status;button.setAttribute('aria-pressed',String(currentSearchFilter===provider));
     const suffix=status==='failed'?' · 확인 실패':status==='partial'?' · 일부 실패':status==='skipped'?' · 검색 생략':` · ${count}`;
     const labelElement=document.createElement('span');labelElement.className='search-provider-chip-label';labelElement.textContent=label;
     const detailElement=document.createElement('span');detailElement.className='search-provider-chip-detail';detailElement.textContent=status==='failed'?'실패':status==='partial'?'일부 실패':status==='skipped'?'생략':`${count}개`;
-    button.setAttribute('aria-label',`${label}${suffix}`);button.title=`${label}${suffix}`;button.append(labelElement,detailElement);button.addEventListener('click',()=>{currentSearchFilter=provider;container.querySelectorAll('button').forEach(item=>item.setAttribute('aria-pressed',String(item===button)));renderIntegratedSearchCards();updateIntegratedSearchStatus()});container.append(button);
+    button.setAttribute('aria-label',`${label}${suffix}`);button.title=`${label}${suffix}`;button.append(labelElement,detailElement);button.addEventListener('click',()=>{currentSearchFilter=provider;container.querySelectorAll('.search-provider-chip').forEach(item=>item.setAttribute('aria-pressed',String(item===button)));renderIntegratedSearchCards();updateIntegratedSearchStatus()});entry.append(button);
+    if(status==='failed'||status==='partial'){
+      const retry=document.createElement('button');retry.type='button';retry.className='search-provider-retry';retry.dataset.retryProvider=provider;retry.textContent='재시도';retry.setAttribute('aria-label',`${label} 공급원 다시 검색`);retry.title=`${label}만 다시 검색`;retry.addEventListener('click',event=>{event.stopPropagation();retryIntegratedSearchProvider(provider)});entry.append(retry);
+    }
+    container.append(entry);
   };
   add('all','전체',groups.length);
   for(const status of currentSearchStatuses){const count=LilacIntegratedSearch.filterGroups(groups,status.provider).length;add(status.provider,SOURCE_LABELS[status.provider]||status.provider,count,status.state)}
   container.setAttribute('aria-label','검색 결과 공급원 필터');
+}
+
+async function retryIntegratedSearchProvider(provider){
+  if(state.contentSourceMode!=='integrated'||!currentSearchQuery)return;
+  const priorStatus=currentSearchStatuses.find(status=>status.provider===provider);
+  const allowedProviders=contentSearchProviders(state.contentSourceMode,state.source);
+  if(!priorStatus||!['failed','partial'].includes(priorStatus.state)||!allowedProviders.includes(provider))return;
+  activeIntegratedSearchController?.abort();
+  const controller=typeof AbortController==='function'?new AbortController():null;
+  const token=doSearch.token=(doSearch.token||0)+1;
+  if(controller)activeIntegratedSearchController=controller;
+  const retryButton=$(`#searchProviderFilters [data-retry-provider="${provider}"]`);
+  if(retryButton)retryButton.disabled=true;
+  const label=SOURCE_LABELS[provider]||provider;
+  setIntegratedSearchStatus(`${$('#searchStatus').textContent} · ${label} 다시 검색 중`,'loading',true);
+  try{
+    const retry=await LilacIntegratedSearch.searchProviders({
+      providers:[provider],query:currentSearchQuery,concurrency:2,
+      signal:controller?.signal||null,
+      search:(source,text,offset,options)=>source==='linkkf'?window.lilac.linkkfSearch(text):window.lilac.providerCatalog(source,text,offset??0,'',options),
+      localSearch:searchKoreanCatalog
+    });
+    if(token!==doSearch.token||controller?.signal?.aborted)return;
+    const retained={
+      items:currentSearchItems.filter(item=>item.provider!==provider),
+      statuses:currentSearchStatuses.filter(status=>status.provider!==provider),
+      titleVariantEvidence:currentSearchTitleVariantEvidence
+    };
+    applyIntegratedSearchResult(LilacIntegratedSearch.mergeSearchResults(retained,retry));
+  }catch(error){
+    if(token!==doSearch.token||controller?.signal?.aborted||error?.name==='AbortError')return;
+    renderIntegratedSearchFilters();updateIntegratedSearchStatus();
+    setIntegratedSearchStatus(`${$('#searchStatus').textContent} · ${label} 재시도 실패`,'warning',false);
+  }finally{
+    if(activeIntegratedSearchController===controller)activeIntegratedSearchController=null;
+  }
 }
 
 async function loadIntegratedSearchTitleVariants(lilac,query,signal){
@@ -2337,7 +2380,7 @@ function bindSearchAutocomplete(inputId,listId){const input=$(`#${inputId}`),pop
 document.addEventListener('pointerdown',event=>{for(const control of searchAutocompleteControls)if(!control.popup.parentElement.contains(event.target)){control.popup.classList.add('hidden');control.input.setAttribute('aria-expanded','false');control.input.removeAttribute('aria-activedescendant')}});
 async function doSearch(query) {
   query=query.trim();if(!query)return;cancelPendingPlaybackLookups();activeIntegratedSearchController?.abort();activeIntegratedSearchController=null;saveRecentSearch(query);switchView('search');$('#pageSearch').value=query;$('#globalSearch').value=query;setIntegratedSearchStatus(state.contentSourceMode==='integrated'?'모든 통합 공급원에서 검색 중...':`${SOURCE_LABELS[state.source]||state.source}에서 검색 중...`,'loading',true);$('#searchGrid').replaceChildren();hideIntegratedSearchFilters();$('#filterMore').classList.add('hidden');$('#filterBar').classList.add('hidden');$('#filterPanel').classList.add('hidden');
-  const token=doSearch.token=(doSearch.token||0)+1;let requestController=null;currentSearchQuery=query;currentSearchFilter='all';currentSearchGroups=[];currentSearchStatuses=[];searchGroupsByKey.clear();$('#searchProviderFilters').replaceChildren();$('#searchProviderFilters').classList.add('hidden');
+  const token=doSearch.token=(doSearch.token||0)+1;let requestController=null;currentSearchQuery=query;currentSearchFilter='all';currentSearchGroups=[];currentSearchItems=[];currentSearchStatuses=[];currentSearchTitleVariantEvidence=[];searchGroupsByKey.clear();$('#searchProviderFilters').replaceChildren();$('#searchProviderFilters').classList.add('hidden');
   try{
     if(state.contentSourceMode!=='integrated'&&state.source==='linkkf'){
       const result=await window.lilac.linkkfSearch(query);if(token!==doSearch.token)return;

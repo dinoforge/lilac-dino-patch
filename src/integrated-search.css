@@ -606,9 +606,12 @@
   gap:8px;
   margin:0 0 18px
 }
+#searchProviderFilters .search-provider-entry{display:flex;min-width:0;align-items:stretch;gap:4px}
 #searchProviderFilters .search-provider-chip{
   box-sizing:border-box;
   display:inline-flex;
+  flex:1 1 auto;
+  min-width:0;
   min-height:40px;
   align-items:center;
   justify-content:center;
@@ -618,6 +621,24 @@
   line-height:1.25;
   white-space:nowrap
 }
+#searchProviderFilters .search-provider-retry{
+  box-sizing:border-box;
+  flex:0 0 auto;
+  min-width:42px;
+  min-height:40px;
+  border:1px solid color-mix(in srgb,#c28c45 58%,var(--line));
+  border-radius:999px;
+  background:color-mix(in srgb,#c28c45 10%,var(--panel));
+  color:var(--text);
+  padding:7px 10px;
+  font-size:11px;
+  font-weight:700;
+  line-height:1.25;
+  white-space:nowrap;
+  cursor:pointer
+}
+#searchProviderFilters .search-provider-retry:hover{border-color:#c28c45;background:color-mix(in srgb,#c28c45 18%,var(--panel))}
+#searchProviderFilters .search-provider-retry:disabled{opacity:.6;cursor:progress}
 #searchProviderFilters .search-provider-chip[data-state="failed"],
 #searchProviderFilters .search-provider-chip[data-state="partial"]{
   border-color:color-mix(in srgb,#c65b69 55%,var(--line));
@@ -635,6 +656,7 @@
   -webkit-line-clamp:2
 }
 #searchProviderFilters .search-provider-chip:focus-visible,
+#searchProviderFilters .search-provider-retry:focus-visible,
 .detail-source-picker .dino-source-heading-actions > button:focus-visible,
 .detail-source-picker .dino-provider-retry:focus-visible,
 .detail-source-picker .dino-diagnostics-panel button:focus-visible{
@@ -664,8 +686,9 @@
 @media(max-width:650px){
   #searchProviderFilters{gap:7px;padding:5px 2px 10px}
   #searchProviderFilters .search-provider-chip{min-height:42px;padding-inline:14px}
+  #searchProviderFilters .search-provider-retry{min-height:42px;padding-inline:9px}
   .detail-source-picker .dino-source-heading-actions > button{min-height:42px}
 }
 @media(prefers-reduced-motion:reduce){
-  #searchProviderFilters .search-provider-chip{transition:none}
+  #searchProviderFilters .search-provider-chip,#searchProviderFilters .search-provider-retry{transition:none}
 }
