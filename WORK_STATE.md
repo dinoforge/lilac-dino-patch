@@ -1768,3 +1768,11 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **검사:** 라우팅 회귀 테스트를 추가했다. `git diff --check`는 통과했다. Rust 집중 테스트는 표준 개발 빌드 wrapper에서 공유 target 잠금 `D:\Codex-Coding-Folder\tools\rust\target\debug\.cargo-build-lock`의 Access denied(os error 5)로 컴파일 전 차단됐다. rustfmt 구성 요소도 설치되어 있지 않아 포맷 검사는 실행할 수 없었다.
 - **통합 상태:** 이 변경을 포함한 최신 ASAR 생성, Patch 01+02+03 실제 합성, 격리 적용·제거·복원, Electron GUI, Manager 및 Updater는 새 코드 기준으로 `NOT_TESTED`다. 이전 11개 후보 합성/E2E 결과는 현재 운영 registry와 receipt 경로가 다르므로 이 변경의 검증으로 재사용하지 않는다. Patch 01·02 제품 로직과 운영 registry에는 이번 수정이 없다.
 - **보호/Git:** 실제 설치본, 사용자 데이터, 기존 백업 및 v0.2.3 산출물은 변경하지 않았다. 기존 unrelated 변경 6개와 미추적 항목 5개, ASS 후보를 이번 변경 범위에서 제외해 보존한다. 게시 결과는 최종 Git 상태로 확인한다.
+## 2027-01-01 v0.5.68 Patch 01+02+03 전체 조합 생성 및 격리 트랜잭션
+
+- **공식 버전:** GitHub 공식 릴리스 페이지의 최신 공개 버전은 v0.5.68이다. 릴리스는 이어보기 카드 크기 통일과 자막 싱크 조절을 개선했지만, 현재 모듈의 저장 위치 표시·seek/종료 저장 및 회차별 한글 자막 확인은 같은 수용 조건을 충족하지 않아 유지했다.
+- **Cargo/Native Manager — PASS:** 기존 공용 MSVC target과 `CARGO_INCREMENTAL=0`을 사용했다. 일반 sandbox에서는 기존 shared lock 접근 거부가 있었고, 승인된 표준 실행 경로로 같은 target의 manager dev 빌드와 집중 회귀 1/1이 통과했다(145 filtered). 별도 target·lock 삭제·권한 변경은 없었다. dev 빌드 경고 221개는 기존 경고 포함으로 남겼다.
+- **개발 ASAR — PASS:** 공식 원본 SHA `863C005D760F3EFBB7FFF48DCEA493D62844D360063CA0EA9AFE20D197E975A2`에서 `01+02+03`을 생성했다. ASAR SHA `EB3DF5485B8904E23A87E8B52A2EF304C736DB51344693D28B1FC2A08B981CAB`, 변경 파일 34개, Patch 03 운영 모듈 10개, manifest SHA `711C519C96EA7FA79FE1700E8A0B102A45FE47E36AC5EBCBF673E217AF87C41E`. preview verify에서 receipt 및 실제 변경 파일 SHA가 일치했다. 프리뷰는 `installable=false`, `registered=false`; 후보 ASS는 운영 모듈에 포함되지 않는다.
+- **격리 적용·재적용·복원 — PASS:** `task-temp` 아래 설치 복사본과 APPDATA 격리 profile에서 10개 Patch 03 모듈을 적용(`APPLIED`), 동일 선택 재적용(`ALREADY_APPLIED`), 제거(`UNPATCHED`)했다. 적용 SHA는 생성 ASAR와 일치했고 복원 SHA는 공식 원본과 일치했다. pending journal 및 임시 교체 파일은 남지 않았으며 profile sentinel SHA는 전후 동일했다. 한 차례 재적용 시 stale `.dino-copying` 안전 가드가 거부했으나 우회하지 않았고 정상 제거 후 새 순서 검증을 통과했다. 작업 프로세스 환경 변수는 원래 값으로 복원됐다.
+- **실제 앱/GUI 및 잔여 영역 — NOT_TESTED:** 격리 root에는 56바이트 transaction fixture EXE만 사용했으므로 Electron을 실행하지 않았다. 실제 검색 공급원 전환·재생, 분류 서비스, ASS 렌더링, Native Manager GUI, Updater 교체·복구 및 성능은 확인하지 않았다. Patch 01/02 renderer 로직은 이번 회차에서 변경하지 않았다. 과거 실제 사용자 APPDATA의 일시 쓰기 여부도 미확정으로 유지한다.
+- **보호/Git:** 공식 원본, 실제 설치본, 사용자 프로필, 보존 백업 및 정식 산출물은 변경하지 않았다. 기존 unrelated tracked 6개와 untracked 5개를 보존했다.
