@@ -212,16 +212,20 @@
     return [...new Set(values.map(titleKey).filter(Boolean))];
   }
 
-  function identityAliases(item = {}) {
+  function explicitIdentityAliases(item = {}) {
     const explicit = [...KOREAN_TITLE_FIELDS.map(field => item[field]), item.displayTitle, item.title,
       item.title_english, item.title_japanese, item.title_native, item.title_original,
       item.title_romaji, item.romaji, item.originalTitle, item.original_title];
+    return [...new Set(explicit.map(titleKey).filter(Boolean))];
+  }
+
+  function identityAliases(item = {}) {
     const synonyms = Array.isArray(item.synonyms) ? item.synonyms
       : typeof item.synonyms === 'string' ? item.synonyms.split(/[,|/]/) : [];
     // Short synonyms are useful search aliases, but are too ambiguous to join
     // provider records without a shared external ID.
-    return [...new Set([...explicit, ...synonyms.filter(value => Array.from(titleKey(value)).length >= 4)]
-      .map(titleKey).filter(Boolean))];
+    return [...new Set([...explicitIdentityAliases(item), ...synonyms
+      .filter(value => Array.from(titleKey(value)).length >= 4).map(titleKey).filter(Boolean)])];
   }
 
   function year(item = {}) {
@@ -276,8 +280,12 @@
     const aYear = year(a), bYear = year(b);
     if (!aYear || !bYear || aYear !== bYear) return false;
     if (!metadataCompatible(a, b, { aliasMatch: true })) return false;
-    const right = new Set(identityAliases(b));
-    return identityAliases(a).some(alias => right.has(alias));
+    const aFormat = format(a), bFormat = format(b);
+    if (!aFormat || !bFormat || aFormat !== bFormat) return false;
+    const aExplicit = new Set(explicitIdentityAliases(a)), bExplicit = explicitIdentityAliases(b);
+    // Synonyms help search, but a provider's synonym list alone does not prove
+    // cross-provider identity. Require the same explicit title on both rows.
+    return bExplicit.some(alias => aExplicit.has(alias));
   }
 
   function identityMatch(a, b) {

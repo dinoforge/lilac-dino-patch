@@ -1227,6 +1227,41 @@ test('AniList classification accepts the same alternate source-year fields as th
   }
 });
 
+test('AniList classification rejects conflicting years but accepts an exact strong-ID title when year metadata is absent', () => {
+  const adultCatalogIdentity=identityFunction();
+  const classify=extractFunction('classifyAdultCatalogItem', 'adultCatalogMetadataNeedsLookup', { adultCatalogIdentity });
+  const verifiedMetadata=[{
+    source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:100,malId:200,year:2021,
+    format:'TV',season:'FALL',titles:['Example Series'],evidence:{field:'genres',value:'hentai'}
+  }];
+  const identifiedWithoutYear={provider:'reanime',id:'no-year',mal_id:'reanime:no-year',title:'Example Series',type:'TV',
+    anilistId:100,malId:200,year:null,season_year:null,seasonYear:null,startDate:{year:null}};
+  const strongIdResult=classify(identifiedWithoutYear,{verifiedMetadata});
+  assert.equal(strongIdResult.status,'CONFIRMED_HENTAI',
+    'an exact title and echoed external ID can identify the work without a source year');
+  assert.equal(strongIdResult.evidence[0].basis,'id-title');
+
+  const conflict=classify({...identifiedWithoutYear,year:2021,season_year:2022},{verifiedMetadata});
+  assert.equal(conflict.status,'REVIEW_REQUIRED','conflicting source year fields are not silently resolved by field order');
+  assert.equal(conflict.conflict,true);
+  assert.equal(conflict.evidence[0].yearConflict,true);
+
+  const wrongYear=classify({...identifiedWithoutYear,year:2022},{verifiedMetadata});
+  assert.equal(wrongYear.status,'REVIEW_REQUIRED','a stable ID does not erase a concrete year disagreement');
+  assert.equal(wrongYear.evidence[0].yearMismatch,true);
+
+  const malformed=classify({...identifiedWithoutYear,year:'not a year'},{verifiedMetadata});
+  assert.equal(malformed.status,'REVIEW_REQUIRED','malformed source year metadata remains uncertain');
+
+  const mixedMalformed=classify({...identifiedWithoutYear,year:2021,season_year:'not a year'},{verifiedMetadata});
+  assert.equal(mixedMalformed.status,'REVIEW_REQUIRED','a valid year does not hide a conflicting malformed year field');
+  assert.equal(mixedMalformed.evidence[0].yearMismatch,true);
+
+  const manual=classify({...identifiedWithoutYear,year:2021,seasonYear:2022},{verifiedMetadata,
+    manual:{workKey:'reanime:no-year',action:'exclude'}});
+  assert.equal(manual.status,'NOT_HENTAI','the user decision still takes priority over automatic ambiguity');
+});
+
 test('items without external IDs use bounded exact title, year, and format lookup', async () => {
   const source = item({ id: 'unmapped-ova', mal_id: 'reanime:unmapped-ova', title: 'Verified Original Title',
     title_english: 'Verified English Alias', title_japanese: 'Verified Native Title', romaji: 'Verified Original Title',

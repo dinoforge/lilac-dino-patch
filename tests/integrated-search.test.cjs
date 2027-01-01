@@ -258,6 +258,26 @@ test('same-title seasons and candidates without stable IDs remain separate', () 
   assert.ok(groups.every(group => group.sourceItems.length === 1));
 });
 
+test('synonyms alone never join different works without the same explicit title on both providers', () => {
+  const synonymOnly = groupResults([
+    item('reanime', 'weak-alias-a', { title: 'First Work', synonyms: ['Common Franchise Alias'], year: 2021, type: 'TV' }),
+    item('miruro', 'weak-alias-b', { title: 'Second Work', synonyms: ['Common Franchise Alias'], year: 2021, type: 'TV' })
+  ]);
+  assert.equal(synonymOnly.length, 2, 'one shared synonym is not enough to merge different provider identities');
+
+  const titleAgainstSynonym = groupResults([
+    item('reanime', 'explicit-title', { title: 'First Work', title_english: 'Known English Alias', year: 2021, type: 'TV' }),
+    item('miruro', 'weak-cross-alias', { title: 'Second Work', synonyms: ['Known English Alias'], year: 2021, type: 'TV' })
+  ]);
+  assert.equal(titleAgainstSynonym.length, 2, 'a one-sided synonym cannot establish a cross-provider join');
+
+  const anchoredTitle = groupResults([
+    item('reanime', 'anchored-ko', { title: '葬送のフリーレン', title_korean: '장송의 프리렌', year: 2023, type: 'TV' }),
+    item('miruro', 'anchored-en', { title: 'Sousou no Frieren', title_korean: '장송의 프리렌', year: 2023, type: 'TV' })
+  ]);
+  assert.equal(anchoredTitle.length, 1, 'a shared explicit title still connects compatible provider records');
+});
+
 test('distinct same-title groups with conflicting formats receive unique detail keys', () => {
   const groups = groupResults([
     item('reanime', 'series-a', { title: 'Twin Name', year: 2024, type: 'TV' }),
@@ -438,6 +458,14 @@ test('exact Korean titles rank above typo candidates and similar works remain se
   assert.equal(ranked[0].sourceItems[0].mal_id, 'reanime:exact');
   assert.equal(ranked[0].searchMatchKind, 'exact');
   assert.equal(ranked[1].searchMatchKind, 'typo');
+
+  const exactAboveInitials = rankGroups([
+    groupResults([item('reanime', 'initial-match', { title: 'Unrelated Provider Title', dinoKoreanSearchMatch: 'chosung' })])[0],
+    groupResults([item('miruro', 'exact-match', { title: '장송의 프리렌' })])[0]
+  ], '장송의 프리렌');
+  assert.equal(exactAboveInitials[0].sourceItems[0].mal_id, 'miruro:exact-match');
+  assert.equal(exactAboveInitials[0].searchMatchKind, 'exact', 'an exact title remains above a provider consonant hint');
+  assert.equal(exactAboveInitials[1].searchMatchKind, 'chosung');
 
   const distinct = groupResults([
     item('reanime', 'one', { title: '프리렌', anilistId: 101 }),

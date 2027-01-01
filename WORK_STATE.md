@@ -1870,3 +1870,13 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **UI — PARTIAL:** Adult Catalog의 검색·정렬·분류 필터 패널을 메타데이터 재확인과 수동 지정 관리보다 먼저 배치했다. 화면을 열면 주 사용 작업이 상단에 있고 보조 관리 패널은 그 다음에 나온다. 필터 로직과 저장된 관리 상태는 변경하지 않았다.
 - **집중 검사 — PASS:** `adult-catalog-metadata.test.cjs`의 화면 DOM 순서 회귀 1/1, 검사 구문 및 `git diff --check` 통과.
 - **미검증:** 실제 Electron 창 크기별 시각 확인은 `NOT_TESTED`다.
+
+## 검색·분류 식별 근거 및 최신 통합 빌드 상태
+
+- **Patch 01 — PARTIAL:** 공급원 간 작품 묶음은 양쪽 행에 같은 명시 제목이 있고, 연도와 알려진 형식이 일치할 때만 허용한다. 공유 synonym은 검색에는 계속 쓰되 작품 동일성의 단독 근거로 쓰지 않아 유사 별칭만 겹치는 작품의 오병합을 막는다.
+- **Patch 02 — PARTIAL:** `year`, `season_year`, `seasonYear`, `startDate.year`를 보수적으로 파싱한다. 서로 충돌하거나 하나라도 잘못된 연도 필드가 있으면 `REVIEW_REQUIRED`로 둔다. 외부 ID가 검증되고 제목이 정확히 일치하면 연도 없는 원본도 식별할 수 있지만, 실제 연도 불일치는 보류한다. 수동 지정·제외는 자동 결과보다 우선한다.
+- **집중 검사 — PASS:** `integrated-search.test.cjs`와 `adult-catalog-metadata.test.cjs` 129건 중 127 통과, 2 스킵, 실패 0. 별칭만 겹치는 오병합 방지, 명시 제목 연결, 검색 관련도, 연도 필드 충돌·오류 및 수동 제외를 포함한다. 네 JS 파일의 `node --check`와 `git diff --check` 통과.
+- **Cargo·Manager — BLOCKED:** 최신 소스 재빌드 시 공유 target은 재시도하지 않았다. 표준 격리 래퍼가 시작 단계 `Get-CimInstance Win32_DiskDrive`에서 CIM 리소스 접근 거부를 받아 Cargo 실행 전에 중단됐다. 이전 입력 상태에서 통과한 Native Manager CLI 빌드와 집중 Rust 검사는 현재 `src/app.js` 변경의 빌드 증거로 재사용하지 않는다.
+- **최신 ASAR — BLOCKED:** v0.5.68 고정 원본의 로컬 SHA는 기준값과 일치했다. 다만 최신 연도 판정 변경을 포함한 ASAR는 생성·내용 대조되지 않았고 최신 ASAR SHA도 없다. 이전 임시 시도는 최종 내용 검사에서 검증 스크립트의 `@electron/asar` 모듈 경로 오류가 났으며, 임시 산출물이 정리돼 재사용하지 않는다. 생성 프리뷰 정책은 계속 `registered=false`, `installable=false`다.
+- **실제 제품 — NOT_TESTED:** 최신 ASAR 기반 Electron UI, 공급원·AniList, 영상 및 자막 재생, ASS 특수 효과, 격리 적용·제거·원본 복원, Manager GUI, Updater 및 동일 조건 성능 비교는 이번 변경 기준으로 수행하지 않았다.
+- **보호·Git:** 실제 설치본·프로필·백업은 변경하지 않았다. 이번 요청 범위의 변경만 별도로 스테이징·커밋·일반 푸시하고 원격 SHA를 확인한다. 기존 무관 tracked 변경과 미추적 항목은 보존한다.

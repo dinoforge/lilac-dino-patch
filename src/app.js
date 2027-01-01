@@ -539,6 +539,17 @@ function classifyAdultCatalogItem(item, {verifiedMetadata=[], manual=null}={}) {
   }
   const titles=[item.title,item.title_english,item.title_japanese,item.title_native,item.title_original,item.romaji,
     ...(Array.isArray(item.synonyms)?item.synonyms:[])].map(normalize).filter(Boolean);
+  const parseClassificationYear=value=>{
+    if(typeof value==='number')return Number.isInteger(value)&&value>=1900&&value<=2099?value:null;
+    const match=String(value??'').trim().match(/^((?:19|20)\d{2})(?:(?:[-/]\d{1,2}){1,2})?$/)?.[1];
+    return match?Number(match):null;
+  };
+  const yearInputs=[item.year,item.season_year,item.seasonYear,item.startDate?.year]
+    .filter(value=>value!=null&&String(value).trim()!=='');
+  const sourceYears=yearInputs.map(parseClassificationYear).filter(Number.isInteger);
+  const sourceYear=sourceYears[0]??null;
+  const yearConflict=new Set(sourceYears).size>1;
+  const yearInvalid=yearInputs.some(value=>!Number.isInteger(parseClassificationYear(value)));
   let identityMismatch=false;
   for(const record of verifiedMetadata){
     const evidence=typeof record?.evidence?.value==='string'?normalize(record.evidence.value):'';
@@ -554,8 +565,10 @@ function classifyAdultCatalogItem(item, {verifiedMetadata=[], manual=null}={}) {
       record.sourceMatch?.workKey===identity.workKey;
     if(!matchingIds.length&&!boundSource)continue;
     const contradictoryId=idFields.some(key=>validId(item[key])&&validId(record[key])&&item[key]!==record[key]);
-    const year=Number([item.year,item.season_year,item.seasonYear,item.startDate?.year]
-      .map(value=>String(value??'').match(/(?:19|20)\d{2}/)?.[0]).find(Boolean)||0);
+    const recordYear=parseClassificationYear(record.year);
+    const recordYearInvalid=record.year!=null&&String(record.year).trim()!==''&&recordYear===null;
+    const yearMismatch=yearConflict||yearInvalid||recordYearInvalid||
+      (sourceYear!=null&&recordYear!=null&&sourceYear!==recordYear);
     const names=Array.isArray(record.titles)?record.titles:[];
     const itemFormat=normalize(item.type).replace(/[_-]+/g,' '),metadataFormat=normalize(record.format).replace(/[_-]+/g,' ');
     const knownFormats=new Set(['tv','tv short','movie','special','ova','ona','music']);
@@ -566,20 +579,23 @@ function classifyAdultCatalogItem(item, {verifiedMetadata=[], manual=null}={}) {
     const sourceMatchTitle=normalize(record.sourceMatch?.title);
     const sourceFormat=normalize(record.sourceMatch?.format).replace(/[_-]+/g,' ');
     const sourceSeason=seasonName(record.sourceMatch?.season);
+    const sourceMatchYear=parseClassificationYear(record.sourceMatch?.year);
     const sourceBoundMismatch=boundSource&&!matchingIds.length&&(
       hasSourceIds||record.matchMethod!=='exact-title-year-format'||record.source!=='AniList GraphQL'||
       !validEvidence||
-      !Number.isInteger(year)||year<1900||year!==Number(record.sourceMatch?.year)||year!==Number(record.year)||
+      sourceYear==null||yearConflict||yearInvalid||recordYearInvalid||sourceMatchYear==null||recordYear==null||
+      sourceYear!==sourceMatchYear||sourceYear!==recordYear||
       !knownFormats.has(itemFormat)||!knownFormats.has(sourceFormat)||itemFormat!==sourceFormat||
       Boolean(itemSeason&&sourceSeason&&itemSeason!==sourceSeason)||!titles.includes(sourceMatchTitle)||
       !names.some(name=>normalize(name)===sourceMatchTitle));
-    if(contradictoryId||formatMismatch||seasonMismatch||sourceBoundMismatch||!Number.isInteger(year)||year<1900||year!==Number(record.year)||
+    if(contradictoryId||formatMismatch||seasonMismatch||sourceBoundMismatch||yearMismatch||
       !names.some(name=>titles.includes(normalize(name)))){
       identityMismatch=true;
-      result.evidence.push({source:record.source,basis:'identity-mismatch',ids:matchingIds,formatMismatch,seasonMismatch});
+      result.evidence.push({source:record.source,basis:'identity-mismatch',ids:matchingIds,formatMismatch,seasonMismatch,
+        yearConflict,yearMismatch});
       continue;
     }
-    result.evidence.push({source:record.source,basis:matchingIds.length?'id-title-year':'exact-title-year-format',ids:matchingIds,
+    result.evidence.push({source:record.source,basis:matchingIds.length?(sourceYear!=null&&recordYear!=null?'id-title-year':'id-title'):'exact-title-year-format',ids:matchingIds,
       status:record.status,verifiedAt:Number.isSafeInteger(record.cachedAt)&&record.cachedAt>0?record.cachedAt:null});
   }
   const outcomes=new Set(result.evidence.map(entry=>entry.status).filter(Boolean));

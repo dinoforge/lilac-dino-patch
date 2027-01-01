@@ -47,7 +47,7 @@
     {
       "source": "src/integrated-search.js",
       "destination": "src/integrated-search.js",
-      "sha256": "581001265A04675E8CEF110F66F251F797F4340FAF7F24FB91663A516001D79B"
+      "sha256": "505F8686762DA453792161D80456216AFCDAFE71709053E8F2DF05BA7D19E96E"
     },
     {
       "source": "electron/dino-korean-search.cjs",
