@@ -1879,4 +1879,4 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Cargo·Manager — BLOCKED:** 최신 소스 재빌드 시 공유 target은 재시도하지 않았다. 표준 격리 래퍼가 시작 단계 `Get-CimInstance Win32_DiskDrive`에서 CIM 리소스 접근 거부를 받아 Cargo 실행 전에 중단됐다. 이전 입력 상태에서 통과한 Native Manager CLI 빌드와 집중 Rust 검사는 현재 `src/app.js` 변경의 빌드 증거로 재사용하지 않는다.
 - **최신 ASAR — BLOCKED:** v0.5.68 고정 원본의 로컬 SHA는 기준값과 일치했다. 다만 최신 연도 판정 변경을 포함한 ASAR는 생성·내용 대조되지 않았고 최신 ASAR SHA도 없다. 이전 임시 시도는 최종 내용 검사에서 검증 스크립트의 `@electron/asar` 모듈 경로 오류가 났으며, 임시 산출물이 정리돼 재사용하지 않는다. 생성 프리뷰 정책은 계속 `registered=false`, `installable=false`다.
 - **실제 제품 — NOT_TESTED:** 최신 ASAR 기반 Electron UI, 공급원·AniList, 영상 및 자막 재생, ASS 특수 효과, 격리 적용·제거·원본 복원, Manager GUI, Updater 및 동일 조건 성능 비교는 이번 변경 기준으로 수행하지 않았다.
-- **보호·Git:** 실제 설치본·프로필·백업은 변경하지 않았다. 이번 요청 범위의 변경만 별도로 스테이징·커밋·일반 푸시하고 원격 SHA를 확인한다. 기존 무관 tracked 변경과 미추적 항목은 보존한다.
+- **보호·Git:** 실제 설치본·프로필·백업은 변경하지 않았다. 요청 변경은 `7763c94bd26c9f54de74cd83f5e0508f4a80f9b4`로 커밋하고 `git push origin HEAD:refs/heads/main`으로 일반 푸시했다. 푸시 확인에서 `origin/main` SHA가 로컬과 일치했다. 무관 tracked 변경 7개와 미추적 항목 5개는 unstaged 상태로 보존한다.
