@@ -25,6 +25,35 @@ function installEpisodeTitleHelpers(context){
   ].join('\n'),context);
 }
 
+test('subtitle failover restores an exact URL or a unique label and language, never an ambiguous sibling', () => {
+  const context=vm.createContext({});
+  const start=appSource.indexOf('function matchPreservedSubtitleTrack(');
+  const end=appSource.indexOf('\nasync function resolveIntoPlayer(',start);
+  assert.ok(start>=0&&end>start,'Missing failover subtitle matcher');
+  vm.runInContext(appSource.slice(start,end),context);
+  const wanted={url:'https://old.invalid/track.vtt',label:'한국어',language:'ko'};
+  const exact={url:wanted.url,label:'한국어',language:'ko'};
+  assert.equal(context.matchPreservedSubtitleTrack([exact,{url:'other',label:'한국어',language:'ko'}],wanted),exact,
+    'an unchanged track URL remains authoritative even when labels collide');
+  const unique={url:'https://new.invalid/track.vtt',label:'한국어',language:'ko'};
+  assert.equal(context.matchPreservedSubtitleTrack([unique],wanted),unique,
+    'a unique label/language pair can bridge a server-specific URL change');
+  assert.equal(context.matchPreservedSubtitleTrack([
+    unique,{url:'https://new.invalid/other.vtt',label:'한국어',language:'ko'}
+  ],wanted),null,'duplicate Korean labels are ambiguous without a stable URL');
+  assert.equal(context.matchPreservedSubtitleTrack([
+    {url:'https://new.invalid/unknown-language.vtt',label:'한국어 전체',language:''}
+  ],{url:'old',label:'한국어 전체',language:''})?.label,'한국어 전체',
+    'a unique label still matches when the provider omits language metadata');
+  const branchStart=appSource.indexOf('}else if(context.preservedSubtitleTrack){');
+  const branchEnd=appSource.indexOf('\n    }else ensureSubtitle(stream,searchTitle,episode);',branchStart);
+  assert.ok(branchStart>=0&&branchEnd>branchStart,'Missing preserved track restoration branch');
+  const branch=appSource.slice(branchStart,branchEnd);
+  assert.match(branch,/matchPreservedSubtitleTrack\(tracks,wanted\)/);
+  assert.match(branch,/다른 자막을 자동으로 고르지 않았어요/);
+  assert.doesNotMatch(branch,/ensureSubtitle\(/,'an ambiguous manual choice cannot trigger automatic replacement');
+});
+
 test('provider server filtering rejects unknown kinds, exclusions, and malformed labels', () => {
   const servers = [
     { label: 'SUB A', kind: 'sub' }, { label: 'RAW A', kind: 'raw' },

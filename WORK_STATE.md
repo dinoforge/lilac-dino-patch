@@ -1852,3 +1852,15 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **집중 검사 — PASS:** 변경된 검색 순위 및 카드 접근성 검사 2/2 통과. `src/integrated-search.js`, `src/app.js` 구문 검사와 `git diff --check` 통과.
 - **미검증:** 최신 생성 ASAR, Electron 실화면, 외부 공급원/재생 및 동일 조건 성능 측정은 이번 변경 기준으로 실행하지 않았다. Patch 02/03 동작은 변경하지 않았다.
 - **보호:** 현재 unrelated tracked/untracked 작업 파일은 staging하지 않았다. 실제 설치본, 사용자 데이터, 백업, Hook, 패키지 산출물은 변경하지 않았다.
+
+## 2027-01-02 Patch 02 분류 연도 필드 정합성
+
+- **Patch 02 — PARTIAL:** AniList 메타데이터 재검증이 RE:Anime 행의 `year`만 읽어 `season_year`, `seasonYear`, `startDate.year`에 유효 연도가 있는 작품을 잘못 `REVIEW_REQUIRED`로 내릴 수 있었다. 기존 화면 연도 판정과 같은 필드 순서·연도 추출 규칙을 분류 근거 검사에 적용했다. 외부 ID·연도·제목·형식 검증과 수동 지정 우선순위는 그대로 유지한다.
+- **집중 검사 — PASS:** AniList 식별자 불일치, 대체 연도 필드 및 기존 title/year/format fallback 검사 3/3 통과. `src/app.js`, 검사 구문 및 `git diff --check` 통과. AniList 실서비스 요청은 하지 않았다.
+- **미검증:** 실제 Adult Catalog 화면, 최신 ASAR 반영 및 실서비스 AniList 분류는 `NOT_TESTED`다.
+
+## 2027-01-02 Patch 03 영상 서버 전환 시 자막 선택 보호
+
+- **Patch 03 — PARTIAL:** 선택한 트랙의 URL이 서버 전환 뒤 달라졌을 때 표시명·언어가 같은 트랙이 여러 개면 첫 항목을 임의로 고르던 경로를 막았다. URL 정확 일치 또는 유일한 표시명·언어 조합만 재사용한다. RE:Anime 트랙 목록이 늦게 오는 경우 조회를 기다리고, 겹친 복구·새로고침 호출은 하나의 IPC promise를 공유한다. 대기 중 재생 세대가 바뀌면 오래된 결과를 무시한다. 일치가 없거나 모호하면 다른 트랙을 자동 선택하지 않고 자막 목록 재선택 안내를 표시한다.
+- **집중 검사 — PASS:** player failover, subtitle source 및 track status 30/30 통과. 선택 URL 우선, 유일/모호 매칭, 언어 누락, 자동 대체 차단, 겹친 요청 병합을 포함한다. 변경 JS/검사 구문과 `git diff --check` 통과.
+- **미검증:** 실제 외부 영상 서버에서 동일 이름 자막, ASS 렌더링 및 실제 Electron 재생은 `NOT_TESTED`다.

@@ -554,7 +554,8 @@ function classifyAdultCatalogItem(item, {verifiedMetadata=[], manual=null}={}) {
       record.sourceMatch?.workKey===identity.workKey;
     if(!matchingIds.length&&!boundSource)continue;
     const contradictoryId=idFields.some(key=>validId(item[key])&&validId(record[key])&&item[key]!==record[key]);
-    const year=Number(item.year);
+    const year=Number([item.year,item.season_year,item.seasonYear,item.startDate?.year]
+      .map(value=>String(value??'').match(/(?:19|20)\d{2}/)?.[0]).find(Boolean)||0);
     const names=Array.isArray(record.titles)?record.titles:[];
     const itemFormat=normalize(item.type).replace(/[_-]+/g,' '),metadataFormat=normalize(record.format).replace(/[_-]+/g,' ');
     const knownFormats=new Set(['tv','tv short','movie','special','ova','ona','music']);
@@ -2520,6 +2521,18 @@ async function copyPlayerDiagnostics(){
   }catch{status.textContent='오류 정보를 복사하지 못했습니다.'}
 }
 $('#copyPlayerDiagnostics').addEventListener('click',copyPlayerDiagnostics);
+function matchPreservedSubtitleTrack(tracks,wanted){
+  if(!Array.isArray(tracks)||!wanted)return null;
+  const items=tracks.filter(track=>track&&typeof track==='object');
+  const url=String(wanted.url||'');
+  if(url){const exact=items.find(track=>String(track.url||'')===url);if(exact)return exact}
+  const label=String(wanted.label||'').trim(),language=String(wanted.language||'').trim().toLowerCase();
+  if(!label&&!language)return null;
+  const matches=items.filter(track=>
+    (!label||String(track.label||'').trim()===label)&&
+    (!language||String(track.language||'').trim().toLowerCase()===language));
+  return matches.length===1?matches[0]:null;
+}
 async function resolveIntoPlayer(resolver,name,context={},subtitleTitle='',episode=1){
   trackProviderPlaybackAttempt(context,'checking');
   const requestId=showPendingPlayer(name,context);
@@ -2545,16 +2558,19 @@ async function resolveIntoPlayer(resolver,name,context={},subtitleTitle='',episo
     if(downloaded?.status==='completed')$('#downloadStatus').textContent='다운로드한 영상 재생 중';
     currentPlaybackContext.subtitleTracks=Array.isArray(stream.subtitleTracks)?stream.subtitleTracks:[];currentPlaybackContext.subtitleReferer=stream.referer||'';
     currentPlaybackContext.subtitleTrackStatus=currentPlaybackContext.episode?.provider==='reanime'&&!currentPlaybackContext.subtitleTracks.length?'idle':'loaded';
-    if(currentPlaybackContext.subtitleTrackStatus==='idle')loadMissingSubtitleTracks();else renderSubtitleTracks();
+    const subtitleTracksLoadPromise=currentPlaybackContext.subtitleTrackStatus==='idle'&&typeof loadMissingSubtitleTracks==='function'
+      ?loadMissingSubtitleTracks():null,playerGeneration=playbackRequestId;
+    if(!subtitleTracksLoadPromise)renderSubtitleTracks();
     currentPlaybackContext.videoServers=stream.servers||[];currentPlaybackContext.videoServer=stream.server||'';if(typeof renderVideoServers==='function')renderVideoServers();
     const preserved=context.preservedSubtitle;
     if(preserved?.src){
       attachSubtitle(preserved.src,preserved.label||'자막',{path:preserved.path||null,assUrl:preserved.assUrl||null,assPath:preserved.assPath||null,fonts:preserved.fonts||[],source:preserved.source||null,saved:Boolean(preserved.saved),from:preserved.from||null,fromName:preserved.fromName||''});
     }else if(context.preservedSubtitleTrack){
+      if(subtitleTracksLoadPromise){await subtitleTracksLoadPromise;if(playerGeneration!==playbackRequestId)return;}
       const wanted=context.preservedSubtitleTrack,tracks=currentPlaybackContext.subtitleTracks;
-      const track=tracks.find(item=>item.url===wanted.url)||tracks.find(item=>item.label===wanted.label&&item.language===wanted.language);
+      const track=matchPreservedSubtitleTrack(tracks,wanted);
       if(track){currentPlaybackContext.selectedSubtitleTrack=track.url;selectSubtitleTrack(track,{auto:true,notice:'서버 전환 후 선택한 자막을 다시 적용했습니다.'});}
-      else ensureSubtitle(stream,searchTitle,episode);
+      else{currentPlaybackContext.selectedSubtitleTrack='';renderSubtitleTracks();$('#subtitleState').textContent='선택한 자막을 새 서버에서 확인하지 못했습니다. 다른 자막을 자동으로 고르지 않았어요.';}
     }else ensureSubtitle(stream,searchTitle,episode);
   }catch(error){
     if(requestId!==playbackRequestId)return;
@@ -3018,12 +3034,18 @@ function renderSubtitleTracks(){
     button.innerHTML=`<span><b>${escapeHtml(name)}</b>${detail?`<em>${escapeHtml(detail)}</em>`:''}</span><small>${escapeHtml(String(track.format||'vtt').toUpperCase())}${track.translatedUrl?' · 번역됨':''}</small>`;button.onclick=()=>selectSubtitleTrack(track);return button}));
 }
 // Downloaded episodes play from disk, so fetch the Re:ANIME track list separately.
-async function loadMissingSubtitleTracks(){
-  const context=currentPlaybackContext,episode=context.episode;if(episode?.provider!=='reanime'||context.tracksLoading||context.subtitleTracks?.length)return;
+function loadMissingSubtitleTracks(){
+  const context=currentPlaybackContext,episode=context.episode;if(episode?.provider!=='reanime'||context.subtitleTracks?.length)return Promise.resolve();
+  if(context.subtitleTracksPromise)return context.subtitleTracksPromise;
+  if(context.tracksLoading)return Promise.resolve();
   const requestId=playbackRequestId;context.subtitleTrackStatus='loading';context.tracksLoading=true;renderSubtitleTracks();
-  try{const result=await window.lilac.providerSubtitleTracks(episode);if(requestId!==playbackRequestId)return;if(!Array.isArray(result?.tracks))throw new Error('자막 트랙 응답이 올바르지 않습니다.');context.subtitleTracks=result.tracks;context.subtitleTrackStatus='loaded';context.subtitleReferer=result.referer||context.subtitleReferer}
-  catch{if(requestId===playbackRequestId)context.subtitleTrackStatus='error'}
-  finally{if(requestId===playbackRequestId){context.tracksLoading=false;renderSubtitleTracks()}}
+  const pending=Promise.resolve().then(async()=>{
+    try{const result=await window.lilac.providerSubtitleTracks(episode);if(requestId!==playbackRequestId||currentPlaybackContext!==context)return;if(!Array.isArray(result?.tracks))throw new Error('자막 트랙 응답이 올바르지 않습니다.');context.subtitleTracks=result.tracks;context.subtitleTrackStatus='loaded';context.subtitleReferer=result.referer||context.subtitleReferer}
+    catch{if(requestId===playbackRequestId&&currentPlaybackContext===context)context.subtitleTrackStatus='error'}
+    finally{if(context.subtitleTracksPromise===pending)context.subtitleTracksPromise=null;if(requestId===playbackRequestId&&currentPlaybackContext===context){context.tracksLoading=false;renderSubtitleTracks()}}
+  });
+  context.subtitleTracksPromise=pending;
+  return pending;
 }
 // Korean translation (the translation API or the local AI, 설정 > 자막 자동 번역) of the selected Re:Anime / Miruro track or the picked
 // Jimaku file. Tracks saved with a download carry their translation, which is applied as is (also offline).

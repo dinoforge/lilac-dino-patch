@@ -77,6 +77,22 @@ test('Re:Anime distinguishes an empty response from a failed request and can ret
   assert.equal(h.elements.get('#reloadSubtitleTracks').classList.contains('hidden'), false);
 });
 
+test('concurrent subtitle refreshes share one in-flight provider request', async () => {
+  let finish;
+  const h = harness('reanime', [], () => new Promise(resolve => { finish = resolve; }));
+  const first = h.context.loadTracks();
+  const second = h.context.loadTracks();
+  assert.strictEqual(second, first, 'callers share the same track lookup promise');
+  assert.equal(h.calls(), 0, 'the provider request starts after the shared promise is installed');
+  await Promise.resolve();
+  assert.equal(h.calls(), 1, 'overlapping server restore and refresh actions make one IPC call');
+  finish({ tracks: [{ url: 'https://example.invalid/ko.vtt', label: '한국어', language: 'ko' }] });
+  await Promise.all([first, second]);
+  assert.equal(h.context.currentPlaybackContext.subtitleTracks.length, 1);
+  assert.equal(h.context.currentPlaybackContext.tracksLoading, false);
+  assert.equal(h.context.currentPlaybackContext.subtitleTrackStatus, 'loaded');
+});
+
 test('available tracks remain selectable and hide retry', () => {
   const h = harness('reanime', [{ url: 'https://example.invalid/ko.vtt', label: '한국어', language: 'ko', format: 'vtt' }]);
   h.context.renderTracks();

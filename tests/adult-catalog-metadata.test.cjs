@@ -1204,6 +1204,25 @@ test('ID based AniList results must echo the requested and linked identifiers be
     'an identity-matching response with missing classification fields must not invalidate a previously verified cache record');
 });
 
+test('AniList classification accepts the same alternate source-year fields as the Adult Catalog', () => {
+  const adultCatalogIdentity=identityFunction();
+  const classify=extractFunction('classifyAdultCatalogItem', 'adultCatalogMetadataNeedsLookup', {
+    adultCatalogIdentity
+  });
+  const verifiedMetadata=[{
+    source:'AniList GraphQL',status:'CONFIRMED_HENTAI',anilistId:100,malId:200,year:2021,
+    format:'TV',season:'FALL',titles:['Example Series'],
+    evidence:{field:'genres',value:'hentai'}
+  }];
+  const yearFields=[{season_year:2021},{seasonYear:2021},{startDate:{year:2021}}];
+  for(const [index,yearField] of yearFields.entries()){
+    const source={provider:'reanime',id:`alternate-year-${index}`,mal_id:`reanime:alternate-year-${index}`,
+      title:'Example Series',type:'TV',season:'FALL 2021',anilistId:100,malId:200,...yearField};
+    assert.equal(classify(source,{verifiedMetadata}).status,'CONFIRMED_HENTAI',
+      `source year variant ${Object.keys(yearField)[0]} should not cause a false identity mismatch`);
+  }
+});
+
 test('items without external IDs use bounded exact title, year, and format lookup', async () => {
   const source = item({ id: 'unmapped-ova', mal_id: 'reanime:unmapped-ova', title: 'Verified Original Title',
     title_english: 'Verified English Alias', title_japanese: 'Verified Native Title', romaji: 'Verified Original Title',
