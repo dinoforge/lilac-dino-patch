@@ -1862,5 +1862,5 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 ## 2027-01-02 Patch 03 영상 서버 전환 시 자막 선택 보호
 
 - **Patch 03 — PARTIAL:** 선택한 트랙의 URL이 서버 전환 뒤 달라졌을 때 표시명·언어가 같은 트랙이 여러 개면 첫 항목을 임의로 고르던 경로를 막았다. URL 정확 일치 또는 유일한 표시명·언어 조합만 재사용한다. RE:Anime 트랙 목록이 늦게 오는 경우 조회를 기다리고, 겹친 복구·새로고침 호출은 하나의 IPC promise를 공유한다. 대기 중 재생 세대가 바뀌면 오래된 결과를 무시한다. 일치가 없거나 모호하면 다른 트랙을 자동 선택하지 않고 자막 목록 재선택 안내를 표시한다.
-- **집중 검사 — PASS:** player failover, subtitle source 및 track status 30/30 통과. 선택 URL 우선, 유일/모호 매칭, 언어 누락, 자동 대체 차단, 겹친 요청 병합을 포함한다. 변경 JS/검사 구문과 `git diff --check` 통과.
+- **집중 검사 — PASS:** `player-failover`, `subtitle-source`, `subtitle-track-status` 테스트 실행 통과. 선택 URL 우선, 유일/모호 매칭, 언어 누락, 자동 대체 차단, 겹친 요청 병합을 포함한다. 변경 JS/검사 구문과 `git diff --check` 통과.
 - **미검증:** 실제 외부 영상 서버에서 동일 이름 자막, ASS 렌더링 및 실제 Electron 재생은 `NOT_TESTED`다.
