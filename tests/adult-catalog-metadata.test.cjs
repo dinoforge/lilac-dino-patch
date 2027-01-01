@@ -741,6 +741,10 @@ test('Adult Catalog search and management controls form one responsive query pan
   const start=html.indexOf('<section id="adultCatalogQueryPanel"');
   const end=html.indexOf('</section>',start);
   assert.ok(start>=0&&end>start,'the catalog query panel is present and bounded');
+  const retryQueue=html.indexOf('<details id="adultCatalogRetryQueue"');
+  const manualDecisions=html.indexOf('<details id="adultCatalogManualDecisions"');
+  assert.ok(start<retryQueue&&start<manualDecisions,
+    'primary search and filter controls precede the secondary metadata and manual-management panels');
   const panel=html.slice(start,end);
   const controls=['adultCatalogSearch','adultCatalogSort','adultCatalogProviderFilter','adultCatalogYearFilter','adultCatalogFormatFilter','adultCatalogStatusFilter'];
   assert.ok(panel.includes('id="adultCatalogQueryTitle">작품 찾기</h2>'));

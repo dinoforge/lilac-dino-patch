@@ -1864,3 +1864,9 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Patch 03 — PARTIAL:** 선택한 트랙의 URL이 서버 전환 뒤 달라졌을 때 표시명·언어가 같은 트랙이 여러 개면 첫 항목을 임의로 고르던 경로를 막았다. URL 정확 일치 또는 유일한 표시명·언어 조합만 재사용한다. RE:Anime 트랙 목록이 늦게 오는 경우 조회를 기다리고, 겹친 복구·새로고침 호출은 하나의 IPC promise를 공유한다. 대기 중 재생 세대가 바뀌면 오래된 결과를 무시한다. 일치가 없거나 모호하면 다른 트랙을 자동 선택하지 않고 자막 목록 재선택 안내를 표시한다.
 - **집중 검사 — PASS:** `player-failover`, `subtitle-source`, `subtitle-track-status` 테스트 실행 통과. 선택 URL 우선, 유일/모호 매칭, 언어 누락, 자동 대체 차단, 겹친 요청 병합을 포함한다. 변경 JS/검사 구문과 `git diff --check` 통과.
 - **미검증:** 실제 외부 영상 서버에서 동일 이름 자막, ASS 렌더링 및 실제 Electron 재생은 `NOT_TESTED`다.
+
+## 2027-01-02 Patch 02 Adult Catalog 작업 순서
+
+- **UI — PARTIAL:** Adult Catalog의 검색·정렬·분류 필터 패널을 메타데이터 재확인과 수동 지정 관리보다 먼저 배치했다. 화면을 열면 주 사용 작업이 상단에 있고 보조 관리 패널은 그 다음에 나온다. 필터 로직과 저장된 관리 상태는 변경하지 않았다.
+- **집중 검사 — PASS:** `adult-catalog-metadata.test.cjs`의 화면 DOM 순서 회귀 1/1, 검사 구문 및 `git diff --check` 통과.
+- **미검증:** 실제 Electron 창 크기별 시각 확인은 `NOT_TESTED`다.
