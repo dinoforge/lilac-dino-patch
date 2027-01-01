@@ -1844,4 +1844,4 @@ RC는 실제 GUI/지원 패치 검증, 전체 회귀, 실제 온라인 updater �
 - **Patch 02/UI — PARTIAL:** 활성 필터 칩 해제 후 chip 전체 재생성으로 키보드 포커스가 사라지던 흐름을 고쳤다. 남은 조건이 있으면 인접 chip, 마지막 chip이면 해제한 필터 입력으로 포커스를 돌린다. 같은 조건의 재렌더에서는 기존 chip DOM을 계속 재사용한다.
 - **집중 검사 — PASS:** `subtitle-track-status.test.cjs`, `subtitle-source.test.cjs`, `adult-catalog-metadata.test.cjs` 총 65건 중 64 통과, 1 스킵, 실패 0. 스킵은 패치된 AniList client를 요구하는 조건부 검사다. 변경 JS/테스트 구문 검사 및 `git diff --check` 통과.
 - **통합/성능 — NOT_TESTED:** ASAR를 재생성하지 않아 generated ASAR와 실제 Electron 플레이어/성인 카탈로그 UI에 반영된 상태는 확인하지 않았다. CPU/RAM/렌더링/네트워크 실측도 없다. Cargo 공유 잠금 원인은 이전 항목과 동일하게 미확정 `BLOCKED`; 동일 환경 빌드는 반복하지 않았다.
-- **Git — PENDING:** 이전 항목의 게시 보류 기록은 당시 상태다. 이후 사용자가 새로 커밋·푸시를 승인했고, 이 기능 변경은 검사와 staged diff 검토 후 게시 대상만 분리한다. 이 기록 작성 시 기준 HEAD/`origin/main`은 `ba9c9fd178e72b860e2508ff7ba07b6bf2619c79`; 이 기능 커밋 및 원격 반영 결과는 후속 Git 기록에서 확인한다.
+- **Git — 완료:** 사용자의 후속 게시 승인에 따라 기능 변경만 커밋 `7518466514e7cf4a579a5d6f1520d14b1da6536a`으로 기록하고 `origin/main`에 일반 푸시했다. 푸시 확인 시 원격 SHA가 동일했다. 기존 unrelated tracked 6개와 untracked 5개는 staging하거나 변경하지 않았다. 실제 설치본·프로필·백업은 변경하지 않았다.
