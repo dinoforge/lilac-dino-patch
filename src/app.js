@@ -131,7 +131,8 @@ const knownAnime=new Map();
 const searchGroupsByKey=new Map();let renderedIntegratedSearchGroups=null;
 let currentSearchGroups=[],currentSearchItems=[],currentSearchStatuses=[],currentSearchTitleVariantEvidence=[],currentSearchFilter='all',currentSearchQuery='';
 let activeIntegratedSearchController=null;
-function invalidateIntegratedSearch(){const status=$('#searchStatus'),wasBusy=status?.getAttribute?.('aria-busy')==='true';activeIntegratedSearchController?.abort();activeIntegratedSearchController=null;doSearch.token=(doSearch.token||0)+1;if(wasBusy)setIntegratedSearchStatus('검색이 취소되었습니다.','idle',false)}
+let activeIntegratedSearchRetryProvider=null;
+function invalidateIntegratedSearch(){const status=$('#searchStatus'),wasBusy=status?.getAttribute?.('aria-busy')==='true';activeIntegratedSearchController?.abort();activeIntegratedSearchController=null;activeIntegratedSearchRetryProvider=null;for(const button of $('#searchProviderFilters')?.querySelectorAll?.('.search-provider-retry')||[]){button.disabled=false;button.textContent='재시도';button.setAttribute('aria-busy','false')}doSearch.token=(doSearch.token||0)+1;if(wasBusy)setIntegratedSearchStatus('검색이 취소되었습니다.','idle',false)}
 function rememberAnime(a){if(a?.mal_id!=null&&!knownAnime.has(String(a.mal_id)))knownAnime.set(String(a.mal_id),a);return a}
 function animeById(id) { return [...(state.quarterShows||[]),...(state.current||[]),...(state.airing||[]),...state.season,...state.top,...state.library].find(x=>String(x.mal_id)===String(id))||knownAnime.get(String(id)); }
 function toast(message) { const el=$('#toast'); el.textContent=message; el.classList.add('show'); clearTimeout(toast.t); toast.t=setTimeout(()=>el.classList.remove('show'),2200); }
@@ -1113,6 +1114,8 @@ function renderAdultCatalogActiveFilters(query,filters){
   }
   const entries=adultCatalogActiveFilterEntries(query,filters,labels);
   container.hidden=entries.length===0;
+  const signature=JSON.stringify(entries.map(entry=>[entry.key,entry.controlId,entry.label]));
+  if(container.dataset?.renderSignature===signature)return;
   container.replaceChildren(...entries.map(entry=>{
     const button=document.createElement('button');
     button.type='button';
@@ -1128,6 +1131,7 @@ function renderAdultCatalogActiveFilters(query,filters){
     });
     return button;
   }));
+  if(container.dataset)container.dataset.renderSignature=signature;
 }
 
 function renderAdultCatalogFilterOptions(facets,selected={}) {
@@ -2274,7 +2278,7 @@ function renderIntegratedSearchFilters(){
     const detailElement=document.createElement('span');detailElement.className='search-provider-chip-detail';detailElement.textContent=status==='failed'?'실패':status==='partial'?'일부 실패':status==='skipped'?'생략':`${count}개`;
     button.setAttribute('aria-label',`${label}${suffix}`);button.title=`${label}${suffix}`;button.append(labelElement,detailElement);button.addEventListener('click',()=>{currentSearchFilter=provider;container.querySelectorAll('.search-provider-chip').forEach(item=>item.setAttribute('aria-pressed',String(item===button)));renderIntegratedSearchCards();updateIntegratedSearchStatus()});entry.append(button);
     if(status==='failed'||status==='partial'){
-      const retry=document.createElement('button');retry.type='button';retry.className='search-provider-retry';retry.dataset.retryProvider=provider;retry.textContent='재시도';retry.setAttribute('aria-label',`${label} 공급원 다시 검색`);retry.title=`${label}만 다시 검색`;retry.addEventListener('click',event=>{event.stopPropagation();retryIntegratedSearchProvider(provider)});entry.append(retry);
+      const retry=document.createElement('button'),retryBusy=activeIntegratedSearchRetryProvider!==null;retry.type='button';retry.className='search-provider-retry';retry.dataset.retryProvider=provider;retry.disabled=retryBusy;retry.textContent=retryBusy?(activeIntegratedSearchRetryProvider===provider?'검색 중…':'대기 중'):'재시도';retry.setAttribute('aria-label',`${label} 공급원 다시 검색`);retry.setAttribute('aria-busy',String(retryBusy&&activeIntegratedSearchRetryProvider===provider));retry.title=retryBusy?(activeIntegratedSearchRetryProvider===provider?`${label} 검색 중`:'다른 공급원 재시도가 끝나면 다시 검색할 수 있습니다.'):`${label}만 다시 검색`;retry.addEventListener('click',event=>{event.stopPropagation();retryIntegratedSearchProvider(provider,retry)});entry.append(retry);
     }
     container.append(entry);
   };
@@ -2282,18 +2286,26 @@ function renderIntegratedSearchFilters(){
   for(const status of currentSearchStatuses){const count=LilacIntegratedSearch.filterGroups(groups,status.provider).length;add(status.provider,SOURCE_LABELS[status.provider]||status.provider,count,status.state)}
   container.setAttribute('aria-label','검색 결과 공급원 필터');
 }
+function restoreIntegratedSearchRetryFocus(provider,container){
+  const retries=Array.from(container?.querySelectorAll?.('.search-provider-retry')||[]),filters=Array.from(container?.querySelectorAll?.('.search-provider-chip')||[]);
+  const target=retries.find(button=>button.dataset.retryProvider===provider)||filters.find(button=>button.dataset.provider===provider)||filters.find(button=>button.dataset.provider==='all');
+  target?.focus?.();
+}
 
-async function retryIntegratedSearchProvider(provider){
-  if(state.contentSourceMode!=='integrated'||!currentSearchQuery)return;
+async function retryIntegratedSearchProvider(provider,triggerButton=null){
+  if(state.contentSourceMode!=='integrated'||!currentSearchQuery||activeIntegratedSearchRetryProvider!==null)return;
   const priorStatus=currentSearchStatuses.find(status=>status.provider===provider);
   const allowedProviders=contentSearchProviders(state.contentSourceMode,state.source);
   if(!priorStatus||!['failed','partial'].includes(priorStatus.state)||!allowedProviders.includes(provider))return;
   activeIntegratedSearchController?.abort();
   const controller=typeof AbortController==='function'?new AbortController():null;
   const token=doSearch.token=(doSearch.token||0)+1;
+  activeIntegratedSearchRetryProvider=provider;
   if(controller)activeIntegratedSearchController=controller;
-  const retryButton=$(`#searchProviderFilters [data-retry-provider="${provider}"]`);
-  if(retryButton)retryButton.disabled=true;
+  const retryContainer=$('#searchProviderFilters'),retryButton=triggerButton||retryContainer?.querySelector?.(`[data-retry-provider="${provider}"]`);
+  const restoreFocus=Boolean(retryButton&&document.activeElement===retryButton);
+  for(const button of retryContainer?.querySelectorAll?.('.search-provider-retry')||[]){button.disabled=true;button.textContent=button.dataset.retryProvider===provider?'검색 중…':'대기 중';button.setAttribute('aria-busy',String(button.dataset.retryProvider===provider))}
+  if(retryButton){retryButton.disabled=true;retryButton.textContent='검색 중…';retryButton.setAttribute('aria-busy','true')}
   const label=SOURCE_LABELS[provider]||provider;
   setIntegratedSearchStatus(`${$('#searchStatus').textContent} · ${label} 다시 검색 중`,'loading',true);
   try{
@@ -2304,17 +2316,23 @@ async function retryIntegratedSearchProvider(provider){
       localSearch:searchKoreanCatalog
     });
     if(token!==doSearch.token||controller?.signal?.aborted)return;
-    const retained={
-      items:currentSearchItems.filter(item=>item.provider!==provider),
-      statuses:currentSearchStatuses.filter(status=>status.provider!==provider),
+    activeIntegratedSearchRetryProvider=null;
+    applyIntegratedSearchResult(LilacIntegratedSearch.mergeProviderRetryResults({
+      items:currentSearchItems,statuses:currentSearchStatuses,
       titleVariantEvidence:currentSearchTitleVariantEvidence
-    };
-    applyIntegratedSearchResult(LilacIntegratedSearch.mergeSearchResults(retained,retry));
+    },retry,provider));
   }catch(error){
     if(token!==doSearch.token||controller?.signal?.aborted||error?.name==='AbortError')return;
+    activeIntegratedSearchRetryProvider=null;
     renderIntegratedSearchFilters();updateIntegratedSearchStatus();
     setIntegratedSearchStatus(`${$('#searchStatus').textContent} · ${label} 재시도 실패`,'warning',false);
   }finally{
+    if(activeIntegratedSearchRetryProvider===provider){
+      activeIntegratedSearchRetryProvider=null;
+      if(token===doSearch.token){renderIntegratedSearchFilters();updateIntegratedSearchStatus()}
+    }
+    if(retryButton){retryButton.disabled=false;retryButton.textContent='재시도';retryButton.setAttribute('aria-busy','false')}
+    if(restoreFocus&&token===doSearch.token&&state.contentSourceMode==='integrated')restoreIntegratedSearchRetryFocus(provider,retryContainer);
     if(activeIntegratedSearchController===controller)activeIntegratedSearchController=null;
   }
 }
@@ -2379,7 +2397,7 @@ function bindSearchAutocomplete(inputId,listId){const input=$(`#${inputId}`),pop
 }
 document.addEventListener('pointerdown',event=>{for(const control of searchAutocompleteControls)if(!control.popup.parentElement.contains(event.target)){control.popup.classList.add('hidden');control.input.setAttribute('aria-expanded','false');control.input.removeAttribute('aria-activedescendant')}});
 async function doSearch(query) {
-  query=query.trim();if(!query)return;cancelPendingPlaybackLookups();activeIntegratedSearchController?.abort();activeIntegratedSearchController=null;saveRecentSearch(query);switchView('search');$('#pageSearch').value=query;$('#globalSearch').value=query;setIntegratedSearchStatus(state.contentSourceMode==='integrated'?'모든 통합 공급원에서 검색 중...':`${SOURCE_LABELS[state.source]||state.source}에서 검색 중...`,'loading',true);$('#searchGrid').replaceChildren();hideIntegratedSearchFilters();$('#filterMore').classList.add('hidden');$('#filterBar').classList.add('hidden');$('#filterPanel').classList.add('hidden');
+  query=query.trim();if(!query)return;cancelPendingPlaybackLookups();activeIntegratedSearchController?.abort();activeIntegratedSearchController=null;activeIntegratedSearchRetryProvider=null;saveRecentSearch(query);switchView('search');$('#pageSearch').value=query;$('#globalSearch').value=query;setIntegratedSearchStatus(state.contentSourceMode==='integrated'?'모든 통합 공급원에서 검색 중...':`${SOURCE_LABELS[state.source]||state.source}에서 검색 중...`,'loading',true);$('#searchGrid').replaceChildren();hideIntegratedSearchFilters();$('#filterMore').classList.add('hidden');$('#filterBar').classList.add('hidden');$('#filterPanel').classList.add('hidden');
   const token=doSearch.token=(doSearch.token||0)+1;let requestController=null;currentSearchQuery=query;currentSearchFilter='all';currentSearchGroups=[];currentSearchItems=[];currentSearchStatuses=[];currentSearchTitleVariantEvidence=[];searchGroupsByKey.clear();$('#searchProviderFilters').replaceChildren();$('#searchProviderFilters').classList.add('hidden');
   try{
     if(state.contentSourceMode!=='integrated'&&state.source==='linkkf'){

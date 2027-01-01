@@ -912,6 +912,37 @@
     return { items: providers.flatMap(provider => [...records.get(provider).items.values()]), statuses, titleVariantEvidence };
   }
 
+  function mergeProviderRetryResults(prior, retry, provider) {
+    const previousItems = (Array.isArray(prior?.items) ? prior.items : [])
+      .filter(item => item?.provider === provider);
+    const previousStatuses = (Array.isArray(prior?.statuses) ? prior.statuses : [])
+      .filter(status => status?.provider === provider);
+    const retryStatuses = Array.isArray(retry?.statuses) ? retry.statuses : [];
+    const retryStatus = retryStatuses.find(status => status?.provider === provider);
+    const retainPrevious = previousItems.length > 0 && retryStatus?.state !== 'ready';
+    const retained = {
+      items: (Array.isArray(prior?.items) ? prior.items : [])
+        .filter(item => item?.provider !== provider),
+      statuses: (Array.isArray(prior?.statuses) ? prior.statuses : [])
+        .filter(status => status?.provider !== provider),
+      titleVariantEvidence: Array.isArray(prior?.titleVariantEvidence) ? prior.titleVariantEvidence : []
+    };
+    const retryRun = {
+      ...retry,
+      // Incomplete retries can add or refresh rows but cannot erase the last
+      // visible provider results. A complete ready response owns replacement.
+      items: [
+        ...(Array.isArray(retry?.items) ? retry.items : []),
+        ...(retainPrevious ? previousItems : [])
+      ],
+      statuses: [
+        ...(retainPrevious ? previousStatuses : []),
+        ...retryStatuses
+      ]
+    };
+    return mergeSearchResults(retained, retryRun);
+  }
+
   // Each supplier's catalog response is distinct from a verified same-work link.
   // Diagnostics only: returning a reason never authorizes a cross-provider merge.
   function identityDifference(reference, candidate) {
@@ -1772,6 +1803,7 @@
     chooseSource,
     searchProviders,
     mergeSearchResults,
+    mergeProviderRetryResults,
     diagnoseProviderStatuses,
     createSeasonDetector,
     preciseReleaseTime,

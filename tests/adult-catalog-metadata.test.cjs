@@ -671,7 +671,7 @@ test('Adult Catalog active-filter chips identify each condition and allow one co
   assert.match(css,/\.adult-catalog-filter-chip:focus-visible/);
 });
 
-test('removing an Adult Catalog active-filter chip preserves other conditions and resets paging', () => {
+test('Adult Catalog reuses stable filter chips before clearing one condition and resetting paging', () => {
   const controls=new Map([
     ['adultCatalogSearch',{value:'Frieren'}],
     ['adultCatalogProviderFilter',{value:'reanime',selectedOptions:[{textContent:'RE:Anime'}]}],
@@ -679,7 +679,7 @@ test('removing an Adult Catalog active-filter chip preserves other conditions an
     ['adultCatalogFormatFilter',{value:'tv',selectedOptions:[{textContent:'TV'}]}],
     ['adultCatalogStatusFilter',{value:'manual',selectedOptions:[{textContent:'직접 지정'}]}]
   ]);
-  const container={hidden:true,children:[],replaceChildren(...children){this.children=children;}};
+  const container={hidden:true,dataset:{},children:[],replaceChildren(...children){this.children=children;}};
   const buttons=[];
   const catalog={displayPage:4};
   let renders=0;
@@ -701,10 +701,22 @@ test('removing an Adult Catalog active-filter chip preserves other conditions an
   assert.equal(container.hidden,false);
   assert.equal(container.children.length,5);
   const yearChip=container.children.find(button=>button.textContent==='연도: 2023 ×');
+  const initialChildren=container.children.slice();
   assert.ok(yearChip);
   assert.equal(yearChip.attributes['aria-label'],'검색 조건 해제: 연도: 2023');
   assert.equal(yearChip.title,'이 검색 조건만 해제합니다.');
-  yearChip.handlers.click();
+  render('frieren',{provider:'reanime',year:'2023',format:'tv',status:'manual'});
+  assert.deepEqual(container.children,initialChildren,
+    'a metadata-only catalog render keeps the existing active chips and keyboard focus target');
+  assert.equal(buttons.length,5,'stable active-filter state does not recreate chip elements');
+  controls.get('adultCatalogYearFilter').value='2024';
+  controls.get('adultCatalogYearFilter').selectedOptions=[{textContent:'2024'}];
+  render('frieren',{provider:'reanime',year:'2024',format:'tv',status:'manual'});
+  const updatedYearChip=container.children.find(button=>button.textContent==='연도: 2024 ×');
+  assert.ok(updatedYearChip);
+  assert.notEqual(updatedYearChip,yearChip,'a changed facet creates the updated accessible chip');
+  assert.equal(updatedYearChip.attributes['aria-label'],'검색 조건 해제: 연도: 2024');
+  updatedYearChip.handlers.click();
   assert.equal(controls.get('adultCatalogYearFilter').value,'');
   assert.equal(controls.get('adultCatalogProviderFilter').value,'reanime');
   assert.equal(controls.get('adultCatalogFormatFilter').value,'tv');

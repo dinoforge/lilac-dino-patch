@@ -45,6 +45,7 @@ class FakeElement {
     this.className = '';
     this.value = '';
     this.textContent = '';
+    this.disabled = false;
     this.open = false;
     this.isConnected = true;
     this._id = '';
@@ -74,10 +75,11 @@ class FakeElement {
     if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(item => item !== this);
     this.isConnected = false;
   }
-  click() { this.listeners.get('click')?.({ target: this, currentTarget: this, stopPropagation() {} }); }
+  click() { if(this.disabled)return;this.listeners.get('click')?.({ target: this, currentTarget: this, stopPropagation() {} }); }
   matches(selector) {
     if (selector === 'button') return this.tagName === 'BUTTON';
     if (selector === '.search-provider-chip') return this.className === 'search-provider-chip';
+    if (selector === '.search-provider-retry') return this.className === 'search-provider-retry';
     if (selector.startsWith('[data-retry-provider="') && selector.endsWith('"]'))
       return this.dataset.retryProvider === selector.slice(21, -2);
     if (selector === 'option[value="integrated"]') return this.tagName === 'OPTION' && this.value === 'integrated';
@@ -142,6 +144,7 @@ function makeBridgeContext(api, options = {}) {
     },
     querySelectorAll(selector) {
       if (selector === '#detailDialog') return byId.has('detailDialog') ? [byId.get('detailDialog')] : [];
+      if (selector === '#searchProviderFilters .search-provider-retry') return filterRoot?.querySelectorAll('.search-provider-retry')||[];
       return [];
     },
     createElement(tag) { return new FakeElement(tag, el => { if (el.id === 'searchProviderFilters') filterRoot = el; }); }
@@ -320,6 +323,9 @@ test('provider failures remain distinct from empty results and do not suppress h
   const api = loadIntegratedSearch();
   const app = makeBridgeContext(api);
   let failMiruroOnce = true;
+  let failAnimenosubOnce = true;
+  let releaseMiruroRetry;
+  const miruroRetryGate = new Promise(resolve => { releaseMiruroRetry = resolve; });
   const reanime = {
     provider: 'reanime', id: 'known-title', mal_id: 'reanime:known-title', anilistId: 999001,
     title: 'Independent result', year: 2025, type: 'TV'
@@ -328,19 +334,29 @@ test('provider failures remain distinct from empty results and do not suppress h
   app.window.lilac.providerCatalog = async (provider, query) => {
     app.calls.catalog.push({ provider, query });
     if (provider === 'miruro' && failMiruroOnce) { failMiruroOnce = false; throw new Error('test-only provider failure'); }
+    if (provider === 'miruro') return miruroRetryGate;
+    if (provider === 'animenosub' && failAnimenosubOnce) { failAnimenosubOnce = false; throw new Error('test-only provider failure'); }
     if (provider === 'reanime') return [reanime];
-    if (provider === 'miruro') return [miruro];
     return [];
   };
   await app.window.doSearch('Independent result');
   assert.ok(app.window.__dinoPatch03Bridge.getSearchSnapshot().some(group => group.title === 'Independent result'));
   const statuses = app.document.querySelector('#searchProviderFilters').querySelectorAll('button');
   assert.ok(statuses.some(button => button.dataset.provider === 'miruro' && button.dataset.state === 'failed'));
-  assert.ok(statuses.some(button => button.dataset.provider === 'animenosub' && button.dataset.state === 'ready'));
+  assert.ok(statuses.some(button => button.dataset.provider === 'animenosub' && button.dataset.state === 'failed'));
   assert.match(app.document.querySelector('#searchStatus').textContent, /응답 오류: Miruro/);
   const retry = statuses.find(button => button.dataset.retryProvider === 'miruro');
   assert.equal(retry.getAttribute('aria-label'), 'Miruro 공급원 다시 검색');
   retry.click();
+  const queuedRetry = statuses.find(button => button.dataset.retryProvider === 'animenosub');
+  assert.ok(queuedRetry, 'the second failed provider keeps its own retry action');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(retry.disabled, true, 'the active provider retry is disabled while its request is pending');
+  assert.equal(queuedRetry.disabled, true, 'other provider retries wait instead of aborting the active request');
+  queuedRetry.click();
+  assert.equal(app.calls.catalog.filter(call => call.provider === 'animenosub').length, 1,
+    'a cross-provider click cannot start a competing retry');
+  releaseMiruroRetry([miruro]);
   for (let attempt = 0; attempt < 20; attempt++) {
     await new Promise(resolve => setImmediate(resolve));
     if (!app.document.querySelector('#searchProviderFilters').querySelectorAll('button')

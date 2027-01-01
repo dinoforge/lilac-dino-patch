@@ -24,7 +24,8 @@ const loadCommonJsWithTurkishLocale = source => {
 };
 const koreanSearch = loadCommonJs(readPackageFile('electron/dino-korean-search.cjs'));
 const integratedSearch = loadCommonJs(readPackageFile('src/integrated-search.js'));
-const { groupResults, rankGroups, filterGroups, chooseSource, searchProviders, mergeSearchResults, providerFailureSummary } = integratedSearch;
+const { groupResults, rankGroups, filterGroups, chooseSource, searchProviders, mergeSearchResults,
+  mergeProviderRetryResults, providerFailureSummary } = integratedSearch;
 const appSource = readPackageFile('src/app.js');
 const mainSource = readPackageFile('electron/main.cjs');
 const htmlSource = readPackageFile('src/index.html');
@@ -969,6 +970,44 @@ test('merged query and title-variant runs deduplicate provider items and preserv
   assert.deepEqual(merged.statuses.map(status => status.failureKinds), [['timeout'], ['http-429', 'network']]);
 });
 
+test('incomplete provider retries preserve prior rows while ready retries replace them', () => {
+  const prior = {
+    items: [item('miruro', 'old-a'), item('reanime', 'other-source')],
+    statuses: [
+      { provider: 'miruro', state: 'partial', attempts: 2, successes: 1, failures: 1, pages: 1, failureKinds: ['timeout'] },
+      { provider: 'reanime', state: 'ready', attempts: 1, successes: 1, failures: 0, pages: 1 }
+    ],
+    titleVariantEvidence: [{ term: 'verified alias', kind: 'anilist', identity: {
+      anilistId: '501', title: 'verified alias'
+    } }]
+  };
+  const failed = mergeProviderRetryResults(prior, {
+    items: [],
+    statuses: [{ provider: 'miruro', state: 'failed', attempts: 1, successes: 0, failures: 1, pages: 0, failureKinds: ['network'] }]
+  }, 'miruro');
+  assert.deepEqual(failed.items.map(result => result.mal_id), ['reanime:other-source', 'miruro:old-a']);
+  assert.deepEqual(failed.statuses.map(status => [status.provider, status.state, status.resultCount]), [
+    ['reanime', 'ready', 1], ['miruro', 'partial', 1]
+  ]);
+  assert.deepEqual(failed.statuses.find(status => status.provider === 'miruro').failureKinds, ['timeout', 'network']);
+  assert.deepEqual(failed.titleVariantEvidence, prior.titleVariantEvidence);
+
+  const partial = mergeProviderRetryResults(prior, {
+    items: [item('miruro', 'new-b')],
+    statuses: [{ provider: 'miruro', state: 'partial', attempts: 2, successes: 1, failures: 1, pages: 1, failureKinds: ['parse'] }]
+  }, 'miruro');
+  assert.deepEqual(partial.items.map(result => result.mal_id), ['reanime:other-source', 'miruro:new-b', 'miruro:old-a']);
+  assert.equal(partial.statuses.find(status => status.provider === 'miruro').state, 'partial');
+  assert.equal(partial.statuses.find(status => status.provider === 'miruro').resultCount, 2);
+
+  const ready = mergeProviderRetryResults(prior, {
+    items: [item('miruro', 'fresh')],
+    statuses: [{ provider: 'miruro', state: 'ready', attempts: 1, successes: 1, failures: 0, pages: 1 }]
+  }, 'miruro');
+  assert.deepEqual(ready.items.map(result => result.mal_id), ['reanime:other-source', 'miruro:fresh']);
+  assert.equal(ready.statuses.find(status => status.provider === 'miruro').state, 'ready');
+});
+
 test('merged title-variant cancellation remains visible as partial or cancelled provider state', () => {
   const merged = mergeSearchResults(
     { items: [item('reanime', 'retained')], statuses: [
@@ -1085,7 +1124,7 @@ test('search UI loads the grouping model before app code and routes source chang
   assert.match(appSource, /LilacIntegratedSearch\.searchProviders\(/);
   assert.match(appSource, /const first=await LilacIntegratedSearch\.searchProviders\(\{\.\.\.searchOptions,query\}\)/);
   assert.match(appSource, /let activeIntegratedSearchController=null;/);
-  assert.match(appSource, /function invalidateIntegratedSearch\(\)\{[^\n]*activeIntegratedSearchController\?\.abort\(\);activeIntegratedSearchController=null;doSearch\.token=/,
+  assert.match(appSource, /function invalidateIntegratedSearch\(\)\{[^\n]*activeIntegratedSearchController\?\.abort\(\);activeIntegratedSearchController=null;activeIntegratedSearchRetryProvider=null;[^\n]*doSearch\.token=/,
     'leaving search aborts active requests and invalidates any late results');
   assert.match(appSource, /signal:requestController\?\.signal\|\|null/,
     'new provider requests receive the current query cancellation signal');
@@ -1104,6 +1143,10 @@ test('search UI loads the grouping model before app code and routes source chang
     'a failed optional title-variant request preserves the primary provider results');
   assert.match(appSource, /applyIntegratedSearchResult\(LilacIntegratedSearch\.mergeSearchResults\(first,extra\)\)/,
     'the renderer merges title variants only after the additional provider search resolves');
+  assert.match(appSource, /applyIntegratedSearchResult\(LilacIntegratedSearch\.mergeProviderRetryResults\(/,
+    'provider retries use the shared incomplete-result retention policy');
+  assert.match(bridgeSource, /api\.mergeProviderRetryResults\(/,
+    'the packaged Patch 03 bridge uses the same provider retry merge policy');
   const applyResultStart=appSource.indexOf('function applyIntegratedSearchResult(result){');
   const applyResultEnd=appSource.indexOf('\nfunction updateIntegratedSearchStatus',applyResultStart);
   assert.ok(applyResultStart>=0&&applyResultEnd>applyResultStart,'the renderer result application path is present');

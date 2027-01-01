@@ -76,11 +76,18 @@
   let currentFilter = 'all';
   let searchSequence = 0;
   let activeSearchController = null;
+  let activeSearchRetryProvider = null;
   function cancelIntegratedSearch(statusMessage = '') {
     if (!activeSearchController) return false;
     searchSequence++;
     activeSearchController.abort();
     activeSearchController = null;
+    activeSearchRetryProvider = null;
+    for (const button of document.querySelectorAll('#searchProviderFilters .search-provider-retry')) {
+      button.disabled = false;
+      button.textContent = '재시도';
+      button.setAttribute('aria-busy', 'false');
+    }
     if (statusMessage) {
       const status = document.querySelector('#searchStatus');
       if (status) { status.textContent = statusMessage; status.setAttribute('aria-busy', 'false'); }
@@ -1123,9 +1130,12 @@
         retry.type = 'button';
         retry.className = 'search-provider-retry';
         retry.dataset.retryProvider = provider;
-        retry.textContent = '재시도';
+        retry.disabled = activeSearchRetryProvider !== null;
+        retry.textContent = activeSearchRetryProvider === provider ? '검색 중…'
+          : activeSearchRetryProvider ? '대기 중' : '재시도';
         retry.title = `${label}만 다시 검색`;
         retry.setAttribute('aria-label', `${label} 공급원 다시 검색`);
+        retry.setAttribute('aria-busy', String(activeSearchRetryProvider === provider));
         retry.addEventListener('click', event => {
           event.stopPropagation();
           retrySearchProvider(provider, retry);
@@ -1141,14 +1151,31 @@
     }
   }
 
+  function restoreSearchRetryFocus(provider) {
+    const container = document.querySelector('#searchProviderFilters');
+    const retries = Array.from(container?.querySelectorAll?.('.search-provider-retry') || []);
+    const filters = Array.from(container?.querySelectorAll?.('.search-provider-chip') || []);
+    const target = retries.find(item => item.dataset.retryProvider === provider)
+      || filters.find(item => item.dataset.provider === provider)
+      || filters.find(item => item.dataset.provider === 'all');
+    target?.focus?.();
+  }
+
   async function retrySearchProvider(provider, button) {
     const priorStatus = resultStatuses.find(status => status.provider === provider);
-    if (!integratedMode() || !currentQuery || !providers.includes(provider)
+    if (activeSearchRetryProvider !== null || !integratedMode() || !currentQuery || !providers.includes(provider)
       || !['failed', 'partial'].includes(priorStatus?.state)) return;
     activeSearchController?.abort();
     const controller = new AbortController();
     activeSearchController = controller;
+    activeSearchRetryProvider = provider;
     const sequence = ++searchSequence;
+    const restoreFocus = Boolean(button && document.activeElement === button);
+    for (const retryButton of document.querySelectorAll('#searchProviderFilters .search-provider-retry')) {
+      retryButton.disabled = true;
+      retryButton.textContent = retryButton.dataset.retryProvider === provider ? '검색 중…' : '대기 중';
+      retryButton.setAttribute('aria-busy', String(retryButton.dataset.retryProvider === provider));
+    }
     if (button) button.disabled = true;
     const status = document.querySelector('#searchStatus');
     if (status) {
@@ -1162,17 +1189,18 @@
         query: currentQuery
       });
       if (sequence !== searchSequence || controller.signal.aborted) return;
-      const retained = {
-        items: resultItems.filter(item => item?.provider !== provider),
-        statuses: resultStatuses.filter(item => item.provider !== provider),
+      const merged = api.mergeProviderRetryResults({
+        items: resultItems,
+        statuses: resultStatuses,
         titleVariantEvidence: resultTitleVariantEvidence
-      };
-      const merged = api.mergeSearchResults(retained, retry);
+      }, retry, provider);
       merged.titleVariantsResolved = true;
+      activeSearchRetryProvider = null;
       applyResults(merged);
       workIndex.rememberSearch(currentQuery, merged);
     } catch (error) {
       if (sequence !== searchSequence || controller.signal.aborted || error?.name === 'AbortError') return;
+      activeSearchRetryProvider = null;
       renderFilters();
       updateSearchStatus();
       if (status) {
@@ -1180,7 +1208,15 @@
         status.setAttribute('aria-busy', 'false');
       }
     } finally {
+      if (activeSearchRetryProvider === provider) {
+        activeSearchRetryProvider = null;
+        if (sequence === searchSequence) {
+          renderFilters();
+          updateSearchStatus();
+        }
+      }
       if (activeSearchController === controller) activeSearchController = null;
+      if (restoreFocus && sequence === searchSequence && integratedMode()) restoreSearchRetryFocus(provider);
     }
   }
 
@@ -1217,6 +1253,12 @@
     query = String(query || '').trim();
     if (!query) return;
     activeSearchController?.abort();
+    activeSearchRetryProvider = null;
+    for (const button of document.querySelectorAll('#searchProviderFilters .search-provider-retry')) {
+      button.disabled = false;
+      button.textContent = '재시도';
+      button.setAttribute('aria-busy', 'false');
+    }
     const searchController = new AbortController();
     activeSearchController = searchController;
     const sequence = ++searchSequence;

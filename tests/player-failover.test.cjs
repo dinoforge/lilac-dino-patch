@@ -17,6 +17,14 @@ function appFunction(name,nextName){
   return appSource.slice(start,end);
 }
 
+function installEpisodeTitleHelpers(context){
+  vm.runInContext([
+    appFunction('episodeNumberOf','episodeDisplayTitle'),
+    appFunction('episodeDisplayTitle','episodeTitle'),
+    appFunction('episodeTitle','jobByRef')
+  ].join('\n'),context);
+}
+
 test('provider server filtering rejects unknown kinds, exclusions, and malformed labels', () => {
   const servers = [
     { label: 'SUB A', kind: 'sub' }, { label: 'RAW A', kind: 'raw' },
@@ -73,6 +81,7 @@ test('Miruro stall recovery reuses the bounded same-kind server failover and res
   const context=vm.createContext({window:{LilacPlayerFailover:failover},hlsPlayer:instance,
     currentPlaybackContext:{episode:{provider:'miruro',number:4},videoServers:[{label:'SOFT A',kind:'soft'},{label:'SOFT B',kind:'soft'},{label:'SOFT C',kind:'soft'}],videoServer:'SOFT A',subtitleTracks:[]},
     currentSubtitle:null,playbackDuration:()=>600,$:()=>({value:'테스트 작품'}),resolveIntoPlayer:(...args)=>calls.push(args)});
+  installEpisodeTitleHelpers(context);
   vm.runInContext(appFunction('startAutomaticVideoServerFallback','bindHlsPlayerEvents'),context);
   assert.equal(context.startAutomaticVideoServerFallback(instance,video),true);
   assert.equal(calls.length,1);
@@ -169,6 +178,7 @@ test('the HLS fallback captures the current second and applied subtitle without 
   ],videoServer:'SUB A',subtitleTitle:'테스트 작품',subtitleTracks:[{url:'track-url',label:'선택 트랙',language:'ko'}],selectedSubtitleTrack:'track-url'};
   const context=vm.createContext({window:{LilacPlayerFailover:failover},hlsPlayer:instance,currentPlaybackContext:playback,currentSubtitle:subtitle,
     playbackDuration:()=>600,$:()=>({value:'테스트 작품'}),resolveIntoPlayer:(...args)=>calls.push(args)});
+  installEpisodeTitleHelpers(context);
   vm.runInContext(appFunction('startAutomaticVideoServerFallback','bindHlsPlayerEvents'),context);
   assert.equal(context.startAutomaticVideoServerFallback(instance,video),true);
   assert.equal(calls.length,1);
@@ -192,7 +202,7 @@ test('pending fallback restoration seeks to exact seconds before falling back to
 });
 
 test('renderer resolve, exhausted HLS recovery, exact alternate resolve, and subtitle restoration compose end to end', async () => {
-  const providerCalls=[],resolvePromises=[],subtitleApplications=[],storageWrites=[];
+  const providerCalls=[],streamApplications=[],subtitleApplications=[],storageWrites=[];
   const video={currentTime:0,duration:600,paused:true};
   const streamServers=[{label:'HD-1',kind:'soft'},{label:'HD-2',kind:'soft'}];
   const koreanTrack={url:'https://fixture.invalid/ko.vtt',label:'한국어',language:'ko'};
@@ -214,7 +224,10 @@ test('renderer resolve, exhausted HLS recovery, exact alternate resolve, and sub
   }
   const ui={textContent:'',value:'통합 테스트 작품'};
   const context=vm.createContext({
-    window:{LilacPlayerFailover:failover,lilac:{providerResolve:async episode=>{providerCalls.push({...episode});return episode.server==='HD-2'?streams.second:streams.first}}},
+    window:{LilacPlayerFailover:failover,lilac:{
+      providerResolve:async episode=>{providerCalls.push({...episode});return episode.server==='HD-2'?streams.second:streams.first},
+      useEpisodeStream:async(episode,stream)=>{streamApplications.push({episode,stream});return true}
+    }},
     trackProviderPlaybackAttempt:()=>{},
     Hls:FakeHls,playbackRequestId:0,currentPlaybackContext:{},hlsPlayer:null,currentSubtitle:null,pendingProviderResume:null,pendingResumeProgress:0,pendingResumeSeconds:null,
     subtitleSelectionRequestId:0,playerFailureHistory:[],video,preparedStreams:new Map(),preparedNext:'',playbackDuration:()=>600,
@@ -229,6 +242,10 @@ test('renderer resolve, exhausted HLS recovery, exact alternate resolve, and sub
     applyDefaultQuality(){},renderQualityChoices(){},scheduleOpEdAnalysis(){},playerSettingsOpen:()=>false
   });
   vm.runInContext([
+    appFunction('playbackHttpStatus','trackProviderPlaybackAttempt'),
+    appFunction('episodeNumberOf','episodeDisplayTitle'),
+    appFunction('episodeDisplayTitle','episodeTitle'),
+    appFunction('episodeTitle','jobByRef'),
     appFunction('resolveIntoPlayer','startAutomaticVideoServerFallback'),
     appFunction('startAutomaticVideoServerFallback','bindHlsPlayerEvents'),
     appFunction('bindHlsPlayerEvents','play'),
@@ -250,6 +267,9 @@ test('renderer resolve, exhausted HLS recovery, exact alternate resolve, and sub
   assert.equal(providerCalls[1].server,'HD-2');
   assert.equal(providerCalls[1].serverOnly,true);
   assert.deepEqual(providerCalls[1].excludeVideoServers,['HD-1']);
+  assert.equal(streamApplications.length,2,'the selected stream and exact fallback stream both pass the official stream-selection boundary');
+  assert.equal(streamApplications[0].stream.url,streams.first.url);
+  assert.equal(streamApplications[1].stream.url,streams.second.url);
   assert.equal(context.currentPlaybackContext.videoServer,'HD-2');
   assert.equal(context.currentPlaybackContext.resumeSeconds,120.25);
   assert.equal(video.currentTime,120.25);
