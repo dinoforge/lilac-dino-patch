@@ -56,6 +56,8 @@ app.whenReady().then(async () => {
     updateAdultCatalogCardTitleDetails(card, item);
     const queueSection = document.querySelector('#adultCatalogRetryQueue');
     queueSection.classList.remove('hidden'); queueSection.open = true;
+    const includeDecision = document.querySelector('#adultCatalogRetryIncludeSelected');
+    const excludeDecision = document.querySelector('#adultCatalogRetryExcludeSelected');
     const queue = document.querySelector('#adultCatalogRetryQueueList');
     const label = document.createElement('label');
     label.className = 'adult-catalog-retry-item';
@@ -69,6 +71,12 @@ app.whenReady().then(async () => {
        aria: card.getAttribute('aria-label'), fallbackHidden: card.querySelector('.anime-card-native').hidden,
        fallbackBindingRemoved: !card.querySelector('.anime-card-native').hasAttribute('data-original-title-for'),
        keyboardFocusable: card.tabIndex === 0,
+       includeDecision: includeDecision.textContent.trim(),
+       includeDisabled: includeDecision.disabled,
+       includeHeight: includeDecision.getBoundingClientRect().height,
+       excludeDecision: excludeDecision.textContent.trim(),
+       excludeDisabled: excludeDecision.disabled,
+       excludeHeight: excludeDecision.getBoundingClientRect().height,
        queueTitle: secondary.textContent,
        queueCheckboxLabel: checkbox.getAttribute('aria-label') })
   `;
@@ -80,6 +88,12 @@ app.whenReady().then(async () => {
   assert.equal(desktop.fallbackHidden, true);
   assert.equal(desktop.fallbackBindingRemoved, true);
   assert.equal(desktop.keyboardFocusable, true);
+  assert.equal(desktop.includeDecision, '선택 항목 야애니로 직접 지정');
+  assert.equal(desktop.excludeDecision, '선택 항목 일반 작품으로 직접 제외');
+  assert.equal(desktop.includeDisabled, true, 'bulk actions stay disabled without selected works');
+  assert.equal(desktop.excludeDisabled, true, 'bulk actions stay disabled without selected works');
+  assert.ok(desktop.includeHeight >= 44, 'direct inclusion meets the touch target size');
+  assert.ok(desktop.excludeHeight >= 44, 'direct exclusion meets the touch target size');
   assert.match(desktop.queueTitle, /Frieren: Beyond Journey’s End/);
   assert.match(desktop.queueCheckboxLabel, /재확인 선택/);
 
@@ -88,9 +102,12 @@ app.whenReady().then(async () => {
     fs.writeFileSync(process.env.DINO_ADULT_CATALOG_SCREENSHOT, (await win.webContents.capturePage()).toPNG());
     win.setSize(390, 850);
     await new Promise(resolve => setTimeout(resolve, 80));
-    const mobile = await win.webContents.executeJavaScript(`({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth, columns: getComputedStyle(document.querySelector('#adultCatalogRetryQueueList')).gridTemplateColumns })`);
+    const mobile = await win.webContents.executeJavaScript(`(() => { const include=document.querySelector('#adultCatalogRetryIncludeSelected'),exclude=document.querySelector('#adultCatalogRetryExcludeSelected'),toolbar=document.querySelector('.adult-catalog-retry-toolbar'); return { width: innerWidth, scrollWidth: document.documentElement.scrollWidth, columns: getComputedStyle(document.querySelector('#adultCatalogRetryQueueList')).gridTemplateColumns, includeWidth: include.getBoundingClientRect().width, excludeWidth: exclude.getBoundingClientRect().width, toolbarWidth: toolbar.clientWidth, includeHeight: include.getBoundingClientRect().height, excludeHeight: exclude.getBoundingClientRect().height }; })()`);
     assert.equal(mobile.scrollWidth <= mobile.width, true, 'narrow synthetic screen must not gain horizontal overflow');
     assert.equal(mobile.columns.trim().split(/\s+/).length, 1, 'retry queue collapses to one column on narrow screens');
+    assert.ok(mobile.includeWidth >= mobile.toolbarWidth * 0.9, 'direct inclusion uses the narrow layout width');
+    assert.ok(mobile.excludeWidth >= mobile.toolbarWidth * 0.9, 'direct exclusion uses the narrow layout width');
+    assert.ok(mobile.includeHeight >= 44 && mobile.excludeHeight >= 44, 'both bulk actions retain touch targets on narrow screens');
     fs.writeFileSync(process.env.DINO_ADULT_CATALOG_SCREENSHOT.replace(/\.png$/i, '-narrow.png'), (await win.webContents.capturePage()).toPNG());
     console.log('synthetic renderer desktop + narrow UI passed', JSON.stringify({ desktop, mobile, screenshots: process.env.DINO_ADULT_CATALOG_SCREENSHOT }));
   } else {

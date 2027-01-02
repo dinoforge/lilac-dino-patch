@@ -65,7 +65,7 @@ test('manual exclusions keep an identity-safe title snapshot for the Adult Catal
   const readAdultCatalogOverrides=extractFunction('readAdultCatalogOverrides','writeAdultCatalogOverride',{
     adultCatalogOverrideKey,adultCatalogSnapshot,adultCatalogIdentity,adultCatalogProviderLabels:labels
   });
-  const writeAdultCatalogOverride=extractFunction('writeAdultCatalogOverride','cancelAdultCatalogPage',{
+  const writeAdultCatalogOverride=extractFunction('writeAdultCatalogOverride','writeAdultCatalogOverridesBatch',{
     adultCatalogOverrideKey,adultCatalogSnapshot,adultCatalogIdentity,readAdultCatalogOverrides
   });
   const excluded=item({id:'excluded-work',mal_id:'reanime:excluded-work',title:'직접 제외한 작품',title_native:'除外作品',synonyms:['Exclude alias']});
@@ -776,7 +776,8 @@ test('retry queue visible-page selection toggles without clearing selections on 
     metadataRetrySelection: new Set(['other-page', 'page-a']),
     metadataRetrying: false, metadataRetryPage: 0, metadataRetryPageCount: 2, metadataRetryMatchCount: 3
   };
-  const ids = ['adultCatalogRetrySelectionCount', 'adultCatalogMetadataRetrySelected', 'adultCatalogRetryClearSelection',
+  const ids = ['adultCatalogRetrySelectionCount', 'adultCatalogMetadataRetrySelected', 'adultCatalogRetryIncludeSelected',
+    'adultCatalogRetryExcludeSelected', 'adultCatalogRetryClearSelection',
     'adultCatalogRetrySelectVisible', 'adultCatalogRetrySelectFiltered', 'adultCatalogRetryPrevious', 'adultCatalogRetryNext', 'adultCatalogRetryPaging',
     'adultCatalogRetryQueueSummary', 'adultCatalogRetryPageStatus'];
   const elements = new Map(ids.map(id => [id, { attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } }]));
@@ -789,12 +790,18 @@ test('retry queue visible-page selection toggles without clearing selections on 
   updateControls();
   assert.equal(elements.get('adultCatalogRetrySelectVisible').textContent, '현재 페이지 선택 해제');
   assert.equal(elements.get('adultCatalogRetrySelectVisible').attributes['aria-pressed'], 'true');
+  assert.equal(elements.get('adultCatalogRetryIncludeSelected').disabled,false,'bulk direct inclusion is available for selected entries');
+  assert.equal(elements.get('adultCatalogRetryExcludeSelected').disabled,false,'bulk direct exclusion is available for selected entries');
   assert.equal(toggleVisible(catalog), false, 'a fully selected visible page can be deselected');
   assert.deepEqual([...catalog.metadataRetrySelection], ['other-page'],
     'selection on a different page is retained');
   updateControls();
   assert.equal(elements.get('adultCatalogRetrySelectVisible').textContent, '현재 페이지 선택');
   assert.equal(elements.get('adultCatalogRetrySelectVisible').attributes['aria-pressed'], 'false');
+  catalog.metadataRetrySelection.clear();
+  updateControls();
+  assert.equal(elements.get('adultCatalogRetryIncludeSelected').disabled,true,'bulk direct inclusion requires selected entries');
+  assert.equal(elements.get('adultCatalogRetryExcludeSelected').disabled,true,'bulk direct exclusion requires selected entries');
   catalog.metadataRetryVisibleKeys = new Set(['stale-key']);
   assert.equal(toggleVisible(catalog), null, 'stale visible keys do not create a selection action');
   const html = readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
@@ -811,7 +818,8 @@ test('retry queue selects only the filtered search results and preserves outside
     metadataRetrySelection: new Set(['other-search', 'match-a']),
     metadataRetrying: false, metadataRetryPage: 0, metadataRetryPageCount: 1, metadataRetryMatchCount: 2
   };
-  const elements = new Map(['adultCatalogRetrySelectionCount', 'adultCatalogMetadataRetrySelected', 'adultCatalogRetryClearSelection',
+  const elements = new Map(['adultCatalogRetrySelectionCount', 'adultCatalogMetadataRetrySelected', 'adultCatalogRetryIncludeSelected',
+    'adultCatalogRetryExcludeSelected', 'adultCatalogRetryClearSelection',
     'adultCatalogRetrySelectVisible', 'adultCatalogRetrySelectFiltered', 'adultCatalogRetryPrevious', 'adultCatalogRetryNext',
     'adultCatalogRetryPaging', 'adultCatalogRetryQueueSummary', 'adultCatalogRetryPageStatus']
     .map(id => [id, { attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } }]));
@@ -832,6 +840,12 @@ test('retry queue selects only the filtered search results and preserves outside
   const html = readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
   assert.match(html, /id="adultCatalogRetrySelectFiltered"[^>]*aria-pressed="false"/,
     'the search-result selection control exposes its initial toggle state');
+  assert.match(html,/id="adultCatalogRetryIncludeSelected"/);
+  assert.match(html,/선택 항목 야애니로 직접 지정/,'the queue offers a clearly labeled bulk manual inclusion action');
+  assert.match(html,/id="adultCatalogRetryExcludeSelected"/);
+  assert.match(html,/선택 항목 일반 작품으로 직접 제외/,'the queue offers a clearly labeled bulk manual exclusion action');
+  assert.match(app,/\$\('#adultCatalogRetryIncludeSelected'\)\.onclick=\(\)=>applySelectedAdultCatalogRetryDecision\('include'\)/);
+  assert.match(app,/\$\('#adultCatalogRetryExcludeSelected'\)\.onclick=\(\)=>applySelectedAdultCatalogRetryDecision\('exclude'\)/);
 });
 
 test('adult catalog filter matches native and original titles retained in catalogue snapshots', () => {
@@ -927,7 +941,7 @@ test('adult catalog manual inclusion preserves sanitized title aliases and work 
     adultCatalogIdentity: identity,
     adultCatalogSnapshot: snapshot
   });
-  const write = extractFunction('writeAdultCatalogOverride', 'cancelAdultCatalogPage', {
+  const write = extractFunction('writeAdultCatalogOverride', 'writeAdultCatalogOverridesBatch', {
     adultCatalogOverrideKey: overrideKey,
     adultCatalogIdentity: identity,
     adultCatalogSnapshot: snapshot,
@@ -1031,6 +1045,7 @@ function retryStateHelpers() {
     sanitizeAdultCatalogMetadataDiagnostics: sanitize,
     persistAdultCatalogMetadataRetryState: persist,
     adultCatalogMetadataRetryQueueKey: 'dinoAdultCatalogMetadataRetryQueue',
+    readAdultCatalogOverrides: () => new Map(),
     ADULT_CATALOG_METADATA_RETRY_MAX: 1500,
     ADULT_CATALOG_METADATA_RETRY_TTL: 90 * 24 * 60 * 60 * 1000
   });
@@ -1829,6 +1844,114 @@ test('Patch 02 setting changes outside the catalog refresh or cancel the cached 
   assert.equal(disabledWhileLoading.loads,0,'a disabled setting does not start another page request');
 });
 
+test('bulk direct decisions persist safe snapshots once and reject an unsafe item without partial writes', () => {
+  const origins={reanime:'https://reanime.to',miruro:'https://www.miruro.to',animenosub:'https://animenosub.to',ohli24:'https://www.ohli24.net',linkkf:'https://linkkf.app'};
+  const labels={reanime:'RE:Anime',miruro:'Miruro',animenosub:'Animenosub',ohli24:'Ohli24',linkkf:'Linkkf'};
+  const adultCatalogIdentity=identityFunction();
+  const adultCatalogSnapshotUrl=extractFunction('adultCatalogSnapshotUrl','adultCatalogSnapshot',{URL,adultCatalogProviderOrigins:origins});
+  const adultCatalogSnapshot=extractFunction('adultCatalogSnapshot','normalizeAdultCatalogMetadataRecord',{
+    URL,adultCatalogIdentity,adultCatalogProviderOrigins:origins,adultCatalogSnapshotUrl
+  });
+  const retained={workKey:'linkkf:keep-existing',action:'exclude'};
+  let stored={version:1,entries:[retained]},writes=0;
+  const storage={get(_key,fallback){return stored??fallback},set(key,value){assert.equal(key,'dinoAdultCatalogOverrides');writes++;stored=value}};
+  const read=extractFunction('readAdultCatalogOverrides','writeAdultCatalogOverride',{
+    adultCatalogOverrideKey:'dinoAdultCatalogOverrides',adultCatalogSnapshot,adultCatalogIdentity,adultCatalogProviderLabels:labels
+  });
+  const batch=extractFunction('writeAdultCatalogOverridesBatch','cancelAdultCatalogPage',{
+    adultCatalogOverrideKey:'dinoAdultCatalogOverrides',adultCatalogSnapshot,adultCatalogIdentity,readAdultCatalogOverrides:read
+  });
+  const first=item({id:'batch-first',mal_id:'reanime:batch-first',url:'https://reanime.to/anime/batch-first'});
+  const second=item({id:'batch-second',mal_id:'reanime:batch-second',url:'https://reanime.to/anime/batch-second'});
+  const result=batch(storage,[first,first,second],'include');
+  assert.equal(result.ok,true);
+  assert.equal(result.updated,2,'duplicate selected work keys are deduplicated');
+  assert.equal(writes,1,'the entire selection is persisted in one write');
+  assert.deepEqual(Array.from(stored.entries,entry=>entry.workKey),['linkkf:keep-existing','reanime:batch-first','reanime:batch-second']);
+  assert.ok(stored.entries.slice(1).every(entry=>entry.action==='include'&&entry.item.mal_id===entry.workKey));
+
+  const before=JSON.stringify(stored),beforeWrites=writes;
+  const unsafe=item({provider:'ohli24',id:'missing-route',mal_id:'ohli24:missing-route'});
+  const rejected=batch(storage,[first,unsafe],'exclude');
+  assert.deepEqual(JSON.parse(JSON.stringify(rejected)),{ok:false,reason:'unsafe-source-route',updated:0},
+    'an unsafe selected item blocks the complete batch');
+  assert.equal(JSON.stringify(stored),before,'failed validation leaves every saved decision unchanged');
+  assert.equal(writes,beforeWrites,'failed validation performs no storage write');
+  const unavailable={get(){return stored},set(){throw new Error('storage unavailable')}};
+  const failed=batch(unavailable,[first],'include');
+  assert.deepEqual(JSON.parse(JSON.stringify(failed)),{ok:false,reason:'storage',updated:0},
+    'a storage failure leaves the batch unapplied');
+  assert.equal(JSON.stringify(stored),before,'storage failure keeps all prior decisions intact');
+});
+
+test('bulk direct decisions remove selected retries while preserving unselected work and user overrides', () => {
+  const first=item({id:'retry-include-a',mal_id:'reanime:retry-include-a'});
+  const second=item({id:'retry-include-b',mal_id:'reanime:retry-include-b'});
+  const pending=item({id:'retry-pending',mal_id:'reanime:retry-pending'});
+  let overrides=new Map([['linkkf:retained',{workKey:'linkkf:retained',action:'include'}]]),writes=0;
+  const storage={set(key){assert.equal(key,'dinoAdultCatalogOverrides');writes++}};
+  const catalog={metadataRetryItems:new Map([[first.mal_id,first],[second.mal_id,second],[pending.mal_id,pending]]),metadataRetrySavedAt:new Map([[first.mal_id,10],[second.mal_id,20],[pending.mal_id,30]]),metadataRetrySelection:new Set([first.mal_id,second.mal_id]),metadataRetryDiagnostics:[{code:'NETWORK_ERROR'}],metadataUnavailable:true,classifications:new Map(),items:new Map(),renderRevision:0};
+  const apply=extractFunction('applyAdultCatalogRetryDecisions','hydrateAdultCatalogManualEntries',{
+    adultCatalogIdentity:value=>({provider:value.provider,workKey:value.mal_id}),
+    readAdultCatalogOverrides:()=>overrides,
+    writeAdultCatalogOverridesBatch(_storage,items,action){
+      const entries=items.map(value=>({identity:{provider:value.provider,workKey:value.mal_id},item:value,entry:{workKey:value.mal_id,action,item:value}}));
+      for(const entry of entries)overrides.set(entry.entry.workKey,entry.entry);
+      storage.set('dinoAdultCatalogOverrides',{version:1,entries:[...overrides.values()]});
+      return {ok:true,updated:entries.length,entries};
+    },
+    classifyAdultCatalogItem:(value,{manual})=>({workKey:value.mal_id,status:manual.action==='include'?'CONFIRMED_HENTAI':'NOT_HENTAI',manual:manual.action}),
+    setAdultCatalogCardItem:(value,key,record)=>{value.items.set(key,record);value.renderRevision++},
+    deleteAdultCatalogCardItem:(value,key)=>{if(value.items.delete(key))value.renderRevision++},
+    persistAdultCatalogMetadataRetryState:()=>false
+  });
+
+  const included=apply([first.mal_id,second.mal_id],'include',{storage,catalog,verifiedMetadata:[]});
+  assert.deepEqual(JSON.parse(JSON.stringify(included)),{ok:true,updated:2,queuePersisted:false});
+  assert.equal(writes,1,'manual decision storage is written once for the selected group');
+  assert.equal(catalog.metadataRetryItems.size,1,'unselected retry work remains available');
+  assert.deepEqual([...catalog.metadataRetrySelection],[],'completed selection is cleared');
+  assert.equal(catalog.items.get(first.mal_id).adultCatalogManual,true);
+  assert.equal(catalog.items.get(second.mal_id).adultCatalogManual,true);
+  assert.equal(overrides.get('linkkf:retained').action,'include','unselected user overrides are preserved');
+  assert.equal(included.queuePersisted,false,'retry-queue persistence is reported separately from the saved manual action');
+
+  catalog.metadataRetrySelection.add(pending.mal_id);
+  const excluded=apply([pending.mal_id],'exclude',{storage,catalog,verifiedMetadata:[]});
+  assert.equal(excluded.updated,1);
+  assert.equal(writes,2);
+  assert.equal(catalog.metadataRetryItems.size,0);
+  assert.equal(catalog.metadataUnavailable,false);
+  assert.equal(catalog.metadataRetryDiagnostics.length,0);
+  assert.equal(catalog.items.has(pending.mal_id),false,'direct exclusion never adds an item to the adult list');
+  assert.equal(overrides.get(pending.mal_id).action,'exclude');
+});
+
+test('retry queue hydration removes works already decided manually before metadata requests resume', () => {
+  const decided=item({id:'manual-retry',mal_id:'reanime:manual-retry'});
+  const pending=item({id:'still-pending',mal_id:'reanime:still-pending'});
+  let persisted=0;
+  const catalog={metadataRetryQueueLoaded:false,metadataRetryItems:new Map(),metadataRetrySavedAt:new Map(),metadataRetryPersistenceFailed:false,metadataRetryOmittedCount:0,metadataRetryOmittedUnrestored:false,metadataRetryDiagnostics:[],metadataRetryExpiredCount:0,metadataUnavailable:false};
+  const hydrate=extractFunction('hydrateAdultCatalogMetadataRetryQueue','toggleLibrary',{
+    ADULT_CATALOG_METADATA_RETRY_MAX:50,ADULT_CATALOG_METADATA_RETRY_TTL:100000,
+    adultCatalogMetadataRetryQueueKey:'dinoAdultCatalogMetadataRetryQueue',
+    adultCatalogMetadataRetrySnapshot:value=>value,
+    adultCatalogIdentity:value=>({workKey:value.mal_id}),
+    readAdultCatalogOverrides:()=>new Map([[decided.mal_id,{workKey:decided.mal_id,action:'exclude'}]]),
+    sanitizeAdultCatalogMetadataDiagnostics:value=>value,
+    persistAdultCatalogMetadataRetryState:()=>{persisted++;return true}
+  });
+  const data={version:1,omittedCount:0,diagnostics:[],entries:[
+    {workKey:decided.mal_id,item:decided,savedAt:9000},
+    {workKey:pending.mal_id,item:pending,savedAt:9000}
+  ]};
+  hydrate({storage:{get:()=>data},catalog,now:10000});
+  assert.deepEqual([...catalog.metadataRetryItems.keys()],[pending.mal_id],
+    `only unresolved works stay eligible for automatic metadata lookup: ${JSON.stringify({keys:[...catalog.metadataRetryItems.keys()],persisted,failed:catalog.metadataRetryPersistenceFailed,expired:catalog.metadataRetryExpiredCount})}`);
+  assert.equal(persisted,1,'stale manually decided queue entries are removed from saved retry state');
+  assert.equal(catalog.metadataRetryQueueLoaded,true);
+});
+
 test('bulk restoring manual decisions writes once and reapplies only automatic RE:Anime results', () => {
   const reanime=item({id:'bulk-reanime',mal_id:'reanime:bulk-reanime',title:'Bulk RE:Anime'});
   const miruro=item({provider:'miruro',id:'bulk-miruro',mal_id:'miruro:bulk-miruro',title:'Bulk Miruro'});
@@ -1844,7 +1967,7 @@ test('bulk restoring manual decisions writes once and reapplies only automatic R
     this.overrides=new Map(value.entries.map(entry=>[entry.workKey,entry]));
   }};
   const catalog={classifications:new Map(),items:new Map(),renderRevision:0};
-  const restore=extractFunction('restoreAdultCatalogManualDecisions','hydrateAdultCatalogManualEntries',{
+  const restore=extractFunction('restoreAdultCatalogManualDecisions','applyAdultCatalogRetryDecisions',{
     adultCatalogOverrideKey:'dinoAdultCatalogOverrides',
     readAdultCatalogOverrides:storage=>storage.overrides,
     adultCatalogIdentity:item=>({provider:item.provider,workKey:item.mal_id}),
@@ -1873,7 +1996,7 @@ test('bulk restore storage failure leaves saved decisions and catalog state unto
   ]);
   const storage={set(){throw new Error('storage unavailable')}};
   const catalog={classifications:new Map(),items:new Map(),renderRevision:0};
-  const restore=extractFunction('restoreAdultCatalogManualDecisions','hydrateAdultCatalogManualEntries',{
+  const restore=extractFunction('restoreAdultCatalogManualDecisions','applyAdultCatalogRetryDecisions',{
     adultCatalogOverrideKey:'dinoAdultCatalogOverrides',
     readAdultCatalogOverrides:()=>overrides,
     adultCatalogIdentity:item=>({provider:item.provider,workKey:item.mal_id}),

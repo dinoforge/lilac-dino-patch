@@ -519,6 +519,26 @@ function writeAdultCatalogOverride(storage, workKey, action, item=null) {
   try{storage.set(adultCatalogOverrideKey,{version:1,entries:[...overrides.values()]});return true}catch{return false}
 }
 
+function writeAdultCatalogOverridesBatch(storage, items, action) {
+  if(!Array.isArray(items)||!['include','exclude'].includes(action))return {ok:false,reason:'invalid-action',updated:0};
+  const overrides=readAdultCatalogOverrides(storage),updates=[],seen=new Set();
+  for(const item of items){
+    const identity=adultCatalogIdentity(item);
+    if(!identity)return {ok:false,reason:'invalid-item',updated:0};
+    if(seen.has(identity.workKey))continue;
+    const snapshot=adultCatalogSnapshot(item);
+    if(!snapshot||snapshot.mal_id!==identity.workKey)return {ok:false,reason:'unsafe-source-route',updated:0};
+    seen.add(identity.workKey);
+    const entry={workKey:identity.workKey,action,item:snapshot};
+    overrides.set(identity.workKey,entry);
+    updates.push({identity,item:snapshot,entry});
+  }
+  if(!updates.length)return {ok:true,updated:0,entries:[]};
+  try{storage.set(adultCatalogOverrideKey,{version:1,entries:[...overrides.values()]});}
+  catch{return {ok:false,reason:'storage',updated:0};}
+  return {ok:true,updated:updates.length,entries:updates};
+}
+
 function cancelAdultCatalogPage() {
   if(!adultCatalog.loading)return;
   adultCatalog.request++;
@@ -665,6 +685,30 @@ function restoreAdultCatalogManualDecisions(workKeys,{storage=store,catalog=adul
     }
   }
   return {ok:true,restored:selected.length};
+}
+
+function applyAdultCatalogRetryDecisions(workKeys,action,{storage=store,catalog=adultCatalog,verifiedMetadata=readAdultCatalogMetadata()}={}) {
+  const keys=new Set((Array.isArray(workKeys)?workKeys:workKeys instanceof Set?[...workKeys]:[])
+    .filter(value=>typeof value==='string'));
+  if(!['include','exclude'].includes(action))return {ok:false,updated:0,reason:'invalid-action'};
+  const selected=[...catalog.metadataRetryItems.entries()].filter(([workKey])=>keys.has(workKey));
+  if(!selected.length)return {ok:true,updated:0,queuePersisted:true};
+  const result=writeAdultCatalogOverridesBatch(storage,selected.map(([,item])=>item),action);
+  if(!result.ok)return {ok:false,updated:0,reason:result.reason};
+  const savedEntries=new Map(result.entries.map(({entry})=>[entry.workKey,entry]));
+  for(const [workKey,item] of selected){
+    const manual=savedEntries.get(workKey);
+    const classification=classifyAdultCatalogItem(item,{verifiedMetadata,manual});
+    catalog.classifications.set(workKey,classification);
+    if(classification.status==='CONFIRMED_HENTAI')setAdultCatalogCardItem(catalog,workKey,{...item,adultCatalogManual:manual?.action==='include'});
+    else deleteAdultCatalogCardItem(catalog,workKey);
+    catalog.metadataRetryItems.delete(workKey);
+    catalog.metadataRetrySavedAt.delete(workKey);
+    catalog.metadataRetrySelection.delete(workKey);
+  }
+  if(catalog.metadataRetryItems.size===0)catalog.metadataRetryDiagnostics=[];
+  catalog.metadataUnavailable=catalog.metadataRetryItems.size>0;
+  return {ok:true,updated:selected.length,queuePersisted:persistAdultCatalogMetadataRetryState({storage,catalog})};
 }
 
 function hydrateAdultCatalogManualEntries({storage=store,catalog=adultCatalog,verifiedMetadata=readAdultCatalogMetadata()}={}) {
@@ -845,6 +889,9 @@ function updateAdultCatalogRetrySelectionControls() {
   if(counter)counter.textContent=`${count}개 선택`;
   const retrySelected=$('#adultCatalogMetadataRetrySelected');
   if(retrySelected)retrySelected.disabled=adultCatalog.metadataRetrying||count===0;
+  for(const id of ['adultCatalogRetryIncludeSelected','adultCatalogRetryExcludeSelected']){
+    const action=$(`#${id}`);if(action)action.disabled=adultCatalog.metadataRetrying||count===0;
+  }
   const clear=$('#adultCatalogRetryClearSelection');
   if(clear)clear.disabled=adultCatalog.metadataRetrying||count===0;
   const selectVisible=$('#adultCatalogRetrySelectVisible');
@@ -1051,6 +1098,26 @@ function restoreSelectedAdultCatalogManualDecisions() {
   renderAdultCatalog();
   if(panel){panel.open=true;panel.querySelector('summary')?.focus();}
   if(status)status.textContent=result.restored?`${result.restored}개 선택 항목을 자동 분류로 복원했습니다. 기존 분류 기준은 바뀌지 않았습니다.`:'복원할 직접 설정이 없습니다.';
+  return result;
+}
+
+function applySelectedAdultCatalogRetryDecision(action) {
+  const result=applyAdultCatalogRetryDecisions([...adultCatalog.metadataRetrySelection],action,
+    {storage:store,catalog:adultCatalog,verifiedMetadata:readAdultCatalogMetadata()});
+  const panel=$('#adultCatalogManualDecisions'),status=$('#adultCatalogManualDecisionStatus');
+  if(!result.ok){
+    if(panel)panel.open=true;
+    if(status)status.textContent=result.reason==='unsafe-source-route'
+      ?'공급원 작품 주소를 확인할 수 없어 선택 항목을 저장하지 않았습니다. 다른 항목은 변경되지 않았습니다.'
+      :'직접 분류를 저장하지 못했습니다. 저장 공간을 확인해 주세요. 선택과 대기 항목은 유지했습니다.';
+    return result;
+  }
+  if(!result.updated)return result;
+  renderAdultCatalog();
+  if(panel)panel.open=true;
+  if(status)status.textContent=result.queuePersisted
+    ?`${result.updated}개 선택 작품을 ${action==='include'?'야애니로 직접 지정':'야애니에서 직접 제외'}했습니다. 저장된 직접 결정이 자동 분류보다 우선합니다.`
+    :`${result.updated}개 직접 결정은 저장했지만 재확인 대기열 정리가 저장되지 않았습니다. 다시 시작하면 직접 결정이 우선되어 해당 항목을 자동 재요청하지 않습니다.`;
   return result;
 }
 
@@ -1547,6 +1614,8 @@ $('#adultCatalogRetryNext').onclick=()=>{
   renderAdultCatalogRetryQueue(normalizeSearchText($('#adultCatalogSearch').value));
 };
 $('#adultCatalogMetadataRetrySelected').onclick=()=>retryAdultCatalogMetadata([...adultCatalog.metadataRetrySelection]);
+$('#adultCatalogRetryIncludeSelected').onclick=()=>applySelectedAdultCatalogRetryDecision('include');
+$('#adultCatalogRetryExcludeSelected').onclick=()=>applySelectedAdultCatalogRetryDecision('exclude');
 $('#adultCatalogManualSelectAll').onclick=toggleAdultCatalogManualDecisionSelection;
 $('#adultCatalogManualClearSelection').onclick=clearAdultCatalogManualDecisionSelection;
 $('#adultCatalogManualRestoreSelected').onclick=restoreSelectedAdultCatalogManualDecisions;
@@ -1669,20 +1738,27 @@ function hydrateAdultCatalogMetadataRetryQueue({storage=store,catalog=adultCatal
     catalog.metadataRetryPersistenceFailed=true;
     return;
   }
+  let overrides;
+  try{overrides=readAdultCatalogOverrides(storage)}catch{
+    catalog.metadataRetryPersistenceFailed=true;
+    return;
+  }
   catalog.metadataRetryOmittedCount=Number.isSafeInteger(data.omittedCount)&&data.omittedCount>0?Math.min(data.omittedCount,100000):0;
   catalog.metadataRetryOmittedUnrestored=catalog.metadataRetryOmittedCount>0;
   catalog.metadataRetryDiagnostics=sanitizeAdultCatalogMetadataDiagnostics(data.diagnostics);
+  let removedManualDecision=false;
   for(const entry of data.entries.slice(-ADULT_CATALOG_METADATA_RETRY_MAX)){
     const savedAt=Number(entry?.savedAt),snapshot=adultCatalogMetadataRetrySnapshot(entry?.item);
     if(!Number.isSafeInteger(savedAt)||savedAt<=0||savedAt>now+5*60*1000)continue;
     if(now-savedAt>ADULT_CATALOG_METADATA_RETRY_TTL){catalog.metadataRetryExpiredCount++;continue;}
     const identity=snapshot&&adultCatalogIdentity(snapshot);
     if(!identity||entry.workKey!==identity.workKey)continue;
+    if(overrides.has(identity.workKey)){removedManualDecision=true;continue;}
     catalog.metadataRetryItems.set(identity.workKey,snapshot);
     catalog.metadataRetrySavedAt.set(identity.workKey,savedAt);
   }
   catalog.metadataUnavailable=catalog.metadataRetryItems.size>0;
-  if(catalog.metadataRetryExpiredCount>0)persistAdultCatalogMetadataRetryState({storage,catalog,now});
+  if(catalog.metadataRetryExpiredCount>0||removedManualDecision)persistAdultCatalogMetadataRetryState({storage,catalog,now});
 }
 
 function toggleLibrary(a, button) {
