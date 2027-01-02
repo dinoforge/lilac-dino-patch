@@ -155,3 +155,10 @@ test('unknown schedule data is kept in original order and popularity ranks are i
   assert.deepEqual(Array.from(sort.sort(items), item => item.id), ['rank-1', 'rank-2', 'unknown']);
   assert.equal(sort.sort([{ id: 'a' }, { id: 'b' }]).length, 2);
 });
+
+test('weekly sort control keeps a 44px touch target and visible keyboard focus', () => {
+  assert.match(styleSource, /\.schedule-sort select\{[^}]*min-height:44px/);
+  assert.match(styleSource, /\.schedule-sort select:focus-visible\{outline:2px solid/);
+  assert.match(styleSource, /@media\(max-width:650px\)\{\.schedule-actions\{flex-wrap:wrap/,
+    'the taller control remains inside the compact wrapped action row');
+});
