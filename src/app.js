@@ -2553,15 +2553,25 @@ function nextRecentSearches(history,query,limit=10){
   return items.filter(value=>{const key=normalizeSearchText(value);if(!key||seen.has(key))return false;seen.add(key);return true}).slice(0,limit);
 }
 function buildSearchSuggestionData(query,animeItems,recentSearches,getKnownTitles=()=>({}),language='ko',limit=5){
-  const needle=normalizeSearchText(query),recent=[],recentSeen=new Set(),anime=[],animeSeen=new Set();
-  for(const value of Array.isArray(recentSearches)?recentSearches:[]){if(typeof value!=='string')continue;const label=value.trim(),key=normalizeSearchText(label);if(!label||recentSeen.has(key)||needle&&!key.includes(needle))continue;recentSeen.add(key);recent.push({type:'recent',label,query:label});if(recent.length>=limit)break}
-  if(!needle)return {recent,anime};
-  for(const item of Array.isArray(animeItems)?animeItems:[]){if(!item)continue;const known=getKnownTitles(item)||{},fields=[known.ko,known.en,item.title,item.title_english,item.title_japanese,item.title_native,item.title_romaji].filter(value=>typeof value==='string'&&value.trim()),matches=fields.map(normalizeSearchText).filter(value=>value.includes(needle));if(!matches.length)continue;
-    const key=item.mal_id!=null?`mal:${item.mal_id}`:`${item.provider||'jikan'}:${item.id??fields[0]}`;if(animeSeen.has(key))continue;animeSeen.add(key);
-    const labelCandidates=language==='en'?[known.en,item.title_english,item.title,item.title_japanese,known.ko]:[known.ko,item.title,item.title_english,item.title_japanese,known.en],label=labelCandidates.find(value=>typeof value==='string'&&value.trim())?.trim();if(!label)continue;
-    anime.push({type:'anime',label,query:label,detail:[item.year,item.type].filter(Boolean).join(' · '),rank:matches.some(value=>value.startsWith(needle))?0:1});
+  const candidates=[],seen=new Set(),englishLabels=new Map();
+  for(const item of Array.isArray(animeItems)?animeItems:[]){
+    if(!item||typeof item!=='object')continue;
+    const known=getKnownTitles(item)||{},fields=[known.ko,known.en,item.title,item.title_english,item.title_japanese,item.title_native,item.title_romaji].filter(value=>typeof value==='string'&&value.trim());
+    const identity=item.mal_id!=null?'mal:'+item.mal_id:(item.provider||'jikan')+':'+(item.id??fields[0]);
+    if(seen.has(identity))continue;
+    seen.add(identity);
+    const korean=typeof known.ko==='string'&&known.ko.trim()?known.ko.trim():[item.title_korean,item.title_ko,item.korean_title,item.titleKo].find(value=>typeof value==='string'&&value.trim())?.trim();
+    const english=[known.en,item.title_english,item.title].find(value=>typeof value==='string'&&value.trim())?.trim();
+    const display=[korean,item.displayTitle,item.title].find(value=>typeof value==='string'&&/[가-힣]/u.test(value.trim()))?.trim()||fields[0];
+    if(display&&english)englishLabels.set(normalizeSearchText(display),english);
+    candidates.push({...item,...(korean?{title_korean:korean}:{}),...(known.en?{title_english:known.en}:{})});
   }
-  anime.sort((a,b)=>a.rank-b.rank);return {recent,anime:anime.slice(0,limit).map(({rank,...item})=>item)};
+  const rows=LilacIntegratedSearch.searchAutocompleteRows(query,candidates,recentSearches,limit);
+  if(language!=='en')return rows;
+  return {...rows,anime:rows.anime.map(item=>{
+    const label=englishLabels.get(normalizeSearchText(item.label))||item.label;
+    return {...item,label,query:label};
+  })};
 }
 const searchAutocompleteControls=[];
 function searchAnimeCandidates(){return [...(state.current||[]),...(state.season||[]),...(state.top||[]),...(state.airing||[]),...(state.latestEpisodes||[]).map(item=>item?.anime||item),...(state.quarterShows||[]),...(state.library||[]),...(state.history||[]).map(item=>item?.anime).filter(Boolean),...knownAnime.values()]}
