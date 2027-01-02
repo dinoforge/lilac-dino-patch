@@ -2026,7 +2026,16 @@ test('saved manual decision manager exposes working per-item checkboxes and batc
   const entries=new Map([[selectedItem.mal_id,{workKey:selectedItem.mal_id,action:'exclude',item:selectedItem}]]);
   const elements=new Map([
     ['#adultCatalogManualDecisions',new Element('details')],
+    ['#adultCatalogManualSearch',new Element('input')],
+    ['#adultCatalogManualActionFilter',new Element('select')],
+    ['#adultCatalogManualSort',new Element('select')],
+    ['#adultCatalogManualVisibleCount',new Element('span')],
     ['#adultCatalogManualDecisionList',new Element('ul')],
+    ['#adultCatalogManualEmpty',new Element('p')],
+    ['#adultCatalogManualPaging',new Element('nav')],
+    ['#adultCatalogManualPrevious',new Element('button')],
+    ['#adultCatalogManualPageStatus',new Element('span')],
+    ['#adultCatalogManualNext',new Element('button')],
     ['#adultCatalogManualDecisionCount',new Element('span')],
     ['#adultCatalogManualDecisionStatus',new Element('p')],
     ['#adultCatalogManualSelectAll',new Element('button')],
@@ -2035,15 +2044,22 @@ test('saved manual decision manager exposes working per-item checkboxes and batc
     ['#adultCatalogManualSelectionCount',new Element('span')]
   ]);
   const adultCatalog={manualDecisionSelection:new Set()};
+  const labels={reanime:'RE:Anime'};
+  const normalizeSearchText=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
+  const adultCatalogRetryItemTitle=item=>item?.title||'제목 정보 없음';
   const $=selector=>elements.get(selector);
+  const filter=extractFunction('filterAdultCatalogManualDecisionEntries','updateAdultCatalogManualDecisionControls',{
+    normalizeSearchText,adultCatalogProviderLabels:labels,adultCatalogRetryItemTitle
+  });
   const update=extractFunction('updateAdultCatalogManualDecisionControls','renderAdultCatalogManualDecisions',{
     adultCatalog,$
   });
   const render=extractFunction('renderAdultCatalogManualDecisions','toggleAdultCatalogManualDecisionSelection',{
     adultCatalog,$,document:{createElement:tag=>new Element(tag)},store:{},
     readAdultCatalogOverrides:()=>entries,
-    adultCatalogProviderLabels:{reanime:'RE:Anime'},
-    adultCatalogRetryItemTitle:item=>item?.title||'제목 정보 없음',
+    adultCatalogProviderLabels:labels,normalizeSearchText,filterAdultCatalogManualDecisionEntries:filter,
+    adultCatalogManualDecisionPageSize:80,adultCatalogManualDecisionPage:0,adultCatalogManualDecisionFilterKey:'',
+    adultCatalogRetryItemTitle,
     adultCatalogTitleDetails:()=>[],
     updateAdultCatalogManualDecisionControls:update
   });
@@ -2080,4 +2096,106 @@ test('saved manual decision manager exposes working per-item checkboxes and batc
   for(const id of ['adultCatalogManualSelectAll','adultCatalogManualClearSelection','adultCatalogManualRestoreSelected','adultCatalogManualSelectionCount']){
     assert.match(markup,new RegExp(`id="${id}"`));
   }
+  for(const id of ['adultCatalogManualSearch','adultCatalogManualActionFilter','adultCatalogManualSort','adultCatalogManualVisibleCount',
+    'adultCatalogManualEmpty','adultCatalogManualPaging','adultCatalogManualPrevious','adultCatalogManualNext']){
+    assert.match(markup,new RegExp(`id="${id}"`));
+  }
+});
+
+test('manual decision filtering searches titles, providers and IDs and keeps stable sort choices', () => {
+  const labels={reanime:'RE:Anime',miruro:'Miruro',animenosub:'Animenosub'};
+  const adultCatalogRetryItemTitle=value=>value?.title||'제목 정보 없음';
+  const filter=extractFunction('filterAdultCatalogManualDecisionEntries','updateAdultCatalogManualDecisionControls',{
+    normalizeSearchText:value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim(),
+    adultCatalogProviderLabels:labels,adultCatalogRetryItemTitle
+  });
+  const entries=[
+    {workKey:'reanime:a-1',action:'include',item:{provider:'reanime',id:'a-1',title:'프리렌'}},
+    {workKey:'miruro:b-2',action:'exclude',item:{provider:'miruro',id:'b-2',title:'블루 아카이브'}},
+    {workKey:'animenosub:c-3',action:'exclude',item:{provider:'animenosub',id:'c-3',title:'나루토'}}
+  ];
+  const before=JSON.stringify(entries);
+  assert.deepEqual(Array.from(filter(entries,'프리렌'),entry=>entry.workKey),['reanime:a-1']);
+  assert.deepEqual(Array.from(filter(entries,'miruro'),entry=>entry.workKey),['miruro:b-2']);
+  assert.deepEqual(Array.from(filter(entries,'b-2','exclude'),entry=>entry.workKey),['miruro:b-2']);
+  assert.deepEqual(Array.from(filter(entries,'','include'),entry=>entry.workKey),['reanime:a-1']);
+  const ascending=Array.from(filter(entries,'','all','title-asc'),entry=>entry.workKey);
+  const descending=Array.from(filter(entries,'','all','title-desc'),entry=>entry.workKey);
+  assert.deepEqual(descending,[...ascending].reverse());
+  const providers=Array.from(filter(entries,'','all','source'),entry=>labels[entry.item.provider]);
+  assert.deepEqual(providers,[...providers].sort((left,right)=>left.localeCompare(right,'ko')));
+  assert.equal(JSON.stringify(entries),before,'filtering and sorting never mutate the saved override order');
+});
+
+test('manual decision list paginates 81 saved works and keeps hidden selections explicit after filtering', () => {
+  class Element {
+    constructor(tag){this.tagName=tag;this.children=[];this.attributes={};this.listeners={};this.dataset={};this.textContent='';this.className='';this.disabled=false;this.hidden=false;this.value='';}
+    append(...children){this.children.push(...children)}
+    replaceChildren(...children){this.children=[...children]}
+    setAttribute(name,value){this.attributes[name]=String(value)}
+    getAttribute(name){return this.attributes[name]??null}
+    addEventListener(name,callback){this.listeners[name]=callback}
+  }
+  const entries=new Map(Array.from({length:81},(_,index)=>{
+    const id=String(index).padStart(3,'0'),workKey=`reanime:${id}`;
+    return [workKey,{workKey,action:index%2?'exclude':'include',item:{provider:'reanime',id,title:`작품 ${id}`}}];
+  }));
+  const elements=new Map([
+    ['#adultCatalogManualDecisions',new Element('details')],['#adultCatalogManualSearch',new Element('input')],
+    ['#adultCatalogManualActionFilter',new Element('select')],['#adultCatalogManualSort',new Element('select')],
+    ['#adultCatalogManualVisibleCount',new Element('span')],['#adultCatalogManualDecisionList',new Element('ul')],
+    ['#adultCatalogManualEmpty',new Element('p')],['#adultCatalogManualPaging',new Element('nav')],
+    ['#adultCatalogManualPrevious',new Element('button')],['#adultCatalogManualPageStatus',new Element('span')],
+    ['#adultCatalogManualNext',new Element('button')],['#adultCatalogManualDecisionCount',new Element('span')],
+    ['#adultCatalogManualDecisionStatus',new Element('p')],['#adultCatalogManualSelectAll',new Element('button')],
+    ['#adultCatalogManualClearSelection',new Element('button')],['#adultCatalogManualRestoreSelected',new Element('button')],
+    ['#adultCatalogManualSelectionCount',new Element('span')]
+  ]);
+  const adultCatalog={manualDecisionSelection:new Set(['reanime:000'])};
+  const labels={reanime:'RE:Anime'};
+  const adultCatalogRetryItemTitle=value=>value?.title||'제목 정보 없음';
+  const normalizeSearchText=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
+  const $=selector=>elements.get(selector);
+  const filter=extractFunction('filterAdultCatalogManualDecisionEntries','updateAdultCatalogManualDecisionControls',{
+    normalizeSearchText,adultCatalogProviderLabels:labels,adultCatalogRetryItemTitle
+  });
+  const update=extractFunction('updateAdultCatalogManualDecisionControls','renderAdultCatalogManualDecisions',{adultCatalog,$});
+  const state={adultCatalogManualDecisionPageSize:80,adultCatalogManualDecisionPage:0,adultCatalogManualDecisionFilterKey:''};
+  const render=extractFunction('renderAdultCatalogManualDecisions','toggleAdultCatalogManualDecisionSelection',{
+    adultCatalog,$,document:{createElement:tag=>new Element(tag)},store:{},readAdultCatalogOverrides:()=>entries,
+    adultCatalogProviderLabels:labels,adultCatalogRetryItemTitle,adultCatalogTitleDetails:()=>[],normalizeSearchText,
+    filterAdultCatalogManualDecisionEntries:filter,updateAdultCatalogManualDecisionControls:update,
+    get adultCatalogManualDecisionPageSize(){return state.adultCatalogManualDecisionPageSize},
+    get adultCatalogManualDecisionPage(){return state.adultCatalogManualDecisionPage},
+    set adultCatalogManualDecisionPage(value){state.adultCatalogManualDecisionPage=value},
+    get adultCatalogManualDecisionFilterKey(){return state.adultCatalogManualDecisionFilterKey},
+    set adultCatalogManualDecisionFilterKey(value){state.adultCatalogManualDecisionFilterKey=value}
+  });
+  render();
+  assert.equal(elements.get('#adultCatalogManualDecisionList').children.length,80);
+  assert.equal(elements.get('#adultCatalogManualVisibleCount').textContent,'1–80 / 81개 표시');
+  assert.equal(elements.get('#adultCatalogManualPaging').hidden,false);
+  assert.equal(elements.get('#adultCatalogManualNext').disabled,false);
+
+  state.adultCatalogManualDecisionPage=1;
+  render();
+  assert.equal(elements.get('#adultCatalogManualDecisionList').children.length,1);
+  assert.equal(elements.get('#adultCatalogManualPageStatus').textContent,'2 / 2페이지');
+  assert.equal(elements.get('#adultCatalogManualNext').disabled,true);
+  assert.equal(elements.get('#adultCatalogManualSelectionCount').textContent,'1개 선택 · 검색 결과 0개');
+
+  elements.get('#adultCatalogManualSearch').value='작품 080';
+  render();
+  assert.equal(elements.get('#adultCatalogManualDecisionList').children.length,1);
+  assert.equal(elements.get('#adultCatalogManualPrevious').disabled,true,'filter changes reset to the first result page');
+  assert.equal(elements.get('#adultCatalogManualVisibleCount').textContent,'1–1 / 1개 표시');
+  assert.equal(elements.get('#adultCatalogManualSelectionCount').textContent,'1개 선택 · 검색 결과 0개',
+    'selection outside the current filter remains selected and is called out');
+
+  elements.get('#adultCatalogManualActionFilter').value='exclude';
+  render();
+  assert.equal(elements.get('#adultCatalogManualDecisionList').children.length,0);
+  assert.equal(elements.get('#adultCatalogManualEmpty').hidden,false);
+  assert.match(elements.get('#adultCatalogManualEmpty').textContent,/필터에 맞는/);
+  assert.equal(adultCatalog.manualDecisionSelection.has('reanime:000'),true);
 });
