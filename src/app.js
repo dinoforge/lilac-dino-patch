@@ -636,6 +636,37 @@ function updateAdultCatalogDecision(item, action, {storage=store,catalog=adultCa
   return {ok:true,identity,classification,manual};
 }
 
+function restoreAdultCatalogManualDecisions(workKeys,{storage=store,catalog=adultCatalog,verifiedMetadata=readAdultCatalogMetadata()}={}) {
+  const keys=new Set((Array.isArray(workKeys)?workKeys:workKeys instanceof Set?[...workKeys]:[])
+    .filter(value=>typeof value==='string'));
+  if(!keys.size)return {ok:true,restored:0};
+  const overrides=readAdultCatalogOverrides(storage);
+  const selected=[...overrides.values()].filter(entry=>keys.has(entry.workKey));
+  if(!selected.length)return {ok:true,restored:0};
+  const remaining=[...overrides.values()].filter(entry=>!keys.has(entry.workKey));
+  let updates;
+  try{
+    updates=selected.map(entry=>{
+      const identity=entry.item?adultCatalogIdentity(entry.item):null;
+      return {entry,identity,classification:identity?.workKey===entry.workKey
+        ?classifyAdultCatalogItem(entry.item,{verifiedMetadata}):null};
+    });
+    storage.set(adultCatalogOverrideKey,{version:1,entries:remaining});
+  }catch{return {ok:false,restored:0}}
+  for(const {entry,identity,classification} of updates){
+    if(identity?.workKey===entry.workKey){
+      catalog.classifications.set(entry.workKey,classification);
+      if(classification.status==='CONFIRMED_HENTAI'&&identity.provider==='reanime'){
+        setAdultCatalogCardItem(catalog,entry.workKey,{...entry.item,adultCatalogManual:false});
+      }else deleteAdultCatalogCardItem(catalog,entry.workKey);
+    }else{
+      catalog.classifications.delete(entry.workKey);
+      deleteAdultCatalogCardItem(catalog,entry.workKey);
+    }
+  }
+  return {ok:true,restored:selected.length};
+}
+
 function hydrateAdultCatalogManualEntries({storage=store,catalog=adultCatalog,verifiedMetadata=readAdultCatalogMetadata()}={}) {
   for(const entry of readAdultCatalogOverrides(storage).values()){
     if(entry.action!=='include'||!entry.item)continue;
@@ -934,6 +965,21 @@ function renderAdultCatalogRetryQueue(query='') {
   updateAdultCatalogRetrySelectionControls();
 }
 
+function updateAdultCatalogManualDecisionControls(entries) {
+  const selection=adultCatalog.manualDecisionSelection||(adultCatalog.manualDecisionSelection=new Set());
+  const available=new Set(entries.map(entry=>entry.workKey));
+  for(const workKey of selection)if(!available.has(workKey))selection.delete(workKey);
+  const allSelected=entries.length>0&&selection.size===entries.length;
+  const selectAll=$('#adultCatalogManualSelectAll');
+  const clear=$('#adultCatalogManualClearSelection');
+  const restore=$('#adultCatalogManualRestoreSelected');
+  const count=$('#adultCatalogManualSelectionCount');
+  if(selectAll){selectAll.textContent=allSelected?'전체 선택 해제':'전체 선택';selectAll.disabled=!entries.length;selectAll.setAttribute('aria-pressed',String(allSelected));}
+  if(clear)clear.disabled=!selection.size;
+  if(restore)restore.disabled=!selection.size;
+  if(count)count.textContent=`${selection.size}개 선택`;
+}
+
 function renderAdultCatalogManualDecisions() {
   const panel=$('#adultCatalogManualDecisions'),list=$('#adultCatalogManualDecisionList');
   if(!panel||!list)return;
@@ -943,6 +989,7 @@ function renderAdultCatalogManualDecisions() {
   const excludeCount=entries.length-includeCount;
   const count=$('#adultCatalogManualDecisionCount');
   if(count)count.textContent=entries.length?`직접 지정 ${includeCount} · 직접 제외 ${excludeCount}`:'0개';
+  updateAdultCatalogManualDecisionControls(entries);
   const status=$('#adultCatalogManualDecisionStatus');
   if(!entries.length&&status&&!status.textContent.startsWith('직접 설정'))status.textContent='직접 설정된 작품이 없습니다. 작품 상세에서 직접 지정하거나 제외할 수 있습니다.';
   list.replaceChildren();
@@ -956,6 +1003,15 @@ function renderAdultCatalogManualDecisions() {
     const meta=document.createElement('small');meta.className='adult-catalog-manual-meta';
     const titleDetails=item?adultCatalogTitleDetails(item,title).map(({label,value})=>`${label} · ${value}`):[];
     meta.textContent=[source,`ID ${sourceId}`,item?.year,item?.type,...titleDetails].filter(Boolean).join(' / ');
+    const selectLabel=document.createElement('label');selectLabel.className='adult-catalog-manual-select';
+    const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=adultCatalog.manualDecisionSelection.has(entry.workKey);
+    checkbox.setAttribute('aria-label',`${title} ${entry.action==='include'?'직접 지정':'직접 제외'} 항목 선택`);
+    checkbox.addEventListener('change',()=>{
+      if(checkbox.checked)adultCatalog.manualDecisionSelection.add(entry.workKey);
+      else adultCatalog.manualDecisionSelection.delete(entry.workKey);
+      updateAdultCatalogManualDecisionControls(entries);
+    });
+    selectLabel.append(checkbox);
     copy.append(heading,badge,meta);
     const restore=document.createElement('button');restore.type='button';restore.className='ghost adult-catalog-manual-restore';
     restore.dataset.workKey=entry.workKey;restore.textContent='자동 분류로 복원';restore.setAttribute('aria-label',`${title} ${entry.action==='include'?'직접 지정':'직접 제외'}을 자동 분류로 복원`);
@@ -968,8 +1024,34 @@ function renderAdultCatalogManualDecisions() {
       panel.querySelector('summary')?.focus();
       if(status)status.textContent=`${title}의 직접 설정을 자동 분류로 복원했습니다. 기존 분류 기준은 바뀌지 않았습니다.`;
     });
-    row.append(copy,restore);list.append(row);
+    row.append(selectLabel,copy,restore);list.append(row);
   }
+}
+
+function toggleAdultCatalogManualDecisionSelection() {
+  const entries=[...readAdultCatalogOverrides(store).values()];
+  const selection=adultCatalog.manualDecisionSelection||(adultCatalog.manualDecisionSelection=new Set());
+  const allSelected=entries.length>0&&entries.every(entry=>selection.has(entry.workKey));
+  if(allSelected)selection.clear();
+  else for(const entry of entries)selection.add(entry.workKey);
+  renderAdultCatalogManualDecisions();
+}
+
+function clearAdultCatalogManualDecisionSelection() {
+  adultCatalog.manualDecisionSelection?.clear();
+  renderAdultCatalogManualDecisions();
+}
+
+function restoreSelectedAdultCatalogManualDecisions() {
+  const selection=adultCatalog.manualDecisionSelection||(adultCatalog.manualDecisionSelection=new Set());
+  const result=restoreAdultCatalogManualDecisions([...selection],{storage:store,catalog:adultCatalog,verifiedMetadata:readAdultCatalogMetadata()});
+  const panel=$('#adultCatalogManualDecisions'),status=$('#adultCatalogManualDecisionStatus');
+  if(!result.ok){if(status)status.textContent='선택 항목을 복원하지 못했습니다. 저장 공간을 확인해 주세요. 기존 선택과 분류는 유지했습니다.';return result;}
+  selection.clear();
+  renderAdultCatalog();
+  if(panel){panel.open=true;panel.querySelector('summary')?.focus();}
+  if(status)status.textContent=result.restored?`${result.restored}개 선택 항목을 자동 분류로 복원했습니다. 기존 분류 기준은 바뀌지 않았습니다.`:'복원할 직접 설정이 없습니다.';
+  return result;
 }
 
 function adultCatalogItemYear(item) {
@@ -1465,6 +1547,9 @@ $('#adultCatalogRetryNext').onclick=()=>{
   renderAdultCatalogRetryQueue(normalizeSearchText($('#adultCatalogSearch').value));
 };
 $('#adultCatalogMetadataRetrySelected').onclick=()=>retryAdultCatalogMetadata([...adultCatalog.metadataRetrySelection]);
+$('#adultCatalogManualSelectAll').onclick=toggleAdultCatalogManualDecisionSelection;
+$('#adultCatalogManualClearSelection').onclick=clearAdultCatalogManualDecisionSelection;
+$('#adultCatalogManualRestoreSelected').onclick=restoreSelectedAdultCatalogManualDecisions;
 $('#adultCatalogSearch').oninput=renderAdultCatalog;
 $('#adultCatalogSort').onchange=renderAdultCatalog;
 for(const id of ['adultCatalogProviderFilter','adultCatalogYearFilter','adultCatalogFormatFilter','adultCatalogStatusFilter'])$('#'+id).onchange=renderAdultCatalog;

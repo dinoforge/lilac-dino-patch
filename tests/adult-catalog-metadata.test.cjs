@@ -1828,3 +1828,133 @@ test('Patch 02 setting changes outside the catalog refresh or cancel the cached 
   assert.equal(disabledWhileLoading.catalog.offset,0);
   assert.equal(disabledWhileLoading.loads,0,'a disabled setting does not start another page request');
 });
+
+test('bulk restoring manual decisions writes once and reapplies only automatic RE:Anime results', () => {
+  const reanime=item({id:'bulk-reanime',mal_id:'reanime:bulk-reanime',title:'Bulk RE:Anime'});
+  const miruro=item({provider:'miruro',id:'bulk-miruro',mal_id:'miruro:bulk-miruro',title:'Bulk Miruro'});
+  const retained={workKey:'linkkf:retained',action:'exclude'};
+  const entries=new Map([
+    [reanime.mal_id,{workKey:reanime.mal_id,action:'exclude',item:reanime}],
+    [miruro.mal_id,{workKey:miruro.mal_id,action:'include',item:miruro}],
+    [retained.workKey,retained]
+  ]);
+  const storage={overrides:entries,writes:0,set(key,value){
+    assert.equal(key,'dinoAdultCatalogOverrides');
+    this.writes++;
+    this.overrides=new Map(value.entries.map(entry=>[entry.workKey,entry]));
+  }};
+  const catalog={classifications:new Map(),items:new Map(),renderRevision:0};
+  const restore=extractFunction('restoreAdultCatalogManualDecisions','hydrateAdultCatalogManualEntries',{
+    adultCatalogOverrideKey:'dinoAdultCatalogOverrides',
+    readAdultCatalogOverrides:storage=>storage.overrides,
+    adultCatalogIdentity:item=>({provider:item.provider,workKey:item.mal_id}),
+    classifyAdultCatalogItem:item=>({workKey:item.mal_id,status:item.provider==='reanime'?'CONFIRMED_HENTAI':'NOT_HENTAI'}),
+    setAdultCatalogCardItem:(catalog,key,value)=>{catalog.items.set(key,value);catalog.renderRevision++},
+    deleteAdultCatalogCardItem:(catalog,key)=>{if(catalog.items.delete(key))catalog.renderRevision++}
+  });
+
+  const result=restore([reanime.mal_id,miruro.mal_id],{storage,catalog,verifiedMetadata:[]});
+  assert.deepEqual(JSON.parse(JSON.stringify(result)),{ok:true,restored:2});
+  assert.equal(storage.writes,1,'the selected group is persisted in one write');
+  assert.deepEqual([...storage.overrides.keys()],[retained.workKey],'unselected user decisions are preserved');
+  assert.equal(catalog.classifications.get(reanime.mal_id).status,'CONFIRMED_HENTAI');
+  assert.equal(catalog.items.get(reanime.mal_id).adultCatalogManual,false,
+    'a RE:Anime item returns only when its automatic classification qualifies');
+  assert.equal(catalog.classifications.get(miruro.mal_id).status,'NOT_HENTAI');
+  assert.equal(catalog.items.has(miruro.mal_id),false,'manual inclusion does not turn other providers into the automatic list');
+});
+
+test('bulk restore storage failure leaves saved decisions and catalog state untouched', () => {
+  const selectedItem=item({id:'failed-bulk-work',mal_id:'reanime:failed-bulk-work',title:'Failed bulk work'});
+  const retained={workKey:'linkkf:retained-after-failure',action:'exclude'};
+  const overrides=new Map([
+    [selectedItem.mal_id,{workKey:selectedItem.mal_id,action:'include',item:selectedItem}],
+    [retained.workKey,retained]
+  ]);
+  const storage={set(){throw new Error('storage unavailable')}};
+  const catalog={classifications:new Map(),items:new Map(),renderRevision:0};
+  const restore=extractFunction('restoreAdultCatalogManualDecisions','hydrateAdultCatalogManualEntries',{
+    adultCatalogOverrideKey:'dinoAdultCatalogOverrides',
+    readAdultCatalogOverrides:()=>overrides,
+    adultCatalogIdentity:item=>({provider:item.provider,workKey:item.mal_id}),
+    classifyAdultCatalogItem:item=>({workKey:item.mal_id,status:'CONFIRMED_HENTAI'}),
+    setAdultCatalogCardItem:(catalog,key,value)=>{catalog.items.set(key,value);catalog.renderRevision++},
+    deleteAdultCatalogCardItem:(catalog,key)=>{if(catalog.items.delete(key))catalog.renderRevision++}
+  });
+
+  const result=restore([selectedItem.mal_id],{storage,catalog,verifiedMetadata:[]});
+  assert.deepEqual(JSON.parse(JSON.stringify(result)),{ok:false,restored:0});
+  assert.deepEqual([...overrides.keys()],[selectedItem.mal_id,retained.workKey]);
+  assert.equal(catalog.classifications.size,0);
+  assert.equal(catalog.items.size,0);
+  assert.equal(catalog.renderRevision,0);
+});
+
+test('saved manual decision manager exposes working per-item checkboxes and batch controls', () => {
+  class Element {
+    constructor(tag){this.tagName=tag;this.children=[];this.attributes={};this.listeners={};this.dataset={};this.textContent='';this.className='';this.disabled=false;}
+    append(...children){this.children.push(...children)}
+    replaceChildren(...children){this.children=[...children]}
+    setAttribute(name,value){this.attributes[name]=String(value)}
+    getAttribute(name){return this.attributes[name]??null}
+    addEventListener(name,callback){this.listeners[name]=callback}
+  }
+  const selectedItem=item({id:'selected-work',mal_id:'reanime:selected-work',title:'선택 작품'});
+  const entries=new Map([[selectedItem.mal_id,{workKey:selectedItem.mal_id,action:'exclude',item:selectedItem}]]);
+  const elements=new Map([
+    ['#adultCatalogManualDecisions',new Element('details')],
+    ['#adultCatalogManualDecisionList',new Element('ul')],
+    ['#adultCatalogManualDecisionCount',new Element('span')],
+    ['#adultCatalogManualDecisionStatus',new Element('p')],
+    ['#adultCatalogManualSelectAll',new Element('button')],
+    ['#adultCatalogManualClearSelection',new Element('button')],
+    ['#adultCatalogManualRestoreSelected',new Element('button')],
+    ['#adultCatalogManualSelectionCount',new Element('span')]
+  ]);
+  const adultCatalog={manualDecisionSelection:new Set()};
+  const $=selector=>elements.get(selector);
+  const update=extractFunction('updateAdultCatalogManualDecisionControls','renderAdultCatalogManualDecisions',{
+    adultCatalog,$
+  });
+  const render=extractFunction('renderAdultCatalogManualDecisions','toggleAdultCatalogManualDecisionSelection',{
+    adultCatalog,$,document:{createElement:tag=>new Element(tag)},store:{},
+    readAdultCatalogOverrides:()=>entries,
+    adultCatalogProviderLabels:{reanime:'RE:Anime'},
+    adultCatalogRetryItemTitle:item=>item?.title||'제목 정보 없음',
+    adultCatalogTitleDetails:()=>[],
+    updateAdultCatalogManualDecisionControls:update
+  });
+  const toggle=extractFunction('toggleAdultCatalogManualDecisionSelection','clearAdultCatalogManualDecisionSelection',{
+    adultCatalog,store:{},readAdultCatalogOverrides:()=>entries,renderAdultCatalogManualDecisions:render
+  });
+  const clear=extractFunction('clearAdultCatalogManualDecisionSelection','restoreSelectedAdultCatalogManualDecisions',{
+    adultCatalog,renderAdultCatalogManualDecisions:render
+  });
+  render();
+  const row=elements.get('#adultCatalogManualDecisionList').children[0];
+  const checkbox=row.children[0].children[0];
+  assert.equal(checkbox.type,'checkbox');
+  assert.equal(checkbox.getAttribute('aria-label'),'선택 작품 직접 제외 항목 선택');
+  assert.equal(elements.get('#adultCatalogManualSelectAll').disabled,false);
+
+  checkbox.checked=true;
+  checkbox.listeners.change();
+  assert.equal(adultCatalog.manualDecisionSelection.has(selectedItem.mal_id),true);
+  assert.equal(elements.get('#adultCatalogManualSelectionCount').textContent,'1개 선택');
+  assert.equal(elements.get('#adultCatalogManualClearSelection').disabled,false);
+  assert.equal(elements.get('#adultCatalogManualRestoreSelected').disabled,false);
+
+  toggle();
+  assert.equal(adultCatalog.manualDecisionSelection.size,0,'select all toggles a fully selected list off');
+  toggle();
+  assert.deepEqual([...adultCatalog.manualDecisionSelection],[selectedItem.mal_id],'select all adds every saved work key');
+  clear();
+  assert.equal(adultCatalog.manualDecisionSelection.size,0,'clear selection drops every selected work key');
+
+  const blockStart=html.indexOf('<details id="adultCatalogManualDecisions"');
+  const blockEnd=html.indexOf('</details>',blockStart);
+  const markup=html.slice(blockStart,blockEnd);
+  for(const id of ['adultCatalogManualSelectAll','adultCatalogManualClearSelection','adultCatalogManualRestoreSelected','adultCatalogManualSelectionCount']){
+    assert.match(markup,new RegExp(`id="${id}"`));
+  }
+});
