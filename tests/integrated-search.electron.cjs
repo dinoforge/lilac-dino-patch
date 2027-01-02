@@ -1633,6 +1633,11 @@ app.whenReady().then(async () => {
           item.adultCatalogManual = index % 17 === 0;
           return [item.provider + ':' + item.id, item];
         }));
+        // Replacing the benchmark dataset is a new catalog generation. Keep
+        // the same invalidation contract used by setAdultCatalogCardItem so
+        // the display-item cache cannot reuse the previous sample set.
+        adultCatalog.renderRevision = (Number(adultCatalog.renderRevision) || 0) + 1;
+        adultCatalog.displayPage = 0;
         adultCatalog.metadataRetryItems = new Map();
         adultCatalog.metadataRetrySelection = new Set();
         adultCatalog.started = true;
