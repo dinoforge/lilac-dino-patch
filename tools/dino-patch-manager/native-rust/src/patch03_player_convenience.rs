@@ -6,7 +6,7 @@ const OP_ED_RUNTIME_PATH: &str = "src/dino-patch03-op-ed-shortcut.js";
 const OP_ED_PLAYER_PATH: &str = "src/player.js";
 const OP_ED_HTML_PATH: &str = "src/index.html";
 const OP_ED_OLD_BRANCH: &str = "  if (letter === 's') { const skip = $('#skipNow'); if (skip && !skip.classList.contains('hidden')) skip.click(); else toast('지금은 건너뛸 OP/ED 구간이 아니에요'); return; }";
-const OP_ED_NEW_BRANCH: &str = "  const dinoStoredSkipCode = localStorage.getItem('opEdSkipKey');\n  const dinoConfiguredSkipCode = /^Key[A-Z]$/.test(dinoStoredSkipCode || '') ? dinoStoredSkipCode : 'KeyS';\n  if (event.code === dinoConfiguredSkipCode && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !document.activeElement?.matches?.('button,input,select,textarea,[contenteditable=\"true\"]') && !playerSettingsOpen() && !event.isComposing) { event.preventDefault(); if (!event.repeat) { const skip = $('#skipNow'); if (skip && !skip.classList.contains('hidden')) skip.click(); else if (typeof toast === 'function') toast('지금은 건너뛸 OP/ED 구간이 아니에요'); } return; }";
+const OP_ED_NEW_BRANCH: &str = "  const dinoStoredSkipCode = localStorage.getItem('opEdSkipKey');\n  const dinoSkipReservedCodes = new Set(['KeyC', 'KeyF', 'KeyM', 'KeyP', 'KeyX', 'KeyZ']);\n  const dinoConfiguredSkipCode = /^Key[A-Z]$/.test(dinoStoredSkipCode || '') && !dinoSkipReservedCodes.has(dinoStoredSkipCode) ? dinoStoredSkipCode : 'KeyS';\n  if (event.code === dinoConfiguredSkipCode && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !document.activeElement?.matches?.('button,input,select,textarea,[contenteditable=\"true\"]') && !playerSettingsOpen() && !event.isComposing) { event.preventDefault(); if (!event.repeat) { const skip = $('#skipNow'); if (skip && !skip.classList.contains('hidden')) skip.click(); else if (typeof toast === 'function') toast('지금은 건너뛸 OP/ED 구간이 아니에요'); } return; }";
 const OP_ED_SCRIPT_TAG: &str = "  <script src=\"player.js\"></script>";
 const OP_ED_SCRIPT_PATH: &str = "dino-patch03-op-ed-shortcut.js";
 const OP_ED_RUNTIME: &str = include_str!("../../../../patches/patch03/modules/op-ed-skip-shortcut.js");
@@ -155,22 +155,22 @@ struct OpEdSkipShortcutModule {
 
 impl OpEdSkipShortcutModule {
     fn new() -> Self {
-        Self {
-            manifest: module_manifest(
-                OP_ED_MODULE_ID,
-                "OP/ED 단축키 설정",
-                90,
-                "공식 player.js의 OP/ED 건너뛰기와 플레이어 재생 설정",
-                "기본 S 동작을 유지하면서 사용자가 겹치지 않는 문자 키를 지정하고 플레이어 설정에서 바꿀 수 있게 합니다. 기존 OP/ED 감지와 skipNow 동작은 그대로 사용합니다.",
-                &[OP_ED_PLAYER_PATH, OP_ED_HTML_PATH, OP_ED_RUNTIME_PATH],
-                &[
-                    "src/player.js:hard-coded-op-ed-skip",
-                    "src/index.html:player-seek-settings-row",
-                    "src/index.html:player-script-tail",
-                ],
-                "추가 API 요청이나 영상 작업은 없습니다. 저장하는 설정은 localStorage의 단일 키이며 CPU·RAM 변화는 실제 Electron에서 측정하지 않았습니다.",
-            ),
-        }
+        let mut manifest = module_manifest(
+            OP_ED_MODULE_ID,
+            "OP/ED 단축키 설정",
+            90,
+            "공식 player.js의 OP/ED 건너뛰기와 플레이어 재생 설정",
+            "기본 S 동작을 유지하면서 사용자가 겹치지 않는 문자 키를 지정하고 플레이어 설정에서 바꿀 수 있게 합니다. 기존 OP/ED 감지와 skipNow 동작은 그대로 사용합니다.",
+            &[OP_ED_PLAYER_PATH, OP_ED_HTML_PATH, OP_ED_RUNTIME_PATH],
+            &[
+                "src/player.js:hard-coded-op-ed-skip",
+                "src/index.html:player-seek-settings-row",
+                "src/index.html:player-script-tail",
+            ],
+            "추가 API 요청이나 영상 작업은 없습니다. 저장하는 설정은 localStorage의 단일 키이며 CPU·RAM 변화는 실제 Electron에서 측정하지 않았습니다.",
+        );
+        manifest.revision = 2;
+        Self { manifest }
     }
 
     fn counts(&self, source: &ModuleArtifact) -> BTreeMap<String, usize> {
@@ -191,6 +191,7 @@ impl OpEdSkipShortcutModule {
             return false;
         };
         player.matches("dinoConfiguredSkipCode").count() == 2
+            && player.contains("dinoSkipReservedCodes.has(dinoStoredSkipCode)")
             && html.matches(&format!("src=\"{OP_ED_SCRIPT_PATH}\"")).count() == 1
             && source.files.get(OP_ED_RUNTIME_PATH).is_some_and(|bytes| bytes.as_slice() == OP_ED_RUNTIME.as_bytes())
     }
@@ -250,6 +251,7 @@ impl PatchModule for OpEdSkipShortcutModule {
         let player = text_at(candidate, OP_ED_PLAYER_PATH)?;
         let html = text_at(candidate, OP_ED_HTML_PATH)?;
         if player.matches("dinoConfiguredSkipCode").count() != 2
+            || !player.contains("dinoSkipReservedCodes.has(dinoStoredSkipCode)")
             || player.contains(OP_ED_OLD_BRANCH)
             || html.matches(&format!("src=\"{OP_ED_SCRIPT_PATH}\"")).count() != 1
             || candidate.files.get(OP_ED_RUNTIME_PATH).map_or(true, |bytes| bytes.as_slice() != OP_ED_RUNTIME.as_bytes())
@@ -696,6 +698,7 @@ mod tests {
         let ids = registry.registered_ids();
         assert_eq!(registry.module_count(), 11);
         assert!(ids.contains(OP_ED_MODULE_ID));
+        assert_eq!(registry.modules[OP_ED_MODULE_ID].manifest().revision, 2);
         assert!(ids.contains(KOREAN_EPISODE_MODULE_ID));
         assert!(ids.contains(KOREAN_SUBTITLE_MODULE_ID));
         assert!(!ids.contains("dino.patch03.module.ass-plain-dialogue-user-style"));

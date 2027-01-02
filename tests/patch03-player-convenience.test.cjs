@@ -128,6 +128,26 @@ function keyEvent(code, overrides = {}) {
   };
 }
 
+function injectedOpEdBranch() {
+  const literal = moduleSource.match(/^const OP_ED_NEW_BRANCH: &str = (".*");$/m)?.[1];
+  assert.ok(literal, 'the generated OP/ED player branch is available');
+  return JSON.parse(literal);
+}
+
+function runInjectedOpEdBranch(storedCode, pressedCode) {
+  const skip = { clicks: 0, classList: { contains: () => false }, click() { this.clicks++; } };
+  const event = keyEvent(pressedCode);
+  const context = vm.createContext({
+    document: { activeElement: { matches: () => false } },
+    localStorage: { getItem: () => storedCode },
+    playerSettingsOpen: () => false,
+    $: selector => selector === '#skipNow' ? skip : null,
+    toast: () => {}
+  });
+  vm.runInContext(`(function(event) { ${injectedOpEdBranch()}\n})`, context)(event);
+  return { event, skip };
+}
+
 test('OP/ED setting is injected once with the official S default and accessible status', () => {
   const harness = createHarness();
   harness.run();
@@ -173,6 +193,27 @@ test('reserved or modified keys are rejected and Escape cancels capture', () => 
   assert.match(harness.byId.get('dinoOpEdShortcutStatus').textContent, /취소/);
 });
 
+test('the generated player handler falls back from stale reserved keys and keeps UI reservations aligned', () => {
+  const uiReserved = runtimeSource.match(/const RESERVED_CODES = new Set\(\[([^\]]+)\]\)/)?.[1];
+  const playerReserved = injectedOpEdBranch().match(/const dinoSkipReservedCodes = new Set\(\[([^\]]+)\]\)/)?.[1];
+  assert.ok(uiReserved);
+  assert.ok(playerReserved);
+  const values = text => [...text.matchAll(/'(Key[A-Z])'/g)].map(match => match[1]);
+  assert.deepEqual(values(playerReserved), values(uiReserved));
+
+  const staleReservedAction = runInjectedOpEdBranch('KeyC', 'KeyC');
+  assert.equal(staleReservedAction.skip.clicks, 0);
+  assert.equal(staleReservedAction.event.prevented, false);
+
+  const defaultAction = runInjectedOpEdBranch('KeyC', 'KeyS');
+  assert.equal(defaultAction.skip.clicks, 1);
+  assert.equal(defaultAction.event.prevented, true);
+
+  const configuredAction = runInjectedOpEdBranch('KeyK', 'KeyK');
+  assert.equal(configuredAction.skip.clicks, 1);
+  assert.equal(configuredAction.event.prevented, true);
+});
+
 test('reset returns the key to the official default without an additional request path', () => {
   const harness = createHarness();
   harness.storage.set('opEdSkipKey', 'KeyK');
@@ -208,7 +249,8 @@ test('new player modules are only reachable through isolated validation candidat
   assert.match(moduleSource, /episode\?\.korean_title/);
   assert.match(moduleSource, /episode\?\.titleKo/);
   assert.match(moduleSource, /name\+'화':name/);
-  assert.doesNotMatch(moduleSource, /fetch\s*\(|resolveTitles|translate/);
+  assert.doesNotMatch(runtimeSource, /fetch\s*\(|resolveTitles|translate/);
+  assert.doesNotMatch(injectedOpEdBranch(), /fetch\s*\(|resolveTitles|translate/);
   assert.match(moduleSource, /src\/dino-patch03-op-ed-shortcut\.js/);
   assert.match(moduleSource, /OP_ED_SCRIPT_TAG/);
   assert.match(moduleSource, /OP_ED_SCRIPT_PATH/);
