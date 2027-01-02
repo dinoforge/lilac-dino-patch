@@ -76,6 +76,26 @@ test('integrated provider allowlist is three while original standalone and work-
   'the original individual provider search remains eligible for its own Korean-title match');
 });
 
+test('search suggestions match Japanese kana, Korean initials, English aliases, and one typo', () => {
+  const candidates = [
+    { provider: 'reanime', id: 'detective', title: '명탐정 코난', title_english: 'Detective Conan',
+      title_japanese: '名探偵コナン', synonyms: ['Case Closed'], year: 1996, type: 'TV' },
+    { provider: 'miruro', id: 'frieren', title: 'フリーレン', title_english: 'Frieren', year: 2023, type: 'TV' },
+    { provider: 'animenosub', id: 'other', title: '다른 작품', title_english: 'Another Work' }
+  ];
+
+  const initials = integratedSearch.searchAutocompleteRows('ㅁㅌㅈㅋㄴ', candidates);
+  assert.equal(initials.anime[0].query, '명탐정 코난');
+  assert.equal(initials.anime[0].detail, '1996 · TV');
+  assert.equal(integratedSearch.searchAutocompleteRows('ふりーれん', candidates).anime[0].query, 'フリーレン');
+  assert.equal(integratedSearch.searchAutocompleteRows('detectiv', candidates).anime[0].query, '명탐정 코난');
+
+  const recent = integratedSearch.searchAutocompleteRows('', candidates,
+    ['Case Closed', ' case closed ', 'Frieren', 'A '.repeat(150)], 3);
+  assert.deepEqual(recent.recent.map(row => row.query), ['Case Closed', 'Frieren', 'A '.repeat(150).slice(0, 200)]);
+  assert.deepEqual(recent.anime, []);
+});
+
 test('integrated search dispatches and title-variant fallback stay inside the three-provider allowlist', async () => {
   const initialCalls = [];
   const first = await searchProviders({

@@ -692,3 +692,24 @@
 @media(prefers-reduced-motion:reduce){
   #searchProviderFilters .search-provider-chip,#searchProviderFilters .search-provider-retry{transition:none}
 }
+.dino-search-host{position:relative;z-index:1;overflow:visible}
+.dino-search-host:focus-within{z-index:50}
+.dino-search-suggestions{position:absolute;z-index:51;top:calc(100% + 6px);left:0;right:0;max-height:min(56vh,420px);overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:12px;background:var(--panel);box-shadow:0 12px 30px rgba(0,0,0,.3)}
+.dino-search-suggestions.hidden{display:none}
+.dino-search-suggestion-list{display:grid;gap:3px;padding:6px}
+.dino-search-suggestion-heading{padding:7px 10px 3px;color:var(--muted);font-size:10px;font-weight:700;line-height:1.4}
+.dino-search-suggestion-option{display:flex;align-items:center;justify-content:space-between;gap:8px;box-sizing:border-box;width:100%;min-width:0;min-height:44px;padding:8px 10px;border:0;border-radius:8px;background:transparent;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.dino-search-suggestion-option:hover,.dino-search-suggestion-option[aria-selected="true"]{background:color-mix(in srgb,var(--lilac) 13%,var(--panel))}
+.dino-search-suggestion-option:focus-visible,.dino-search-suggestion-footer button:focus-visible{outline:2px solid var(--lilac);outline-offset:1px}
+.dino-search-suggestion-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dino-search-suggestion-option small{flex:0 0 auto;color:var(--muted);font-size:10px;white-space:nowrap}
+.dino-search-suggestion-footer{display:flex;justify-content:flex-end;padding:5px 7px;border-top:1px solid var(--line)}
+.dino-search-suggestion-footer button{min-height:40px;padding:7px 10px;border:0;border-radius:8px;background:transparent;color:var(--muted);font:inherit;font-size:11px;cursor:pointer}
+.dino-search-suggestion-footer button:hover{background:color-mix(in srgb,var(--lilac) 10%,var(--panel));color:var(--text)}
+@media(max-width:560px){
+  .dino-search-suggestions{max-height:min(58vh,360px)}
+  .dino-search-suggestion-option small{font-size:9px}
+}
+@media(prefers-reduced-motion:reduce){
+  .dino-search-suggestion-option{transition:none}
+}

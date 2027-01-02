@@ -862,13 +862,43 @@ app.whenReady().then(async () => {
     return;
   }
 
-  testStage = 'integrated search race';
-  const integratedProviderRequestStart = ipcCalls.length;
+  testStage = 'integrated search autocomplete';
+  const autocomplete = await win.webContents.executeJavaScript(`(() => {
+    const item = ${JSON.stringify(items.reanime)};
+    state.top = [item];
+    rememberAnime(item);
+    const input = document.querySelector('#pageSearch');
+    input.value = '통합 검색';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const option = document.querySelector('#dinoPageSearchSuggestions [role="option"]');
+    return {
+      role: input.getAttribute('role'),
+      expanded: input.getAttribute('aria-expanded'),
+      controls: input.getAttribute('aria-controls'),
+      optionRole: option?.getAttribute('role') || '',
+      optionText: option?.textContent.trim() || '',
+      query: option?.dataset.searchQuery || '',
+      minHeight: option ? parseFloat(getComputedStyle(option).minHeight) : 0
+    };
+  })()`);
+  assert.equal(autocomplete.role, 'combobox');
+  assert.equal(autocomplete.expanded, 'true');
+  assert.equal(autocomplete.controls, 'dinoPageSearchSuggestions');
+  assert.equal(autocomplete.optionRole, 'option');
+  assert.equal(autocomplete.query, '통합 검색 테스트');
+  assert.ok(autocomplete.optionText.includes('통합 검색 테스트'));
+  assert.ok(autocomplete.minHeight >= 44, `search suggestion touch target is at least 44px (${autocomplete.minHeight}px)`);
   await win.webContents.executeJavaScript(`(() => {
     const input = document.querySelector('#pageSearch');
-    input.value = '통합 검색 테스트';
-    document.querySelector('#searchButton').click();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    if (!input.getAttribute('aria-activedescendant')) throw new Error('ArrowDown did not focus a search suggestion');
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   })()`);
+  const storedSuggestionSearches = await win.webContents.executeJavaScript("store.get('lilacDinoPatch.recentSearches')");
+  assert.equal(storedSuggestionSearches[0], '통합 검색 테스트', 'keyboard-selected suggestions persist as local recent searches');
+
+  testStage = 'integrated search race';
+  const integratedProviderRequestStart = ipcCalls.length;
 
   await waitFor('delayed title-variant lookup start', () => titleVariantSearchStarted && !titleVariantsResolved)
     .catch(async error => {

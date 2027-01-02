@@ -1795,6 +1795,205 @@
     } };
   }
 
+  const SEARCH_AUTOCOMPLETE_HISTORY_KEY = 'lilacDinoPatch.recentSearches';
+  function autocompleteTitleValues(item = {}) {
+    const nested = item.title && typeof item.title === 'object' ? Object.values(item.title) : [];
+    const synonyms = Array.isArray(item.synonyms) ? item.synonyms
+      : typeof item.synonyms === 'string' ? item.synonyms.split(/[,|/]/) : [];
+    return [...KOREAN_TITLE_FIELDS.map(field => item?.[field]), item?.displayTitle,
+      typeof item?.title === 'string' ? item.title : '', ...nested,
+      item?.title_english, item?.title_japanese, item?.title_native, item?.title_original,
+      item?.title_romaji, item?.romaji, item?.originalTitle, item?.original_title, ...synonyms]
+      .filter(value => typeof value === 'string' && value.trim())
+      .map(value => value.trim());
+  }
+
+  function normalizeSearchAutocompleteHistory(values) {
+    const seen = new Set(), output = [];
+    for (const value of Array.isArray(values) ? values : []) {
+      if (typeof value !== 'string') continue;
+      const label = value.trim().slice(0, 200), key = titleKey(label);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      output.push(label);
+      if (output.length === 10) break;
+    }
+    return output;
+  }
+
+  function searchAutocompleteRows(query, candidates = [], recentSearches = [], limit = 6) {
+    const maxRows = Math.max(1, Math.min(10, Math.floor(Number(limit) || 6)));
+    const label = String(query || '').trim().slice(0, 200), needle = titleKey(label);
+    const kanaNeedle = kanaScriptSearchKey(label), initialNeedle = initialQueryKey(label);
+    const history = normalizeSearchAutocompleteHistory(recentSearches);
+    const recent = history.filter(value => !needle || titleKey(value).includes(needle)
+      || kanaScriptSearchKey(value).includes(kanaNeedle)).slice(0, maxRows)
+      .map(value => ({ type: 'recent', label: value, query: value }));
+    if (!needle) return { recent, anime: [] };
+
+    const anime = [], seen = new Set();
+    let scanned = 0;
+    for (const item of Array.isArray(candidates) ? candidates : []) {
+      if (++scanned > 1200) break;
+      if (!item || typeof item !== 'object') continue;
+      const titles = autocompleteTitleValues(item);
+      if (!titles.length) continue;
+      const titleKeys = [...new Set([...aliases(item), ...titles.map(titleKey), ...titles.map(kanaScriptSearchKey)].filter(Boolean))];
+      const initials = initialNeedle ? titles.map(value => Array.from(value.normalize('NFKC'))
+        .map(initialFor).filter(Boolean).join('')) : [];
+      let rank = titleKeys.some(value => value.startsWith(needle) || kanaNeedle && value.startsWith(kanaNeedle)) ? 0 : -1;
+      if (rank < 0 && titleKeys.some(value => value.includes(needle) || kanaNeedle && value.includes(kanaNeedle))) rank = 1;
+      if (rank < 0 && initialNeedle && initials.some(value => value.includes(initialNeedle))) rank = 2;
+      if (rank < 0 && titleKeys.some(value => editDistanceAtMostOneInSubstring(needle, value))) rank = 3;
+      if (rank < 0) continue;
+      const title = koreanDisplayTitle(item) || titles[0];
+      const identity = item.mal_id != null ? `${item.provider || item.source || 'work'}:${item.mal_id}`
+        : item.id != null ? `${item.provider || item.source || 'local'}:${item.id}` : titleKey(title);
+      if (!title || seen.has(identity)) continue;
+      seen.add(identity);
+      const detail = [year(item), item.type || item.format].filter(Boolean).join(' · ');
+      anime.push({ type: 'anime', label: title, query: title, detail, rank, order: scanned });
+    }
+    anime.sort((left, right) => left.rank - right.rank || left.order - right.order);
+    return { recent, anime: anime.slice(0, maxRows).map(({ rank: _rank, order: _order, ...item }) => item) };
+  }
+
+  function installSearchAutocomplete({ document: doc = root?.document, storage, getCandidates = () => [], search } = {}) {
+    if (!doc || typeof search !== 'function' || typeof doc.querySelectorAll !== 'function') return null;
+    const controls = [...doc.querySelectorAll('#globalSearch, #pageSearch')].flatMap(input => {
+      const popup = input.parentElement?.querySelector?.('[data-dino-search-suggestions]');
+      const list = popup?.querySelector?.('[data-dino-search-suggestion-list]');
+      return popup && list ? [{ input, popup, list, activeIndex: -1 }] : [];
+    });
+    if (!controls.length) return null;
+    let recentSearches = [];
+    try { recentSearches = normalizeSearchAutocompleteHistory(storage?.get?.(SEARCH_AUTOCOMPLETE_HISTORY_KEY)); } catch { /* optional local-only history */ }
+
+    const close = control => {
+      control.popup.classList.add('hidden');
+      control.input.setAttribute('aria-expanded', 'false');
+      control.input.removeAttribute('aria-activedescendant');
+      control.activeIndex = -1;
+    };
+    const closeAll = () => controls.forEach(close);
+    const render = control => {
+      let candidates = [];
+      try { candidates = getCandidates(); } catch { /* suggestions remain optional */ }
+      const rows = searchAutocompleteRows(control.input.value, candidates, recentSearches);
+      control.list.replaceChildren();
+      control.activeIndex = -1;
+      control.input.removeAttribute('aria-activedescendant');
+      let optionIndex = 0;
+      const addGroup = (heading, items) => {
+        if (!items.length) return;
+        const groupLabel = doc.createElement('div');
+        groupLabel.className = 'dino-search-suggestion-heading';
+        groupLabel.setAttribute('role', 'presentation');
+        groupLabel.textContent = heading;
+        control.list.append(groupLabel);
+        for (const item of items) {
+          const option = doc.createElement('button');
+          option.type = 'button';
+          option.className = 'dino-search-suggestion-option';
+          option.id = `${control.input.id}-dino-suggestion-${optionIndex}`;
+          option.dataset.searchQuery = item.query;
+          option.dataset.suggestionIndex = String(optionIndex);
+          option.setAttribute('role', 'option');
+          option.setAttribute('aria-selected', 'false');
+          const title = doc.createElement('span');
+          title.className = 'dino-search-suggestion-title';
+          title.textContent = item.label;
+          option.append(title);
+          if (item.detail) {
+            const detail = doc.createElement('small');
+            detail.textContent = item.detail;
+            option.append(detail);
+          }
+          control.list.append(option);
+          optionIndex++;
+        }
+      };
+      addGroup('최근 검색', rows.recent);
+      addGroup('작품', rows.anime);
+      const clearHistory = control.popup.querySelector('[data-dino-clear-search-history]');
+      if (clearHistory) clearHistory.hidden = recentSearches.length === 0;
+      control.popup.classList.toggle('hidden', optionIndex === 0);
+      control.input.setAttribute('aria-expanded', String(optionIndex > 0));
+    };
+    const setActive = (control, index) => {
+      const options = [...control.list.querySelectorAll('[role="option"]')];
+      if (!options.length) return;
+      control.activeIndex = Math.max(0, Math.min(options.length - 1, index));
+      options.forEach((option, optionIndex) => option.setAttribute('aria-selected', String(optionIndex === control.activeIndex)));
+      control.input.setAttribute('aria-activedescendant', options[control.activeIndex].id);
+      options[control.activeIndex].scrollIntoView?.({ block: 'nearest' });
+    };
+    const persistHistory = () => { try { storage?.set?.(SEARCH_AUTOCOMPLETE_HISTORY_KEY, recentSearches); } catch { /* local-only convenience */ } };
+    const runSearch = value => {
+      const query = String(value || '').trim();
+      if (!query) return undefined;
+      const key = titleKey(query), historyLabel = query.slice(0, 200);
+      recentSearches = normalizeSearchAutocompleteHistory([historyLabel,
+        ...recentSearches.filter(entry => titleKey(entry) !== key)]);
+      persistHistory();
+      for (const control of controls) control.input.value = query;
+      closeAll();
+      return search(query);
+    };
+
+    for (const control of controls) {
+      control.input.setAttribute('role', 'combobox');
+      control.input.setAttribute('aria-autocomplete', 'list');
+      control.input.setAttribute('aria-controls', control.list.id);
+      control.input.setAttribute('aria-expanded', 'false');
+      control.input.setAttribute('autocomplete', 'off');
+      control.input.parentElement?.classList?.add('dino-search-host');
+      control.input.addEventListener('focus', () => render(control));
+      control.input.addEventListener('input', () => render(control));
+      control.input.onkeydown = event => {
+        const options = [...control.list.querySelectorAll('[role="option"]')];
+        const open = !control.popup.classList.contains('hidden');
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          if (!open) render(control);
+          const count = control.list.querySelectorAll('[role="option"]').length;
+          if (!count) return;
+          event.preventDefault();
+          const current = control.activeIndex;
+          setActive(control, current < 0 ? (event.key === 'ArrowDown' ? 0 : count - 1)
+            : current + (event.key === 'ArrowDown' ? 1 : -1));
+          return;
+        }
+        if (event.key === 'Escape' && open) {
+          event.preventDefault();
+          close(control);
+          return;
+        }
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          const selected = options.find(option => Number(option.dataset.suggestionIndex) === control.activeIndex);
+          runSearch(selected?.dataset.searchQuery || control.input.value);
+        }
+      };
+      control.popup.addEventListener('pointerdown', event => {
+        if (event.target.closest?.('[role="option"], [data-dino-clear-search-history]')) event.preventDefault();
+      });
+      control.popup.addEventListener('click', event => {
+        const option = event.target.closest?.('[role="option"]');
+        if (option) { runSearch(option.dataset.searchQuery); return; }
+        if (event.target.closest?.('[data-dino-clear-search-history]')) {
+          recentSearches = [];
+          persistHistory();
+          controls.forEach(render);
+        }
+      });
+    }
+    doc.addEventListener('pointerdown', event => {
+      for (const control of controls) if (!control.popup.parentElement.contains(event.target)) close(control);
+    });
+    return { search: runSearch, refresh: () => controls.forEach(render), close: closeAll,
+      recentSearches: () => recentSearches.slice() };
+  }
+
   const api = {
     PROVIDERS,
     WORK_INDEX_PROVIDERS,
@@ -1835,7 +2034,9 @@
     sourceTitleVariantEvidence,
     episodeSegment,
     excludedEpisode,
-    uniqueSameEpisode
+    uniqueSameEpisode,
+    searchAutocompleteRows,
+    installSearchAutocomplete
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.LilacIntegratedSearch = api;

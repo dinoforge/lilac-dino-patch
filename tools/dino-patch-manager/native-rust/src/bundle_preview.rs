@@ -390,6 +390,7 @@ fn add_selected_features(
     if set.contains(PatchId::IntegratedSearchProviderSwitch) {
         add_integrated_search_cancellation(&mut app)?;
         add_provider_resume_transfer(&mut app)?;
+        add_search_autocomplete(&mut html, &mut app)?;
         install_detail_playback_info(&mut html, &app, &mut changes)?;
     }
 
@@ -423,6 +424,48 @@ fn add_selected_features(
     changes.insert("src/index.html".into(), html.into_bytes());
     changes.insert("src/app.js".into(), app.into_bytes());
     Ok(changes)
+}
+
+fn insert_search_suggestion_popup(html: &mut String, input_id: &str, list_id: &str, label: &str) -> Result<()> {
+    let marker = format!("id=\"{input_id}\"");
+    let positions = html.match_indices(&marker).map(|(position, _)| position).collect::<Vec<_>>();
+    if positions.len() != 1 {
+        return Err(fail(format!("검색 제안 입력 요소 연결이 모호합니다: {input_id}")));
+    }
+    let marker_at = positions[0];
+    let tag_start = html[..marker_at].rfind("<input")
+        .ok_or_else(|| fail(format!("검색 제안 입력 요소를 찾지 못했습니다: {input_id}")))?;
+    if html[tag_start..marker_at].contains('>') {
+        return Err(fail(format!("검색 제안 입력 요소 구조가 다릅니다: {input_id}")));
+    }
+    let tag_end = html[marker_at..].find('>')
+        .map(|offset| marker_at + offset + 1)
+        .ok_or_else(|| fail(format!("검색 제안 입력 요소가 닫히지 않았습니다: {input_id}")))?;
+    let tag = &html[tag_start..tag_end];
+    if !tag.contains(&marker) || tag.contains("data-dino-search-input") {
+        return Err(fail(format!("검색 제안 입력 요소가 중복 또는 손상됐습니다: {input_id}")));
+    }
+    let popup = format!(
+        "<div class=\"dino-search-suggestions hidden\" data-dino-search-suggestions><div id=\"{list_id}\" class=\"dino-search-suggestion-list\" data-dino-search-suggestion-list role=\"listbox\" aria-label=\"{label}\"></div><div class=\"dino-search-suggestion-footer\"><button type=\"button\" data-dino-clear-search-history>최근 검색 기록 지우기</button></div></div>"
+    );
+    html.insert_str(tag_end, &popup);
+    Ok(())
+}
+
+fn add_search_autocomplete(html: &mut String, app: &mut String) -> Result<()> {
+    if html.contains("data-dino-search-suggestions") || app.contains("installSearchAutocomplete(") {
+        return Err(fail("검색 자동완성 연결이 이미 존재해 중복 적용을 거부했습니다."));
+    }
+    insert_search_suggestion_popup(html, "globalSearch", "dinoGlobalSearchSuggestions", "최근 검색 및 작품 제안")?;
+    insert_search_suggestion_popup(html, "pageSearch", "dinoPageSearchSuggestions", "최근 검색 및 작품 제안")?;
+    let setup = "const dinoSearchAutocomplete=window.LilacIntegratedSearch?.installSearchAutocomplete({storage:store,getCandidates:()=>[...(Array.isArray(state.current)?state.current:[]),...(Array.isArray(state.season)?state.season:[]),...(Array.isArray(state.top)?state.top:[]),...(Array.isArray(state.library)?state.library:[]),...(Array.isArray(state.history)?state.history.map(item=>item?.anime||item):[]),...(Array.isArray(state.latestEpisodes)?state.latestEpisodes.map(item=>item?.anime||item):[]),...(knownAnime instanceof Map?[...knownAnime.values()]:[])],search:query=>doSearch(query)});\n";
+    insert(app, "$('#searchButton').onclick=", setup)?;
+    replace_unique(
+        app,
+        "$('#searchButton').onclick=()=>doSearch($('#pageSearch').value);",
+        "$('#searchButton').onclick=()=>dinoSearchAutocomplete?dinoSearchAutocomplete.search($('#pageSearch').value):doSearch($('#pageSearch').value);",
+    )?;
+    Ok(())
 }
 
 fn add_integrated_search_cancellation(app: &mut String) -> Result<()> {
@@ -2461,7 +2504,7 @@ mod tests {
             let mut base = BTreeMap::from([
                 (
                     "src/index.html".to_owned(),
-                    b"<head></head>\n        <button class=\"nav\" data-view=\"search\"\n      <section id=\"historyView\"\n        <button type=\"button\" role=\"tab\" data-settings-tab=\"about\" aria-selected=\"false\">about</button>\n          <section class=\"settings-group update-group\" data-settings-pane=\"about\" role=\"tabpanel\">about pane</section>\n  <script src=\"app.js\"></script>".to_vec(),
+                    b"<head></head>\n<div><input id=\"globalSearch\" placeholder=\"Search\"/><input id=\"pageSearch\" placeholder=\"Search\"/><button id=\"searchButton\">Search</button></div>\n        <button class=\"nav\" data-view=\"search\"\n      <section id=\"historyView\"\n        <button type=\"button\" role=\"tab\" data-settings-tab=\"about\" aria-selected=\"false\">about</button>\n          <section class=\"settings-group update-group\" data-settings-pane=\"about\" role=\"tabpanel\">about pane</section>\n  <script src=\"app.js\"></script>".to_vec(),
                 ),
                 (
                     "src/app.js".to_owned(),
@@ -2481,6 +2524,7 @@ mod tests {
                     "else main.scrollTo({top:0,behavior:'smooth'});",
                     "else main.scrollTo({top:0,behavior:'smooth'});\n}\nfunction showHomeList(list,label){switchView('search');}\nasync function doSearch(query) {\n  query=query.trim(); if(!query)return; switchView('search'); $('#pageSearch').value=query;\n  const searchToken=(doSearch.token||0)+1;\n  const search=text=>PROVIDER_SOURCES.includes(state.source)?window.lilac.providerCatalog(state.source,text):state.source==='linkkf'?window.lilac.linkkfSearch(text):window.lilac.search(text);\n  try{\n    const localPromise=['reanime','animenosub'].includes(state.source)&&/[가-힣]/.test(query)?window.lilac.catalogKoreanSearch(state.source,query).catch(()=>[]):Promise.resolve([]);\n    const serverSearch=text=>['animenosub','miruro'].includes(state.source)&&/[가-힣]/.test(text)?Promise.resolve({data:[]}):search(text);\n    const token=doSearch.token=searchToken,variantsPromise=window.lilac.titleVariants(query).catch(()=>[]),[result,local]=await Promise.all([serverSearch(query),localPromise]);\n  }\n  catch(e){if(doSearch.token===searchToken)$('#searchStatus').textContent=`검색 실패: ${String(e.message||e).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')}`;}\n}",
                 );
+            app.push_str("\n$('#searchButton').onclick=()=>doSearch($('#pageSearch').value);");
             base.insert("src/app.js".to_owned(), app.into_bytes());
             base
         };
@@ -2536,6 +2580,24 @@ mod tests {
                 app.contains("variantsPromise=loadDinoCancelableTitleVariants(query,requestController?.signal)"),
                 patch01,
                 "generated Patch 01 keeps guarded title-variant cancellation in the renderer: {}",
+                set.id()
+            );
+            assert_eq!(
+                app.contains("installSearchAutocomplete({storage:store"),
+                patch01,
+                "generated Patch 01 installs the local search suggestion controls: {}",
+                set.id()
+            );
+            assert_eq!(
+                app.contains("state.history.map(item=>item?.anime||item)"),
+                patch01,
+                "generated Patch 01 indexes the anime within saved watch-history rows: {}",
+                set.id()
+            );
+            assert_eq!(
+                html.contains("dinoGlobalSearchSuggestions") && html.contains("dinoPageSearchSuggestions"),
+                patch01,
+                "search suggestion lists are only added when Patch 01 is selected: {}",
                 set.id()
             );
             assert_eq!(
