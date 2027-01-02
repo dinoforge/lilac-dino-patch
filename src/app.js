@@ -1016,6 +1016,30 @@ const adultCatalogManualDecisionPageSize=80;
 let adultCatalogManualDecisionPage=0;
 let adultCatalogManualDecisionFilterKey='';
 
+function toggleAdultCatalogManualDecisionScopeSelection(scope) {
+  const entries=[...readAdultCatalogOverrides(store).values()];
+  let scopedEntries=entries;
+  if(scope!=='all'){
+    scopedEntries=filterAdultCatalogManualDecisionEntries(entries,
+      $('#adultCatalogManualSearch')?.value||'',
+      $('#adultCatalogManualActionFilter')?.value||'all',
+      $('#adultCatalogManualSort')?.value||'title-asc');
+    if(scope==='page'){
+      const pageCount=Math.max(1,Math.ceil(scopedEntries.length/adultCatalogManualDecisionPageSize));
+      const page=Math.max(0,Math.min(pageCount-1,adultCatalogManualDecisionPage));
+      scopedEntries=scopedEntries.slice(page*adultCatalogManualDecisionPageSize,(page+1)*adultCatalogManualDecisionPageSize);
+    }else if(scope!=='results')return false;
+  }
+  const selection=adultCatalog.manualDecisionSelection||(adultCatalog.manualDecisionSelection=new Set());
+  if(!scopedEntries.length)return false;
+  const workKeys=scopedEntries.map(entry=>entry.workKey);
+  const allScopeSelected=workKeys.every(workKey=>selection.has(workKey));
+  if(allScopeSelected)for(const workKey of workKeys)selection.delete(workKey);
+  else for(const workKey of workKeys)selection.add(workKey);
+  renderAdultCatalogManualDecisions();
+  return true;
+}
+
 function filterAdultCatalogManualDecisionEntries(entries,query='',action='all',sort='title-asc') {
   const normalizedQuery=normalizeSearchText(query),terms=normalizedQuery.split(' ').filter(Boolean);
   const matches=(Array.isArray(entries)?entries:[]).filter(entry=>{
@@ -1037,19 +1061,25 @@ function filterAdultCatalogManualDecisionEntries(entries,query='',action='all',s
   });
 }
 
-function updateAdultCatalogManualDecisionControls(entries,visibleEntries=entries) {
+function updateAdultCatalogManualDecisionControls(entries,filteredEntries=entries,visibleEntries=filteredEntries) {
   const selection=adultCatalog.manualDecisionSelection||(adultCatalog.manualDecisionSelection=new Set());
   const available=new Set(entries.map(entry=>entry.workKey));
   for(const workKey of selection)if(!available.has(workKey))selection.delete(workKey);
   const allSelected=entries.length>0&&selection.size===entries.length;
+  const pageSelected=visibleEntries.length>0&&visibleEntries.every(entry=>selection.has(entry.workKey));
+  const resultsSelected=filteredEntries.length>0&&filteredEntries.every(entry=>selection.has(entry.workKey));
   const selectAll=$('#adultCatalogManualSelectAll');
+  const selectPage=$('#adultCatalogManualSelectPage');
+  const selectResults=$('#adultCatalogManualSelectResults');
   const clear=$('#adultCatalogManualClearSelection');
   const restore=$('#adultCatalogManualRestoreSelected');
   const count=$('#adultCatalogManualSelectionCount');
-  if(selectAll){selectAll.textContent=allSelected?'전체 선택 해제':'전체 선택';selectAll.disabled=!entries.length;selectAll.setAttribute('aria-pressed',String(allSelected));}
+  if(selectAll){selectAll.textContent=allSelected?'전체 직접 설정 해제':'전체 직접 설정 선택';selectAll.disabled=!entries.length;selectAll.setAttribute('aria-pressed',String(allSelected));}
+  if(selectPage){selectPage.textContent=pageSelected?'현재 페이지 선택 해제':'현재 페이지 선택';selectPage.disabled=!visibleEntries.length;selectPage.setAttribute('aria-pressed',String(pageSelected));}
+  if(selectResults){selectResults.textContent=resultsSelected?'검색 결과 선택 해제':'검색 결과 선택';selectResults.disabled=!filteredEntries.length;selectResults.setAttribute('aria-pressed',String(resultsSelected));}
   if(clear)clear.disabled=!selection.size;
   if(restore)restore.disabled=!selection.size;
-  if(count){const visibleSelected=visibleEntries.filter(entry=>selection.has(entry.workKey)).length;count.textContent=visibleSelected===selection.size?`${selection.size}개 선택`:`${selection.size}개 선택 · 검색 결과 ${visibleSelected}개`;}
+  if(count){const filteredSelected=filteredEntries.filter(entry=>selection.has(entry.workKey)).length;count.textContent=filteredSelected===selection.size?`${selection.size}개 선택`:`${selection.size}개 선택 · 현재 검색 결과 ${filteredSelected}개`;}
 }
 
 function renderAdultCatalogManualDecisions() {
@@ -1067,7 +1097,7 @@ function renderAdultCatalogManualDecisions() {
   const excludeCount=entries.length-includeCount;
   const count=$('#adultCatalogManualDecisionCount');
   if(count)count.textContent=entries.length?`직접 지정 ${includeCount} · 직접 제외 ${excludeCount}`:'0개';
-  updateAdultCatalogManualDecisionControls(entries,visible);
+  updateAdultCatalogManualDecisionControls(entries,filtered,visible);
   const visibleCount=$('#adultCatalogManualVisibleCount');
   if(visibleCount)visibleCount.textContent=filtered.length?`${start+1}–${start+visible.length} / ${filtered.length}개 표시`:'0개 표시';
   const empty=$('#adultCatalogManualEmpty');
@@ -1099,7 +1129,7 @@ function renderAdultCatalogManualDecisions() {
     checkbox.addEventListener('change',()=>{
       if(checkbox.checked)adultCatalog.manualDecisionSelection.add(entry.workKey);
       else adultCatalog.manualDecisionSelection.delete(entry.workKey);
-      updateAdultCatalogManualDecisionControls(entries,visible);
+      updateAdultCatalogManualDecisionControls(entries,filtered,visible);
     });
     selectLabel.append(checkbox);
     copy.append(heading,badge,meta);
@@ -1119,12 +1149,7 @@ function renderAdultCatalogManualDecisions() {
 }
 
 function toggleAdultCatalogManualDecisionSelection() {
-  const entries=[...readAdultCatalogOverrides(store).values()];
-  const selection=adultCatalog.manualDecisionSelection||(adultCatalog.manualDecisionSelection=new Set());
-  const allSelected=entries.length>0&&entries.every(entry=>selection.has(entry.workKey));
-  if(allSelected)selection.clear();
-  else for(const entry of entries)selection.add(entry.workKey);
-  renderAdultCatalogManualDecisions();
+  return toggleAdultCatalogManualDecisionScopeSelection('all');
 }
 
 function clearAdultCatalogManualDecisionSelection() {
@@ -1662,6 +1687,8 @@ $('#adultCatalogRetryExcludeSelected').onclick=()=>applySelectedAdultCatalogRetr
 $('#adultCatalogManualSearch').oninput=renderAdultCatalogManualDecisions;
 $('#adultCatalogManualActionFilter').onchange=renderAdultCatalogManualDecisions;
 $('#adultCatalogManualSort').onchange=renderAdultCatalogManualDecisions;
+$('#adultCatalogManualSelectPage').onclick=()=>toggleAdultCatalogManualDecisionScopeSelection('page');
+$('#adultCatalogManualSelectResults').onclick=()=>toggleAdultCatalogManualDecisionScopeSelection('results');
 $('#adultCatalogManualSelectAll').onclick=toggleAdultCatalogManualDecisionSelection;
 $('#adultCatalogManualClearSelection').onclick=clearAdultCatalogManualDecisionSelection;
 $('#adultCatalogManualRestoreSelected').onclick=restoreSelectedAdultCatalogManualDecisions;

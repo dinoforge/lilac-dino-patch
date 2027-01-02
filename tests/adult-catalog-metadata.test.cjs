@@ -2038,6 +2038,8 @@ test('saved manual decision manager exposes working per-item checkboxes and batc
     ['#adultCatalogManualNext',new Element('button')],
     ['#adultCatalogManualDecisionCount',new Element('span')],
     ['#adultCatalogManualDecisionStatus',new Element('p')],
+    ['#adultCatalogManualSelectPage',new Element('button')],
+    ['#adultCatalogManualSelectResults',new Element('button')],
     ['#adultCatalogManualSelectAll',new Element('button')],
     ['#adultCatalogManualClearSelection',new Element('button')],
     ['#adultCatalogManualRestoreSelected',new Element('button')],
@@ -2063,8 +2065,13 @@ test('saved manual decision manager exposes working per-item checkboxes and batc
     adultCatalogTitleDetails:()=>[],
     updateAdultCatalogManualDecisionControls:update
   });
+  const toggleScope=extractFunction('toggleAdultCatalogManualDecisionScopeSelection','filterAdultCatalogManualDecisionEntries',{
+    adultCatalog,$,store:{},readAdultCatalogOverrides:()=>entries,
+    filterAdultCatalogManualDecisionEntries:filter,adultCatalogManualDecisionPageSize:80,adultCatalogManualDecisionPage:0,
+    renderAdultCatalogManualDecisions:render
+  });
   const toggle=extractFunction('toggleAdultCatalogManualDecisionSelection','clearAdultCatalogManualDecisionSelection',{
-    adultCatalog,store:{},readAdultCatalogOverrides:()=>entries,renderAdultCatalogManualDecisions:render
+    toggleAdultCatalogManualDecisionScopeSelection:toggleScope
   });
   const clear=extractFunction('clearAdultCatalogManualDecisionSelection','restoreSelectedAdultCatalogManualDecisions',{
     adultCatalog,renderAdultCatalogManualDecisions:render
@@ -2094,6 +2101,9 @@ test('saved manual decision manager exposes working per-item checkboxes and batc
   const blockEnd=html.indexOf('</details>',blockStart);
   const markup=html.slice(blockStart,blockEnd);
   for(const id of ['adultCatalogManualSelectAll','adultCatalogManualClearSelection','adultCatalogManualRestoreSelected','adultCatalogManualSelectionCount']){
+    assert.match(markup,new RegExp(`id="${id}"`));
+  }
+  for(const id of ['adultCatalogManualSelectPage','adultCatalogManualSelectResults']){
     assert.match(markup,new RegExp(`id="${id}"`));
   }
   for(const id of ['adultCatalogManualSearch','adultCatalogManualActionFilter','adultCatalogManualSort','adultCatalogManualVisibleCount',
@@ -2147,7 +2157,8 @@ test('manual decision list paginates 81 saved works and keeps hidden selections 
     ['#adultCatalogManualEmpty',new Element('p')],['#adultCatalogManualPaging',new Element('nav')],
     ['#adultCatalogManualPrevious',new Element('button')],['#adultCatalogManualPageStatus',new Element('span')],
     ['#adultCatalogManualNext',new Element('button')],['#adultCatalogManualDecisionCount',new Element('span')],
-    ['#adultCatalogManualDecisionStatus',new Element('p')],['#adultCatalogManualSelectAll',new Element('button')],
+    ['#adultCatalogManualDecisionStatus',new Element('p')],['#adultCatalogManualSelectPage',new Element('button')],
+    ['#adultCatalogManualSelectResults',new Element('button')],['#adultCatalogManualSelectAll',new Element('button')],
     ['#adultCatalogManualClearSelection',new Element('button')],['#adultCatalogManualRestoreSelected',new Element('button')],
     ['#adultCatalogManualSelectionCount',new Element('span')]
   ]);
@@ -2171,31 +2182,57 @@ test('manual decision list paginates 81 saved works and keeps hidden selections 
     get adultCatalogManualDecisionFilterKey(){return state.adultCatalogManualDecisionFilterKey},
     set adultCatalogManualDecisionFilterKey(value){state.adultCatalogManualDecisionFilterKey=value}
   });
+  const toggleScope=extractFunction('toggleAdultCatalogManualDecisionScopeSelection','filterAdultCatalogManualDecisionEntries',{
+    adultCatalog,$,store:{},readAdultCatalogOverrides:()=>entries,filterAdultCatalogManualDecisionEntries:filter,
+    get adultCatalogManualDecisionPageSize(){return state.adultCatalogManualDecisionPageSize},
+    get adultCatalogManualDecisionPage(){return state.adultCatalogManualDecisionPage},
+    renderAdultCatalogManualDecisions:render
+  });
   render();
   assert.equal(elements.get('#adultCatalogManualDecisionList').children.length,80);
   assert.equal(elements.get('#adultCatalogManualVisibleCount').textContent,'1–80 / 81개 표시');
   assert.equal(elements.get('#adultCatalogManualPaging').hidden,false);
   assert.equal(elements.get('#adultCatalogManualNext').disabled,false);
+  assert.equal(elements.get('#adultCatalogManualSelectPage').disabled,false);
+  assert.equal(elements.get('#adultCatalogManualSelectResults').disabled,false);
+
+  toggleScope('page');
+  assert.equal(adultCatalog.manualDecisionSelection.size,80,'current page selection adds only the 80 displayed works');
+  assert.equal(adultCatalog.manualDecisionSelection.has('reanime:080'),false);
+  assert.equal(elements.get('#adultCatalogManualSelectionCount').textContent,'80개 선택');
 
   state.adultCatalogManualDecisionPage=1;
   render();
   assert.equal(elements.get('#adultCatalogManualDecisionList').children.length,1);
   assert.equal(elements.get('#adultCatalogManualPageStatus').textContent,'2 / 2페이지');
   assert.equal(elements.get('#adultCatalogManualNext').disabled,true);
-  assert.equal(elements.get('#adultCatalogManualSelectionCount').textContent,'1개 선택 · 검색 결과 0개');
+  assert.equal(elements.get('#adultCatalogManualSelectPage').getAttribute('aria-pressed'),'false');
+  assert.equal(elements.get('#adultCatalogManualSelectionCount').textContent,'80개 선택');
+  toggleScope('page');
+  assert.equal(adultCatalog.manualDecisionSelection.size,81,'selecting the last page preserves the existing first-page selection');
+  assert.equal(elements.get('#adultCatalogManualSelectAll').getAttribute('aria-pressed'),'true');
 
   elements.get('#adultCatalogManualSearch').value='작품 080';
   render();
   assert.equal(elements.get('#adultCatalogManualDecisionList').children.length,1);
   assert.equal(elements.get('#adultCatalogManualPrevious').disabled,true,'filter changes reset to the first result page');
   assert.equal(elements.get('#adultCatalogManualVisibleCount').textContent,'1–1 / 1개 표시');
-  assert.equal(elements.get('#adultCatalogManualSelectionCount').textContent,'1개 선택 · 검색 결과 0개',
+  assert.equal(elements.get('#adultCatalogManualSelectionCount').textContent,'81개 선택 · 현재 검색 결과 1개',
     'selection outside the current filter remains selected and is called out');
+  toggleScope('results');
+  assert.equal(adultCatalog.manualDecisionSelection.size,80,'search-result selection toggle removes only the selected matching work');
+  assert.equal(adultCatalog.manualDecisionSelection.has('reanime:000'),true,'search-result changes preserve selections outside the query');
+  assert.equal(elements.get('#adultCatalogManualSelectionCount').textContent,'80개 선택 · 현재 검색 결과 0개');
+  toggleScope('results');
+  assert.equal(adultCatalog.manualDecisionSelection.size,81,'search-result selection adds every matching work');
+  assert.equal(elements.get('#adultCatalogManualSelectResults').getAttribute('aria-pressed'),'true');
 
   elements.get('#adultCatalogManualActionFilter').value='exclude';
   render();
   assert.equal(elements.get('#adultCatalogManualDecisionList').children.length,0);
   assert.equal(elements.get('#adultCatalogManualEmpty').hidden,false);
   assert.match(elements.get('#adultCatalogManualEmpty').textContent,/필터에 맞는/);
-  assert.equal(adultCatalog.manualDecisionSelection.has('reanime:000'),true);
+  assert.equal(elements.get('#adultCatalogManualSelectResults').disabled,true);
+  assert.equal(elements.get('#adultCatalogManualSelectionCount').textContent,'81개 선택 · 현재 검색 결과 0개');
+  assert.equal(adultCatalog.manualDecisionSelection.has('reanime:000'),true,'changing filters does not clear hidden selections');
 });

@@ -50,6 +50,9 @@ async function run() {
     "$('#adultCatalogManualSearch').oninput=renderAdultCatalogManualDecisions;",
     "$('#adultCatalogManualActionFilter').onchange=renderAdultCatalogManualDecisions;",
     "$('#adultCatalogManualSort').onchange=renderAdultCatalogManualDecisions;",
+    "$('#adultCatalogManualSelectPage').onclick=()=>toggleAdultCatalogManualDecisionScopeSelection('page');",
+    "$('#adultCatalogManualSelectResults').onclick=()=>toggleAdultCatalogManualDecisionScopeSelection('results');",
+    "$('#adultCatalogManualSelectAll').onclick=toggleAdultCatalogManualDecisionSelection;",
     "$('#adultCatalogManualPrevious').onclick=()=>{adultCatalogManualDecisionPage=Math.max(0,adultCatalogManualDecisionPage-1);renderAdultCatalogManualDecisions()};",
     "$('#adultCatalogManualNext').onclick=()=>{adultCatalogManualDecisionPage++;renderAdultCatalogManualDecisions()};"
   ].map(binding=>{
@@ -85,9 +88,11 @@ async function run() {
     const readAdultCatalogOverrides=()=>entries;
     const adultCatalogManualDecisionPageSize=80;
     let adultCatalogManualDecisionPage=0,adultCatalogManualDecisionFilterKey='';
+    ${sourceFunction(appSource,'toggleAdultCatalogManualDecisionScopeSelection','filterAdultCatalogManualDecisionEntries')}
     ${sourceFunction(appSource,'filterAdultCatalogManualDecisionEntries','updateAdultCatalogManualDecisionControls')}
     ${sourceFunction(appSource,'updateAdultCatalogManualDecisionControls','renderAdultCatalogManualDecisions')}
     ${sourceFunction(appSource,'renderAdultCatalogManualDecisions','toggleAdultCatalogManualDecisionSelection')}
+    ${sourceFunction(appSource,'toggleAdultCatalogManualDecisionSelection','clearAdultCatalogManualDecisionSelection')}
     ${manualBindings}
     `;
   const boundRendererCheck = rendererCheck;
@@ -97,7 +102,13 @@ async function run() {
     const list=document.querySelector('#adultCatalogManualDecisionList');
     const initial={rows:list.children.length,visible:document.querySelector('#adultCatalogManualVisibleCount').textContent,
       pagingHidden:document.querySelector('#adultCatalogManualPaging').hidden,nextDisabled:document.querySelector('#adultCatalogManualNext').disabled,
-      searchHeight:document.querySelector('#adultCatalogManualSearch').getBoundingClientRect().height};
+      searchHeight:document.querySelector('#adultCatalogManualSearch').getBoundingClientRect().height,
+      pageSelect:document.querySelector('#adultCatalogManualSelectPage').disabled,
+      resultSelect:document.querySelector('#adultCatalogManualSelectResults').disabled};
+    document.querySelector('#adultCatalogManualSelectPage').click();
+    const pageSelection={count:document.querySelector('#adultCatalogManualSelectionCount').textContent,
+      pressed:document.querySelector('#adultCatalogManualSelectPage').getAttribute('aria-pressed'),
+      selectedOutsidePage:adultCatalog.manualDecisionSelection.has('reanime:000')};
     document.querySelector('#adultCatalogManualNext').click();
     const secondPage={rows:list.children.length,page:document.querySelector('#adultCatalogManualPageStatus').textContent,
       visible:document.querySelector('#adultCatalogManualVisibleCount').textContent,
@@ -107,24 +118,43 @@ async function run() {
       visible:document.querySelector('#adultCatalogManualVisibleCount').textContent,
       selection:document.querySelector('#adultCatalogManualSelectionCount').textContent,
       pagingHidden:document.querySelector('#adultCatalogManualPaging').hidden};
+    document.querySelector('#adultCatalogManualSelectResults').click();
+    const resultsSelected={count:document.querySelector('#adultCatalogManualSelectionCount').textContent,
+      pressed:document.querySelector('#adultCatalogManualSelectResults').getAttribute('aria-pressed'),
+      selected:adultCatalog.manualDecisionSelection.has('reanime:180')};
+    document.querySelector('#adultCatalogManualSelectResults').click();
+    const resultsDeselected={count:document.querySelector('#adultCatalogManualSelectionCount').textContent,
+      outsideSelectionPreserved:adultCatalog.manualDecisionSelection.has('reanime:000'),
+      selected:adultCatalog.manualDecisionSelection.has('reanime:180')};
     document.querySelector('#adultCatalogManualActionFilter').value='exclude';document.querySelector('#adultCatalogManualActionFilter').dispatchEvent(new Event('change',{bubbles:true}));
     const noMatches={rows:list.children.length,emptyHidden:document.querySelector('#adultCatalogManualEmpty').hidden,
       message:document.querySelector('#adultCatalogManualEmpty').textContent};
     search.value='';document.querySelector('#adultCatalogManualActionFilter').value='all';document.querySelector('#adultCatalogManualActionFilter').dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('#adultCatalogManualSort').value='title-desc';document.querySelector('#adultCatalogManualSort').dispatchEvent(new Event('change',{bubbles:true}));
     const reverse={first:list.querySelector('.adult-catalog-manual-title')?.textContent,rows:list.children.length};
-    return {initial,secondPage,filtered,noMatches,reverse,width:innerWidth,documentWidth:document.documentElement.scrollWidth};
+    return {initial,pageSelection,secondPage,filtered,resultsSelected,resultsDeselected,noMatches,reverse,width:innerWidth,documentWidth:document.documentElement.scrollWidth};
   })()`);
   assert.equal(metrics.initial.rows, 80, 'only one saved-decision page is rendered at once');
   assert.match(metrics.initial.visible, /1–80 \/ 181개 표시/);
   assert.equal(metrics.initial.pagingHidden, false);
   assert.equal(metrics.initial.nextDisabled, false);
   assert.ok(metrics.initial.searchHeight >= 44);
+  assert.equal(metrics.initial.pageSelect, false);
+  assert.equal(metrics.initial.resultSelect, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(metrics.pageSelection)), {
+    count: '80개 선택', pressed: 'true', selectedOutsidePage: true
+  });
   assert.equal(metrics.secondPage.rows, 80);
   assert.match(metrics.secondPage.page, /2 \/ 3페이지/);
-  assert.match(metrics.secondPage.selection, /검색 결과 0개/);
+  assert.equal(metrics.secondPage.selection, '80개 선택');
   assert.deepEqual(JSON.parse(JSON.stringify(metrics.filtered)), {
     rows: 1, title: '작품 180', visible: '1–1 / 1개 표시',
-    selection: '1개 선택 · 검색 결과 0개', pagingHidden: true
+    selection: '80개 선택 · 현재 검색 결과 0개', pagingHidden: true
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(metrics.resultsSelected)), {
+    count: '81개 선택 · 현재 검색 결과 1개', pressed: 'true', selected: true
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(metrics.resultsDeselected)), {
+    count: '80개 선택 · 현재 검색 결과 0개', outsideSelectionPreserved: true, selected: false
   });
   assert.equal(metrics.noMatches.rows, 0);
   assert.equal(metrics.noMatches.emptyHidden, false);
@@ -137,9 +167,12 @@ async function run() {
   const mobile = await window.webContents.executeJavaScript(`(() => ({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,
     search:document.querySelector('#adultCatalogManualSearch').getBoundingClientRect().width,
     state:document.querySelector('#adultCatalogManualActionFilter').getBoundingClientRect().width,
-    sort:document.querySelector('#adultCatalogManualSort').getBoundingClientRect().width}))()`);
+    sort:document.querySelector('#adultCatalogManualSort').getBoundingClientRect().width,
+    toolbar:document.querySelector('.adult-catalog-manual-toolbar').getBoundingClientRect().height,
+    pageButton:document.querySelector('#adultCatalogManualSelectPage').getBoundingClientRect().height}))()`);
   assert.ok(mobile.scrollWidth <= mobile.width, 'manual filters fit the narrow window without horizontal scrolling');
   assert.ok(mobile.search > 200 && mobile.state > 100 && mobile.sort > 100);
+  assert.ok(mobile.toolbar >= 44 && mobile.pageButton >= 44, 'selection controls remain touch-sized when the toolbar wraps');
   console.log('ADULT_MANUAL_UI_ELECTRON=' + JSON.stringify({ ...metrics, mobile }));
   window.destroy();
   app.exit(0);
