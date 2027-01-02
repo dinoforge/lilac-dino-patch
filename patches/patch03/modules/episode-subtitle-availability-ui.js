@@ -132,6 +132,8 @@
     toolbar.append(bulk, summary);
     section.querySelector('.episode-block-head')?.insertAdjacentElement('afterend', toolbar);
     const stateFor = item => service.get(item.identity.key);
+    let summaryTimer = null;
+    let summaryUpdateQueued = false;
     const paint = item => {
       if (!active) return;
       const state = stateFor(item);
@@ -156,7 +158,17 @@
       if (id) item.button.setAttribute('aria-describedby', id);
       refreshSummary();
     };
-    const refreshSummary = () => { if (active) summary.textContent = countSummary(entries.map(stateFor)); };
+    const refreshSummary = () => {
+      if (!active || summaryUpdateQueued) return;
+      summaryUpdateQueued = true;
+      const update = () => {
+        summaryTimer = null;
+        summaryUpdateQueued = false;
+        if (active) summary.textContent = countSummary(entries.map(stateFor));
+      };
+      if (typeof root.setTimeout === 'function') summaryTimer = root.setTimeout(update, 0);
+      else Promise.resolve().then(update);
+    };
     const cancelConsumer = (item, owner) => {
       const activeOwners = itemOwners.get(item.index);
       if (!activeOwners?.has(owner)) return false;
@@ -236,7 +248,12 @@
       }
       refreshSummary();
     };
-    mounted.set(section, { owners, entries, toolbar, deactivate: () => { active = false; } });
+    mounted.set(section, { owners, entries, toolbar, deactivate: () => {
+      active = false;
+      if (summaryTimer !== null) root.clearTimeout?.(summaryTimer);
+      summaryTimer = null;
+      summaryUpdateQueued = false;
+    } });
     refreshSummary();
   }
 

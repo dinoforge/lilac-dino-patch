@@ -15,7 +15,9 @@ const { createEpisodeSubtitleAvailability } = require('../src/episode-subtitle-a
 
 function createSubtitleUiHarness(episodes) {
   class Element {
-    constructor() { this.dataset = {}; this.attributes = {}; this.children = []; this.textContent = ''; this.disabled = false; }
+    constructor() { this.dataset = {}; this.attributes = {}; this.children = []; this._textContent = ''; this.textWriteCount = 0; this.disabled = false; }
+    get textContent() { return this._textContent; }
+    set textContent(value) { this._textContent = String(value); this.textWriteCount++; }
     setAttribute(name, value) { this.attributes[name] = String(value); }
     append(...children) { this.children.push(...children); }
     remove() { this.removed = true; }
@@ -39,9 +41,17 @@ function createSubtitleUiHarness(episodes) {
   };
   const requests = [], cancelled = [];
   const anime = { provider: 'reanime', id: 'work-1', title: '작품' };
+  const summaryTimers = new Map();
+  let summaryTimerSequence = 0;
   const root = {
     document: { createElement: () => new Element() },
     LilacEpisodeSubtitleAvailability: { createEpisodeSubtitleAvailability },
+    setTimeout: callback => {
+      const id = ++summaryTimerSequence;
+      summaryTimers.set(id, callback);
+      return id;
+    },
+    clearTimeout: id => summaryTimers.delete(id),
     lilac: {
       dinoPatch03SubtitleAvailability: ({ requestId }) => new Promise(resolve => requests.push({ requestId, resolve })),
       cancelDinoPatch03SubtitleAvailability: requestId => cancelled.push(requestId)
@@ -52,7 +62,18 @@ function createSubtitleUiHarness(episodes) {
   vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context);
   const ui = root.__dinoPatch03EpisodeSubtitleAvailability;
   ui.mount(section, { anime, episodes });
-  return { ui, anime, section, buttons, stateNodes, bulk: head.toolbar.children[0], requests, cancelled };
+  return {
+    ui, anime, section, buttons, stateNodes,
+    bulk: head.toolbar.children[0], summary: head.toolbar.children[1], requests, cancelled,
+    pendingSummaryUpdates: () => summaryTimers.size,
+    flushSummaryUpdates: () => {
+      while (summaryTimers.size) {
+        const [id, callback] = summaryTimers.entries().next().value;
+        summaryTimers.delete(id);
+        callback();
+      }
+    }
+  };
 }
 
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
@@ -270,4 +291,29 @@ test('a previous episode-list mount cannot repaint the new mount after a stale r
   await nextTurn();
   assert.equal(stateNode.textContent, '한글 자막 있음 · Miruro');
   assert.equal(button.textContent, '확인');
+});
+
+test('batch completion coalesces aggregate live-summary writes', async () => {
+  const episodes = [
+    { provider: 'reanime', id: 'episode-1', number: 1, name: '1화' },
+    { provider: 'reanime', id: 'episode-2', number: 2, name: '2화' }
+  ];
+  const harness = createSubtitleUiHarness(episodes);
+  const { bulk, requests, summary, pendingSummaryUpdates, flushSummaryUpdates } = harness;
+  flushSummaryUpdates();
+
+  const batch = bulk.onclick();
+  await nextTurn();
+  assert.equal(requests.length, 2);
+  flushSummaryUpdates();
+  const writesBeforeCompletion = summary.textWriteCount;
+
+  for (const request of requests) request.resolve({ status: 'found', sources: ['RE:Anime'] });
+  await batch;
+  await nextTurn();
+  assert.equal(pendingSummaryUpdates(), 1, 'the batch schedules one aggregate update for all completed rows');
+  flushSummaryUpdates();
+
+  assert.equal(summary.textWriteCount - writesBeforeCompletion, 1);
+  assert.match(summary.textContent, /있음 2/);
 });
