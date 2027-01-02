@@ -12,7 +12,7 @@ const externalOpenRequests = [];
 const originalShellOpenExternal = electron.shell.openExternal;
 electron.shell.openExternal = async url => { externalOpenRequests.push(String(url)); };
 const { execFileSync } = require('node:child_process');
-const asar = require('@electron/asar');
+const { verifyPhase1AsarInput } = require('./fixtures/phase1-asar-input.cjs');
 const assert = require('node:assert/strict');
 assert.notEqual(electron.clipboard.writeText, originalClipboardWriteText, 'the smoke test intercepts clipboard writes before loading the packaged main process');
 assert.notEqual(electron.shell.openExternal, originalShellOpenExternal, 'the smoke test intercepts external browser launches before loading the packaged main process');
@@ -57,36 +57,13 @@ if (parentTempRoot) {
 const appAsar = process.env.LILAC_PHASE1_ASAR_PATH
   ? path.resolve(process.env.LILAC_PHASE1_ASAR_PATH)
   : path.join(repo, 'dist', 'win-unpacked', 'resources', 'app.asar');
-assert.ok(fs.existsSync(appAsar), `packaged app.asar exists: ${appAsar}`);
-assert.ok(fs.existsSync(path.join(appAsar, 'electron', 'main.cjs')), 'packaged main entry exists');
-assert.deepEqual(
-  asar.extractFile(appAsar, 'electron/main.cjs'),
-  fs.readFileSync(path.join(repo, 'electron', 'main.cjs')),
-  'the packaged main process matches the current source'
-);
-assert.deepEqual(
-  asar.extractFile(appAsar, 'electron/preload.cjs'),
-  fs.readFileSync(path.join(repo, 'electron', 'preload.cjs')),
-  'the packaged preload matches the current source'
-);
-for (const file of ['src/app.js', 'src/player.js', 'src/weekday-schedule.js']) {
-  assert.deepEqual(
-    asar.extractFile(appAsar, file.replaceAll('/', '\\')),
-    fs.readFileSync(path.join(repo, file)),
-    `the packaged renderer ${file} matches the current source`
-  );
-}
-for (const file of [
+verifyPhase1AsarInput(appAsar, repo, [
+  'electron/main.cjs', 'electron/preload.cjs',
+  'src/app.js', 'src/player.js', 'src/weekday-schedule.js',
   'docs/prompts/영어 번역 프롬프트.txt',
   'docs/prompts/일본어 번역 프롬프트.txt',
   'docs/prompts/Reazon_작품용_단어사전_예시.txt'
-]) {
-  assert.deepEqual(
-    asar.extractFile(appAsar, file.replaceAll('/', '\\')),
-    fs.readFileSync(path.join(repo, file)),
-    `the packaged prompt resource ${file} matches the supplied source`
-  );
-}
+]);
 
 const tempRoot = sharedTempRoot || parentTempRoot || fs.mkdtempSync(path.join(os.tmpdir(), 'lilac-phase1-main-'));
 const userData = path.join(tempRoot, 'profile');
