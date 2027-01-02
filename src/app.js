@@ -2580,6 +2580,11 @@ async function resolveIntoPlayer(resolver,name,context={},subtitleTitle='',episo
     currentPlaybackContext.videoServers=stream.servers||[];currentPlaybackContext.videoServer=stream.server||'';if(typeof renderVideoServers==='function')renderVideoServers();
     const preserved=context.preservedSubtitle;
     if(preserved?.src){
+      if(context.preservedSubtitleTrack){
+        if(subtitleTracksLoadPromise){await subtitleTracksLoadPromise;if(playerGeneration!==playbackRequestId)return;}
+        currentPlaybackContext.selectedSubtitleTrack=matchPreservedSubtitleTrack(currentPlaybackContext.subtitleTracks,context.preservedSubtitleTrack)?.url||'';
+        renderSubtitleTracks();
+      }
       attachSubtitle(preserved.src,preserved.label||'자막',{path:preserved.path||null,assUrl:preserved.assUrl||null,assPath:preserved.assPath||null,fonts:preserved.fonts||[],source:preserved.source||null,saved:Boolean(preserved.saved),from:preserved.from||null,fromName:preserved.fromName||''});
     }else if(context.preservedSubtitleTrack){
       if(subtitleTracksLoadPromise){await subtitleTracksLoadPromise;if(playerGeneration!==playbackRequestId)return;}

@@ -369,9 +369,25 @@ function selectVideoServer(label) {
   if (label) localStorage.setItem(key, label); else localStorage.removeItem(key);
   if (!episode || (label && label === context.videoServer)) { renderVideoServers(); return; }
   const duration = playbackDuration(), resumeProgress = duration ? Math.min(94, video.currentTime / duration * 100) : 0, title = context.subtitleTitle || $('#skipTitle').value.trim();
-  const { videoServers, videoServer, resolving, currentUrl, serverOverride, serverOnly, onlyServerKind, excludeVideoServers, failedVideoServers, autoFallbackLabels, autoFallbackCount, preservedSubtitle, preservedSubtitleTrack, ...keep } = context;
+  const preservedSubtitle = currentSubtitle?.src ? { src: currentSubtitle.src, label: currentSubtitle.label, path: currentSubtitle.path || null,
+    assUrl: currentSubtitle.assUrl || null, assPath: currentSubtitle.assPath || null, fonts: currentSubtitle.fonts || [], source: currentSubtitle.source || null,
+    saved: Boolean(currentSubtitle.saved), from: currentSubtitle.from || null, fromName: currentSubtitle.fromName || '' } : context.preservedSubtitle;
+  const selectedTrack = (context.subtitleTracks || []).find(track => track.url === context.selectedSubtitleTrack) || null;
+  const preservedSubtitleTrack = currentSubtitle
+    ? currentSubtitle.source === 'reanime' ? selectedTrack : null
+    : selectedTrack || context.preservedSubtitleTrack;
+  const { videoServers, videoServer, resolving, currentUrl, serverOverride, serverOnly, onlyServerKind, excludeVideoServers, failedVideoServers, autoFallbackLabels, autoFallbackCount, ...keep } = context;
+  delete keep.preservedSubtitle;
+  delete keep.preservedSubtitleTrack;
+  delete keep.selectedSubtitleTrack;
+  delete keep.tracksPromise;
+  delete keep.tracksLoading;
+  delete keep.subtitleTracksPromise;
   const requestedEpisode=label?{...episode,server:label}:episode;
-  resolveIntoPlayer(() => window.lilac.providerResolve(requestedEpisode), `${title} · ${episodeTitle(episode)}`, { ...keep, resumeProgress }, title, Number($('#skipEpisode').value) || episode.number || 1);
+  const nextContext = { ...keep, resumeProgress };
+  if (preservedSubtitle?.src) nextContext.preservedSubtitle = preservedSubtitle;
+  if (preservedSubtitleTrack) nextContext.preservedSubtitleTrack = preservedSubtitleTrack;
+  resolveIntoPlayer(() => window.lilac.providerResolve(requestedEpisode), `${title} · ${episodeTitle(episode)}`, nextContext, title, Number($('#skipEpisode').value) || episode.number || 1);
 }
 
 // Miruro can return a valid playlist whose segments later stop advancing. Reuse the normal

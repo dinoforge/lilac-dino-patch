@@ -154,6 +154,59 @@ test('saved and explicitly selected provider servers take precedence over automa
   assert.equal(savedSubtitleReads, 0, 'explicit server selection bypasses automatic subtitle-based choice');
 });
 
+test('manual video-server changes preserve the applied subtitle and selected source track', async () => {
+  const calls = [], storage = new Map(), video = { currentTime: 123.5 };
+  const selectedTrack = { url: 'https://old.invalid/track.vtt', label: '한국어 Full', language: 'ko' };
+  const subtitle = { src: 'file:///cached/selected.vtt', label: 'Re:Anime 한국어 Full 자막', path: 'C:/cached/selected.vtt',
+    assUrl: 'file:///cached/selected.ass', assPath: 'C:/cached/selected.ass', fonts: [{ path: 'C:/cached/font.ttf' }], source: 'reanime', saved: true,
+    from: null, fromName: '' };
+  const fields = { '#video': video, '#skipTitle': { value: '테스트 작품' }, '#skipEpisode': { value: '4' } };
+  const context = vm.createContext({
+    currentPlaybackContext: { episode: { provider: 'miruro', number: 4 }, subtitleTitle: '테스트 작품', videoServer: 'SOFT A',
+      videoServers: [{ label: 'SOFT A', kind: 'soft' }, { label: 'SOFT B', kind: 'soft' }],
+      subtitleTracks: [selectedTrack], selectedSubtitleTrack: selectedTrack.url },
+    currentSubtitle: subtitle,
+    $: selector => fields[selector],
+    localStorage: { setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
+    videoServerKey: provider => `${provider}Server`,
+    playbackDuration: () => 600,
+    episodeTitle: () => '4화',
+    renderVideoServers() {},
+    window: { lilac: { providerResolve: async episode => episode } },
+    resolveIntoPlayer: (...args) => calls.push(args)
+  });
+  const start = playerSource.indexOf('function selectVideoServer(');
+  const end = playerSource.indexOf('// Miruro can return', start);
+  assert.ok(start >= 0 && end > start, 'Missing manual video-server selection handler');
+  vm.runInContext(playerSource.slice(start, end), context);
+
+  context.selectVideoServer('SOFT B');
+
+  assert.equal(storage.get('miruroServer'), 'SOFT B');
+  assert.equal(calls.length, 1);
+  const next = calls[0][2];
+  assert.equal(next.preservedSubtitle.src, subtitle.src, 'the exact active subtitle file survives the switch');
+  assert.equal(next.preservedSubtitle.path, subtitle.path);
+  assert.equal(next.preservedSubtitle.assUrl, subtitle.assUrl, 'ASS resources survive the switch');
+  assert.equal(next.preservedSubtitle.fonts[0].path, subtitle.fonts[0].path);
+  assert.equal(next.preservedSubtitleTrack.url, selectedTrack.url, 'the selected source-track identity is carried for the new server');
+  assert.equal(next.preservedSubtitleTrack.label, selectedTrack.label);
+  assert.equal(next.resumeProgress, 123.5 / 600 * 100);
+  assert.equal((await calls[0][0]()).server, 'SOFT B');
+
+  calls.length = 0;
+  context.currentPlaybackContext.videoServer = 'SOFT B';
+  context.currentSubtitle = { src: 'file:///user/manual.vtt', label: '사용자 자막', path: 'C:/user/manual.vtt', source: 'user' };
+  context.selectVideoServer('');
+  assert.equal(storage.has('miruroServer'), false, 'returning to automatic removes the saved server override');
+  assert.equal(calls[0][2].preservedSubtitle.src, 'file:///user/manual.vtt');
+  assert.equal(calls[0][2].preservedSubtitleTrack, undefined, 'a stale provider track is not shown selected over a manual subtitle file');
+  assert.equal(calls[0][2].selectedSubtitleTrack, undefined);
+  assert.equal(calls[0][2].tracksPromise, undefined, 'the previous server track request is not reused');
+  assert.equal(calls[0][2].tracksLoading, undefined, 'a stale loading flag does not block new-server track discovery');
+  assert.equal(calls[0][2].subtitleTracksPromise, undefined);
+});
+
 test('player seek controls share a clamped setting with the settings page', () => {
   const start=playerSource.indexOf('function setSeekSeconds('),end=playerSource.indexOf('\n$$(',start);
   assert.ok(start>=0&&end>start,'missing setSeekSeconds helper');
@@ -235,9 +288,10 @@ test('renderer resolve, exhausted HLS recovery, exact alternate resolve, and sub
   const video={currentTime:0,duration:600,paused:true};
   const streamServers=[{label:'HD-1',kind:'soft'},{label:'HD-2',kind:'soft'}];
   const koreanTrack={url:'https://fixture.invalid/ko.vtt',label:'한국어',language:'ko'};
+  const switchedKoreanTrack={...koreanTrack,url:'https://fixture.invalid/ko-server-2.vtt'};
   const streams={
     first:{url:'https://fixture.invalid/first.m3u8',servers:streamServers,server:'HD-1',subtitleTracks:[koreanTrack]},
-    second:{url:'https://fixture.invalid/second.m3u8',servers:streamServers,server:'HD-2',subtitleTracks:[koreanTrack]}
+    second:{url:'https://fixture.invalid/second.m3u8',servers:streamServers,server:'HD-2',subtitleTracks:[switchedKoreanTrack]}
   };
   class FakeHls {
     static Events={MANIFEST_PARSED:'manifest',LEVEL_SWITCHED:'level',FRAG_BUFFERED:'buffered',FRAG_CHANGED:'changed',ERROR:'error'};
@@ -275,6 +329,7 @@ test('renderer resolve, exhausted HLS recovery, exact alternate resolve, and sub
     appFunction('episodeNumberOf','episodeDisplayTitle'),
     appFunction('episodeDisplayTitle','episodeTitle'),
     appFunction('episodeTitle','jobByRef'),
+    appSource.slice(appSource.indexOf('function matchPreservedSubtitleTrack('), appSource.indexOf('\nasync function resolveIntoPlayer(')),
     appFunction('resolveIntoPlayer','startAutomaticVideoServerFallback'),
     appFunction('startAutomaticVideoServerFallback','bindHlsPlayerEvents'),
     appFunction('bindHlsPlayerEvents','play'),
@@ -286,7 +341,7 @@ test('renderer resolve, exhausted HLS recovery, exact alternate resolve, and sub
   await context.resolveIntoPlayer(()=>context.window.lilac.providerResolve(episode),'통합 테스트 작품 · 1화',
     {episode,subtitleTitle:'통합 테스트 작품',selectedSubtitleTrack:koreanTrack.url},'통합 테스트 작품',1);
   const firstPlayer=context.hlsPlayer;
-  context.currentSubtitle={src:'file:///fixture/chosen-ko.vtt',label:'선택한 한국어 자막',path:'C:/fixture/chosen-ko.vtt',source:'user'};
+  context.currentSubtitle={src:'file:///fixture/chosen-ko.vtt',label:'선택한 한국어 자막',path:'C:/fixture/chosen-ko.vtt',source:'reanime'};
   video.currentTime=120.25;
   for(let attempt=0;attempt<4;attempt++)firstPlayer.emit(FakeHls.Events.ERROR,{fatal:true,type:FakeHls.ErrorTypes.NETWORK_ERROR,details:`network-${attempt}`});
   assert.equal(firstPlayer.startLoadCount,3);
@@ -304,7 +359,8 @@ test('renderer resolve, exhausted HLS recovery, exact alternate resolve, and sub
   assert.equal(video.currentTime,120.25);
   assert.equal(context.pendingResumeSeconds,null);
   assert.equal(context.currentSubtitle.src,'file:///fixture/chosen-ko.vtt');
-  assert.equal(context.currentPlaybackContext.selectedSubtitleTrack,koreanTrack.url);
+  assert.equal(context.currentPlaybackContext.selectedSubtitleTrack,switchedKoreanTrack.url,
+    'a unique label/language match updates the selected chip when the server uses a different track URL');
   assert.deepEqual(subtitleApplications.map(item=>item.src),['file:///fixture/chosen-ko.vtt']);
   assert.deepEqual(storageWrites,[]);
 });
