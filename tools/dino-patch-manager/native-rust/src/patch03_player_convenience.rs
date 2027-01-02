@@ -24,15 +24,25 @@ const KOREAN_SUBTITLE_LABEL_ANCHOR: &str = "track.translatedUrl?' · 번역됨':
 const KOREAN_SUBTITLE_RESOLVE_ANCHOR: &str = "    ensureSubtitle(stream,searchTitle,episode);";
 const KOREAN_SUBTITLE_SERVER_CONTEXT_ANCHOR: &str = "  const { videoServers, videoServer, resolving, currentUrl, miruroFailedServers, ...keep } = context;";
 const KOREAN_SUBTITLE_SERVER_RESOLVE_ANCHOR: &str = "  resolveIntoPlayer(() => window.lilac.providerResolve(episode), `${title} · ${episodeTitle(episode)}`, { ...keep, resumeProgress }, title, Number($('#skipEpisode').value) || episode.number || 1);";
+const KOREAN_SUBTITLE_PLAY_ANCHOR: &str = "function play(src,name='직접 재생',context={}) {";
+const KOREAN_SUBTITLE_PLAY_STATE_LINE: &str = "  const startPaused=Boolean(context.startPaused);";
+const KOREAN_SUBTITLE_PLAY_CONTEXT_ANCHOR: &str = "currentPlaybackContext={...context,currentUrl:src};";
+const KOREAN_SUBTITLE_PLAY_CONTEXT_PATCH: &str = "currentPlaybackContext={...context,currentUrl:src};delete currentPlaybackContext.startPaused;";
+const KOREAN_SUBTITLE_HLS_START_ANCHOR: &str = "hlsPlayer.on(Hls.Events.MANIFEST_PARSED,()=>{applyDefaultQuality();renderQualityChoices();scheduleOpEdAnalysis();$('#downloadStatus').textContent='재생하며 60초 앞까지 불러오는 중';video.play().catch(()=>{})});";
+const KOREAN_SUBTITLE_HLS_START_PATCH: &str = "hlsPlayer.on(Hls.Events.MANIFEST_PARSED,()=>{applyDefaultQuality();renderQualityChoices();scheduleOpEdAnalysis();if(startPaused){video.pause();$('#downloadStatus').textContent='서버 전환 후 일시정지를 유지합니다.';return}$('#downloadStatus').textContent='재생하며 60초 앞까지 불러오는 중';video.play().catch(()=>{})});";
+const KOREAN_SUBTITLE_NON_HLS_START_ANCHOR: &str = "if(!isHls)video.play().catch(()=>{});loadJimakuList();";
+const KOREAN_SUBTITLE_NON_HLS_START_PATCH: &str = "if(!isHls&&!startPaused)video.play().catch(()=>{});loadJimakuList();";
 const KOREAN_SUBTITLE_SERVER_CONTEXT_PATCH: &str = r#"  const preservedSubtitle=currentSubtitle?.src?{src:currentSubtitle.src,label:currentSubtitle.label,path:currentSubtitle.path||null,
     assUrl:currentSubtitle.assUrl||null,assPath:currentSubtitle.assPath||null,fonts:currentSubtitle.fonts||[],source:currentSubtitle.source||null,
     saved:Boolean(currentSubtitle.saved),from:currentSubtitle.from||null,fromName:currentSubtitle.fromName||''}:context.preservedSubtitle;
   const selectedTrack=(context.subtitleTracks||[]).find(track=>track.url===context.selectedSubtitleTrack)||null;
   const preservedSubtitleTrack=currentSubtitle?currentSubtitle.source==='reanime'?selectedTrack:null:selectedTrack||context.preservedSubtitleTrack;
+  const resumeSeconds=Number.isFinite(Number(video.currentTime))&&Number(video.currentTime)>0?Number(video.currentTime):null;
+  const startPaused=Boolean(video.paused);
   const { videoServers, videoServer, resolving, currentUrl, miruroFailedServers, ...keep } = context;
   delete keep.preservedSubtitle;delete keep.preservedSubtitleTrack;delete keep.selectedSubtitleTrack;
   delete keep.tracksPromise;delete keep.tracksLoading;delete keep.subtitleTracksPromise;
-  const nextContext={...keep,resumeProgress};
+  const nextContext={...keep,resumeSeconds,resumeProgress,startPaused};
   if (preservedSubtitle?.src) nextContext.preservedSubtitle = preservedSubtitle;
   if (preservedSubtitleTrack) nextContext.preservedSubtitleTrack = preservedSubtitleTrack;"#;
 const KOREAN_SUBTITLE_SERVER_CALL_PATCH: &str = "  resolveIntoPlayer(() => window.lilac.providerResolve(episode), `${title} · ${episodeTitle(episode)}`, nextContext, title, Number($('#skipEpisode').value) || episode.number || 1);";
@@ -342,7 +352,7 @@ impl KoreanSubtitleTrackPriorityModule {
             "한국어 자막 자동 선택 우선순위",
             92,
             "공식 app.js의 자동 한국어 회차 자막 선택과 player.js의 공급원 서버 전환",
-            "자동 선택에서 일반·전체·대사 한국어 트랙을 번역·AI·특수 효과 전용 트랙보다 우선합니다. 같은 우선순위에서는 공급원 기본값을 존중하고 원래 순서를 유지합니다. 직접 서버를 바꿀 때도 현재 자막 파일과 유일하게 식별되는 트랙을 보존합니다.",
+            "자동 선택에서 일반·전체·대사 한국어 트랙을 번역·AI·특수 효과 전용 트랙보다 우선합니다. 같은 우선순위에서는 공급원 기본값을 존중하고 원래 순서를 유지합니다. 직접 서버를 바꿀 때 정확한 재생 위치, 재생/일시정지 상태, 현재 자막 파일과 유일하게 식별되는 트랙을 보존합니다.",
             &[KOREAN_SUBTITLE_APP_PATH, KOREAN_SUBTITLE_PLAYER_PATH],
             &[
                 "src/app.js:korean-track-language-classifier-or-current-priority-output",
@@ -351,10 +361,14 @@ impl KoreanSubtitleTrackPriorityModule {
                 "src/app.js:translated-track-label-or-current-priority-output",
                 "src/player.js:manual-server-subtitle-context-or-current-output",
                 "src/player.js:manual-server-resolve-call-or-current-output",
+                "src/app.js:manual-server-play-state-or-current-output",
+                "src/app.js:manual-server-context-or-current-output",
+                "src/app.js:manual-server-hls-autoplay-or-current-output",
+                "src/app.js:manual-server-non-hls-autoplay-or-current-output",
             ],
             "기존 트랙 배열의 제한된 정렬만 사용합니다. 네트워크·디스크 요청, 캐시 및 렌더러를 추가하지 않으며 실제 Electron CPU·RAM은 측정하지 않았습니다.",
         );
-        manifest.revision = 2;
+        manifest.revision = 3;
         Self {
             manifest,
         }
@@ -395,11 +409,27 @@ impl KoreanSubtitleTrackPriorityModule {
             ),
             (
                 self.manifest.required_anchors[4].clone(),
-                count(player, KOREAN_SUBTITLE_SERVER_CONTEXT_ANCHOR, "const nextContext={...keep,resumeProgress};"),
+                count(player, KOREAN_SUBTITLE_SERVER_CONTEXT_ANCHOR, "const nextContext={...keep,resumeSeconds,resumeProgress,startPaused};"),
             ),
             (
                 self.manifest.required_anchors[5].clone(),
                 count(player, KOREAN_SUBTITLE_SERVER_RESOLVE_ANCHOR, KOREAN_SUBTITLE_SERVER_CALL_PATCH),
+            ),
+            (
+                self.manifest.required_anchors[6].clone(),
+                count(app, KOREAN_SUBTITLE_PLAY_ANCHOR, KOREAN_SUBTITLE_PLAY_STATE_LINE),
+            ),
+            (
+                self.manifest.required_anchors[7].clone(),
+                count(app, KOREAN_SUBTITLE_PLAY_CONTEXT_ANCHOR, KOREAN_SUBTITLE_PLAY_CONTEXT_PATCH),
+            ),
+            (
+                self.manifest.required_anchors[8].clone(),
+                count(app, KOREAN_SUBTITLE_HLS_START_ANCHOR, KOREAN_SUBTITLE_HLS_START_PATCH),
+            ),
+            (
+                self.manifest.required_anchors[9].clone(),
+                count(app, KOREAN_SUBTITLE_NON_HLS_START_ANCHOR, KOREAN_SUBTITLE_NON_HLS_START_PATCH),
             ),
         ])
     }
@@ -418,16 +448,23 @@ impl KoreanSubtitleTrackPriorityModule {
                 == 1
             && app.matches("isTranslatedSubtitleTrack(track)?' · 번역 트랙':''").count() == 1
             && app.matches("if(context.preservedSubtitle?.src){").count() == 1
+            && app.matches(KOREAN_SUBTITLE_PLAY_STATE_LINE).count() == 1
+            && app.matches(KOREAN_SUBTITLE_PLAY_CONTEXT_PATCH).count() == 1
+            && app.matches(KOREAN_SUBTITLE_HLS_START_PATCH).count() == 1
+            && app.matches(KOREAN_SUBTITLE_NON_HLS_START_PATCH).count() == 1
             && !app.contains(KOREAN_SUBTITLE_PICK_ANCHOR)
             && !app.contains(KOREAN_SUBTITLE_LABEL_ANCHOR)
             && !app.contains(KOREAN_SUBTITLE_RESOLVE_ANCHOR)
+            && !app.contains(KOREAN_SUBTITLE_HLS_START_ANCHOR)
+            && !app.contains(KOREAN_SUBTITLE_NON_HLS_START_ANCHOR)
     }
 
     fn player_output_present(&self, source: &ModuleArtifact) -> bool {
         let Some(player) = self.source_text(source, KOREAN_SUBTITLE_PLAYER_PATH) else {
             return false;
         };
-        player.matches("if (preservedSubtitle?.src) nextContext.preservedSubtitle = preservedSubtitle;").count() == 1
+        player.matches("const nextContext={...keep,resumeSeconds,resumeProgress,startPaused};").count() == 1
+            && player.matches("if (preservedSubtitle?.src) nextContext.preservedSubtitle = preservedSubtitle;").count() == 1
             && player.matches("if (preservedSubtitleTrack) nextContext.preservedSubtitleTrack = preservedSubtitleTrack;").count() == 1
             && player.matches("delete keep.selectedSubtitleTrack;").count() == 1
             && player.matches("delete keep.tracksPromise;").count() == 1
@@ -516,9 +553,45 @@ impl PatchModule for KoreanSubtitleTrackPriorityModule {
                 "preserve subtitle on provider server switch",
             )?;
         }
+        if !app.contains(KOREAN_SUBTITLE_PLAY_STATE_LINE) && app.contains(KOREAN_SUBTITLE_PLAY_ANCHOR) {
+            app = replace_unique(
+                &app,
+                KOREAN_SUBTITLE_PLAY_ANCHOR,
+                &format!("{KOREAN_SUBTITLE_PLAY_ANCHOR}\n{KOREAN_SUBTITLE_PLAY_STATE_LINE}"),
+                "manual server playback state capture",
+            )?;
+        }
+        if !app.contains(KOREAN_SUBTITLE_PLAY_CONTEXT_PATCH)
+            && app.contains(KOREAN_SUBTITLE_PLAY_CONTEXT_ANCHOR)
+        {
+            app = replace_unique(
+                &app,
+                KOREAN_SUBTITLE_PLAY_CONTEXT_ANCHOR,
+                KOREAN_SUBTITLE_PLAY_CONTEXT_PATCH,
+                "one-shot playback state context",
+            )?;
+        }
+        if !app.contains(KOREAN_SUBTITLE_HLS_START_PATCH) && app.contains(KOREAN_SUBTITLE_HLS_START_ANCHOR) {
+            app = replace_unique(
+                &app,
+                KOREAN_SUBTITLE_HLS_START_ANCHOR,
+                KOREAN_SUBTITLE_HLS_START_PATCH,
+                "preserve paused state after HLS manifest load",
+            )?;
+        }
+        if !app.contains(KOREAN_SUBTITLE_NON_HLS_START_PATCH)
+            && app.contains(KOREAN_SUBTITLE_NON_HLS_START_ANCHOR)
+        {
+            app = replace_unique(
+                &app,
+                KOREAN_SUBTITLE_NON_HLS_START_ANCHOR,
+                KOREAN_SUBTITLE_NON_HLS_START_PATCH,
+                "preserve paused state after non-HLS server switch",
+            )?;
+        }
 
         let mut player = text_at(source, KOREAN_SUBTITLE_PLAYER_PATH)?.to_owned();
-        if !player.contains("const nextContext={...keep,resumeProgress};")
+        if !player.contains("const nextContext={...keep,resumeSeconds,resumeProgress,startPaused};")
             && player.contains(KOREAN_SUBTITLE_SERVER_CONTEXT_ANCHOR)
         {
             player = replace_unique(
@@ -552,7 +625,7 @@ impl PatchModule for KoreanSubtitleTrackPriorityModule {
                 player.matches("if (preservedSubtitle?.src) nextContext.preservedSubtitle = preservedSubtitle;").count(),
                 player.matches("if (preservedSubtitleTrack) nextContext.preservedSubtitleTrack = preservedSubtitleTrack;").count(),
                 player.matches("delete keep.tracksPromise;").count(),
-                player.matches("const nextContext={...keep,resumeProgress};").count(),
+                player.matches("const nextContext={...keep,resumeSeconds,resumeProgress,startPaused};").count(),
                 player.matches(KOREAN_SUBTITLE_SERVER_CALL_PATCH).count(),
                 player.matches(KOREAN_SUBTITLE_SERVER_RESOLVE_ANCHOR).count()
             ));
@@ -597,6 +670,9 @@ mod tests {
         app.push_str("provider==='linkani'&&Boolean(stream?.subtitleUrl);\n");
         app.push_str(KOREAN_SUBTITLE_LABEL_ANCHOR);
         app.push_str("\n    ensureSubtitle(stream,searchTitle,episode);\nasync function selectSubtitleTrack(track,{auto=false,notice=''}){if(!auto)currentPlaybackContext.manualSubtitle=true}");
+        app.push_str(&format!(
+            "\n{KOREAN_SUBTITLE_PLAY_ANCHOR}\ncurrentPlaybackContext={{...context,currentUrl:src}};\n{KOREAN_SUBTITLE_HLS_START_ANCHOR}\n{KOREAN_SUBTITLE_NON_HLS_START_ANCHOR}\n}}"
+        ));
         let player = format!(
             "function handlePlayerKey(event) {{\n{OP_ED_OLD_BRANCH}\n}}\nfunction selectVideoServer(label) {{\n  const context = currentPlaybackContext, video = $('#video'), episode = context.episode, key = videoServerKey(episode?.provider);\n  const duration = playbackDuration(), resumeProgress = duration ? Math.min(94, video.currentTime / duration * 100) : 0, title = context.subtitleTitle || $('#skipTitle').value.trim();\n{KOREAN_SUBTITLE_SERVER_CONTEXT_ANCHOR}\n{KOREAN_SUBTITLE_SERVER_RESOLVE_ANCHOR}\n}}"
         );
@@ -672,8 +748,14 @@ mod tests {
         assert!(app.contains("const subtitleTracksLoadPromise=currentPlaybackContext.tracksPromise||null"));
         assert!(app.contains("if(playerGeneration!==playbackRequestId)return"));
         assert!(app.contains("다른 자막을 자동으로 고르지 않았어요."));
+        assert!(app.contains(KOREAN_SUBTITLE_PLAY_STATE_LINE));
+        assert!(app.contains(KOREAN_SUBTITLE_PLAY_CONTEXT_PATCH));
+        assert!(app.contains(KOREAN_SUBTITLE_HLS_START_PATCH));
+        assert!(app.contains(KOREAN_SUBTITLE_NON_HLS_START_PATCH));
         let player = text_at(&prepared.artifact, KOREAN_SUBTITLE_PLAYER_PATH).unwrap();
         assert!(player.contains("const preservedSubtitle=currentSubtitle?.src?"));
+        assert!(player.contains("const resumeSeconds=Number.isFinite(Number(video.currentTime))"));
+        assert!(player.contains("const nextContext={...keep,resumeSeconds,resumeProgress,startPaused};"));
         assert!(player.contains("delete keep.selectedSubtitleTrack"));
         assert!(player.contains("nextContext.preservedSubtitleTrack = preservedSubtitleTrack"));
         assert!(!player.contains(KOREAN_SUBTITLE_SERVER_RESOLVE_ANCHOR));

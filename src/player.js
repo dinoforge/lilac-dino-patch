@@ -368,7 +368,8 @@ function selectVideoServer(label) {
   const context = currentPlaybackContext, video = $('#video'), episode = context.episode, key = videoServerKey(episode?.provider);
   if (label) localStorage.setItem(key, label); else localStorage.removeItem(key);
   if (!episode || (label && label === context.videoServer)) { renderVideoServers(); return; }
-  const duration = playbackDuration(), resumeProgress = duration ? Math.min(94, video.currentTime / duration * 100) : 0, title = context.subtitleTitle || $('#skipTitle').value.trim();
+  const resumeSeconds = Number.isFinite(Number(video.currentTime)) && Number(video.currentTime) > 0 ? Number(video.currentTime) : null;
+  const duration = playbackDuration(), resumeProgress = duration && resumeSeconds ? Math.min(94, resumeSeconds / duration * 100) : 0, title = context.subtitleTitle || $('#skipTitle').value.trim(), startPaused = Boolean(video.paused);
   const preservedSubtitle = currentSubtitle?.src ? { src: currentSubtitle.src, label: currentSubtitle.label, path: currentSubtitle.path || null,
     assUrl: currentSubtitle.assUrl || null, assPath: currentSubtitle.assPath || null, fonts: currentSubtitle.fonts || [], source: currentSubtitle.source || null,
     saved: Boolean(currentSubtitle.saved), from: currentSubtitle.from || null, fromName: currentSubtitle.fromName || '' } : context.preservedSubtitle;
@@ -384,7 +385,7 @@ function selectVideoServer(label) {
   delete keep.tracksLoading;
   delete keep.subtitleTracksPromise;
   const requestedEpisode=label?{...episode,server:label}:episode;
-  const nextContext = { ...keep, resumeProgress };
+  const nextContext = { ...keep, resumeSeconds, resumeProgress, startPaused };
   if (preservedSubtitle?.src) nextContext.preservedSubtitle = preservedSubtitle;
   if (preservedSubtitleTrack) nextContext.preservedSubtitleTrack = preservedSubtitleTrack;
   resolveIntoPlayer(() => window.lilac.providerResolve(requestedEpisode), `${title} · ${episodeTitle(episode)}`, nextContext, title, Number($('#skipEpisode').value) || episode.number || 1);

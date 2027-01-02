@@ -2633,12 +2633,12 @@ function updateFastHlsBuffer(instance, rate) {
   instance.config.maxMaxBufferLength = 60;
 }
 
-function bindHlsPlayerEvents(instance,video){
+function bindHlsPlayerEvents(instance,video,startPaused=false){
   instance.on(Hls.Events.LEVEL_LOADED,()=>{
     if(hlsPlayer===instance)updateFastHlsBuffer(instance,video.playbackRate);
   });
   const recovery={network:0,media:0,stepBack:0,lastSn:null};
-  instance.on(Hls.Events.MANIFEST_PARSED,()=>{if(hlsPlayer!==instance)return;applyDefaultQuality();renderQualityChoices();scheduleOpEdAnalysis();$('#downloadStatus').textContent='재생하며 60초 앞까지 불러오는 중';video.play().catch(()=>{})});
+  instance.on(Hls.Events.MANIFEST_PARSED,()=>{if(hlsPlayer!==instance)return;applyDefaultQuality();renderQualityChoices();scheduleOpEdAnalysis();if(startPaused){video.pause();$('#downloadStatus').textContent='서버 전환 후 일시정지를 유지합니다.';return}$('#downloadStatus').textContent='재생하며 60초 앞까지 불러오는 중';video.play().catch(()=>{})});
   instance.on(Hls.Events.LEVEL_SWITCHED,()=>{if(hlsPlayer===instance)renderQualityChoices()});
   instance.on(Hls.Events.FRAG_BUFFERED,()=>{if(hlsPlayer===instance&&!video.paused)$('#downloadStatus').textContent='재생 중 · 앞부분 계속 불러오는 중'});
   // Recover instead of stopping. FlixCloud segments do not always start on a keyframe and some
@@ -2665,10 +2665,11 @@ function bindHlsPlayerEvents(instance,video){
 }
 
 function play(src,name='직접 재생',context={}) {
+  const startPaused=Boolean(context.startPaused);
   const providerResume=context.resumeTransfer==='provider'?{positionSeconds:Number(context.resumeSeconds),progress:Number(context.resumeProgress),sourceDurationSeconds:Number(context.resumeSourceDurationSeconds),mediaReady:false}:null;
   const resumeSeconds=Number.isFinite(Number(context.resumeSeconds))&&Number(context.resumeSeconds)>0?Number(context.resumeSeconds):null;
   cancelPendingPlaybackLookups();++playbackRequestId;pendingProviderResume=providerResume;pendingResumeSeconds=providerResume?null:resumeSeconds;pendingResumeProgress=0;
-  const video=$('#video');currentPlaybackContext={...context,currentUrl:src};cancelOtherEpisodeTranslations();clearSubtitle();renderSubtitleSheet();skipSegments=[];activeSkip=null;activeSkipKey=null;opEdAnalysisKey=null;if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;}video.pause();video.removeAttribute('src');video.load();
+  const video=$('#video');currentPlaybackContext={...context,currentUrl:src};delete currentPlaybackContext.startPaused;cancelOtherEpisodeTranslations();clearSubtitle();renderSubtitleSheet();skipSegments=[];activeSkip=null;activeSkipKey=null;opEdAnalysisKey=null;if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;}video.pause();video.removeAttribute('src');video.load();
   enterPlayer();setPlayerLocked(false);showPlayerControls();updateEpisodeButtons();$('#playerEmpty').classList.remove('hidden');$('#playerDiagnosticActions').classList.add('hidden');$('#playerDiagnosticStatus').textContent='';$('.player-spinner').classList.remove('hidden');$('#subtitleState').textContent='온라인 자막을 확인하는 중...';
   const isHls=/\.m3u8(?:$|\?)/i.test(src)||/\/__flix\//i.test(src)||Boolean(context.hls);
   if(isHls&&window.Hls?.isSupported()){
@@ -2689,12 +2690,12 @@ function play(src,name='직접 재생',context={}) {
       levelLoadingMaxRetry:6,
       fragLoadingMaxRetry:6
     });
-    bindHlsPlayerEvents(instance,video);
+    bindHlsPlayerEvents(instance,video,startPaused);
     instance.loadSource(src);
     instance.attachMedia(video);
     $('#downloadStatus').textContent='영상 재생목록을 불러오는 중...';
   }else video.src=src;
-  $('#streamUrl').value=/^https?:/i.test(src)?src:'';$('#playerTitle').textContent=name;updatePlayerTitle();$('#playerMeta').textContent=context.episode?`${episodeNumberOf(context.episode)||1}화`:'LilacAnime';$('#playerEmpty p').textContent='영상을 준비하고 있어요';$('#skipTitle').value=context.subtitleTitle||((name==='직접 재생')?'':name.split(' · ')[0]);if(context.episode)$('#skipEpisode').value=episodeNumberOf(context.episode)||1;video.volume=Math.max(0,Math.min(1,Number(localStorage.getItem('playerVolume')??1)));video.muted=localStorage.getItem('playerMuted')==='true';syncVolumeUI();video.playbackRate=Number($('#speed').value);if(!isHls)video.play().catch(()=>{});loadJimakuList();
+  $('#streamUrl').value=/^https?:/i.test(src)?src:'';$('#playerTitle').textContent=name;updatePlayerTitle();$('#playerMeta').textContent=context.episode?`${episodeNumberOf(context.episode)||1}화`:'LilacAnime';$('#playerEmpty p').textContent='영상을 준비하고 있어요';$('#skipTitle').value=context.subtitleTitle||((name==='직접 재생')?'':name.split(' · ')[0]);if(context.episode)$('#skipEpisode').value=episodeNumberOf(context.episode)||1;video.volume=Math.max(0,Math.min(1,Number(localStorage.getItem('playerVolume')??1)));video.muted=localStorage.getItem('playerMuted')==='true';syncVolumeUI();video.playbackRate=Number($('#speed').value);if(!isHls&&!startPaused)video.play().catch(()=>{});loadJimakuList();
   const historyKey=context.episode?`${context.episode.provider||context.resolveKind||'linkkf'}:${context.episode.url||context.episode.token||context.episode.id||context.episode.number}`:src;if(context.episode||!/^http:\/\/127\.0\.0\.1:\d+\/__flix\//i.test(src)){
     const previous=state.history.find(x=>(x.key||x.src)===historyKey),providerTransfer=Boolean(pendingProviderResume);
     const savedProgress=providerTransfer?0:Number(context.resumeProgress??previous?.progress??0);

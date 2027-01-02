@@ -154,8 +154,8 @@ test('saved and explicitly selected provider servers take precedence over automa
   assert.equal(savedSubtitleReads, 0, 'explicit server selection bypasses automatic subtitle-based choice');
 });
 
-test('manual video-server changes preserve the applied subtitle and selected source track', async () => {
-  const calls = [], storage = new Map(), video = { currentTime: 123.5 };
+test('manual video-server changes preserve playback state, applied subtitle, and selected source track', async () => {
+  const calls = [], storage = new Map(), video = { currentTime: 123.5, paused: true };
   const selectedTrack = { url: 'https://old.invalid/track.vtt', label: '한국어 Full', language: 'ko' };
   const subtitle = { src: 'file:///cached/selected.vtt', label: 'Re:Anime 한국어 Full 자막', path: 'C:/cached/selected.vtt',
     assUrl: 'file:///cached/selected.ass', assPath: 'C:/cached/selected.ass', fonts: [{ path: 'C:/cached/font.ttf' }], source: 'reanime', saved: true,
@@ -191,10 +191,13 @@ test('manual video-server changes preserve the applied subtitle and selected sou
   assert.equal(next.preservedSubtitle.fonts[0].path, subtitle.fonts[0].path);
   assert.equal(next.preservedSubtitleTrack.url, selectedTrack.url, 'the selected source-track identity is carried for the new server');
   assert.equal(next.preservedSubtitleTrack.label, selectedTrack.label);
+  assert.equal(next.resumeSeconds, 123.5, 'manual changes carry the exact playhead, not only an estimated duration percentage');
   assert.equal(next.resumeProgress, 123.5 / 600 * 100);
+  assert.equal(next.startPaused, true, 'a manually paused stream remains paused while the replacement server resolves');
   assert.equal((await calls[0][0]()).server, 'SOFT B');
 
   calls.length = 0;
+  video.paused = false;
   context.currentPlaybackContext.videoServer = 'SOFT B';
   context.currentSubtitle = { src: 'file:///user/manual.vtt', label: '사용자 자막', path: 'C:/user/manual.vtt', source: 'user' };
   context.selectVideoServer('');
@@ -205,6 +208,29 @@ test('manual video-server changes preserve the applied subtitle and selected sou
   assert.equal(calls[0][2].tracksPromise, undefined, 'the previous server track request is not reused');
   assert.equal(calls[0][2].tracksLoading, undefined, 'a stale loading flag does not block new-server track discovery');
   assert.equal(calls[0][2].subtitleTracksPromise, undefined);
+  assert.equal(calls[0][2].startPaused, false, 'a playing stream remains eligible to resume after the replacement server resolves');
+});
+
+test('HLS manifest parsing honors an explicit paused state during manual server replacement', () => {
+  const handlers = new Map(), status = { textContent: '' }, video = { paused: false, pauseCount: 0, playCount: 0,
+    pause() { this.paused = true; this.pauseCount++; }, play() { this.paused = false; this.playCount++; return Promise.resolve(); } };
+  const instance = { on: (event, handler) => handlers.set(event, handler), config: {}, levels: [] };
+  const context = vm.createContext({ Hls: { Events: { LEVEL_LOADED: 'level', MANIFEST_PARSED: 'manifest', LEVEL_SWITCHED: 'switch', FRAG_BUFFERED: 'fragment', ERROR: 'error' },
+      ErrorTypes: { NETWORK_ERROR: 'network', MEDIA_ERROR: 'media' } }, hlsPlayer: instance,
+    applyDefaultQuality() {}, renderQualityChoices() {}, scheduleOpEdAnalysis() {},
+    $: selector => selector === '#downloadStatus' ? status : { value: '' } });
+  vm.runInContext(appFunction('bindHlsPlayerEvents', 'play'), context);
+  context.bindHlsPlayerEvents(instance, video, true);
+  handlers.get('manifest')();
+  assert.equal(video.paused, true);
+  assert.equal(video.playCount, 0, 'manifest readiness must not auto-resume a manually paused replacement');
+  assert.match(status.textContent, /일시정지를 유지/);
+
+  const playingInstance = { ...instance, on: (event, handler) => handlers.set(`playing-${event}`, handler) };
+  context.hlsPlayer = playingInstance;
+  context.bindHlsPlayerEvents(playingInstance, video, false);
+  handlers.get('playing-manifest')();
+  assert.equal(video.playCount, 1, 'ordinary playback and a previously playing server still auto-start');
 });
 
 test('player seek controls share a clamped setting with the settings page', () => {

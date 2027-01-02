@@ -54,7 +54,9 @@ if (parentTempRoot) {
     throw new Error(`Refusing a non-directory or linked Phase 1 profile path: ${parentTempRoot}`);
   }
 }
-const appAsar = path.join(repo, 'dist', 'win-unpacked', 'resources', 'app.asar');
+const appAsar = process.env.LILAC_PHASE1_ASAR_PATH
+  ? path.resolve(process.env.LILAC_PHASE1_ASAR_PATH)
+  : path.join(repo, 'dist', 'win-unpacked', 'resources', 'app.asar');
 assert.ok(fs.existsSync(appAsar), `packaged app.asar exists: ${appAsar}`);
 assert.ok(fs.existsSync(path.join(appAsar, 'electron', 'main.cjs')), 'packaged main entry exists');
 assert.deepEqual(
@@ -1415,6 +1417,49 @@ app.whenReady().then(async () => {
     assert.equal(fallbackState.subtitleMode, 'showing');
     assert.match(fallbackState.activeCueText, /합성 한국어 자막/);
 
+    const manualPausedSwitch = await win.webContents.executeJavaScript(`(() => {
+      const video = document.querySelector('#video'), enabled = document.querySelector('#subtitleEnabled');
+      if (!video || !enabled || currentPlaybackContext.videoServer !== 'HD-1') return { ok: false, error: 'fallback stream is not ready for a manual server switch' };
+      video.pause();
+      enabled.checked = false;
+      enabled.dispatchEvent(new Event('change'));
+      const before = { currentTime: video.currentTime, subtitle: currentSubtitle?.src || '', track: currentPlaybackContext.selectedSubtitleTrack || '' };
+      selectVideoServer('HD-2');
+      return { ok: true, before };
+    })()`).catch(error => ({ ok: false, error: error.message }));
+    assert.equal(manualPausedSwitch.ok, true, `the packaged player accepted a manual server switch from paused playback: ${JSON.stringify(manualPausedSwitch)}`);
+    const manualPausedState = await waitFor('manual server switch preserves paused playback and the subtitle-off preference', async () =>
+      win.webContents.executeJavaScript(`(() => { const video = document.querySelector('#video'), enabled = document.querySelector('#subtitleEnabled');
+        if (!video || currentPlaybackContext.videoServer !== 'HD-2' || video.readyState < 2 || video.videoWidth !== 320 || video.currentTime < 1.8 || video.currentTime >= 2.8) return null;
+        return { server: currentPlaybackContext.videoServer, paused: video.paused, subtitleEnabled: enabled?.checked ?? null,
+          subtitleMode: video.textTracks?.[0]?.mode || '', subtitle: currentSubtitle?.src || '', track: currentPlaybackContext.selectedSubtitleTrack || '' };
+      })()`), 25000);
+    assert.equal(manualPausedState.server, 'HD-2');
+    assert.equal(manualPausedState.paused, true, JSON.stringify(manualPausedState));
+    assert.equal(manualPausedState.subtitleEnabled, false);
+    assert.equal(manualPausedState.subtitleMode, 'hidden');
+    assert.equal(manualPausedState.subtitle, manualPausedSwitch.before.subtitle);
+    assert.equal(manualPausedState.track, manualPausedSwitch.before.track);
+
+    const resumeManualSwitch = await win.webContents.executeJavaScript(`(async () => { const video = document.querySelector('#video'), enabled = document.querySelector('#subtitleEnabled');
+      if (!video || currentPlaybackContext.videoServer !== 'HD-2') return { ok: false, error: 'manual HD-2 replacement is not ready' };
+      await video.play();
+      await new Promise(resolve => setTimeout(resolve, 200));
+      selectVideoServer('HD-1');
+      return { ok: true };
+    })()`).catch(error => ({ ok: false, error: error.message }));
+    assert.equal(resumeManualSwitch.ok, true, `the packaged player accepted a manual server switch from playing playback: ${JSON.stringify(resumeManualSwitch)}`);
+    const manualPlayingState = await waitFor('manual server switch resumes playback when the old stream was playing', async () =>
+      win.webContents.executeJavaScript(`(() => { const video = document.querySelector('#video');
+        if (!video || currentPlaybackContext.videoServer !== 'HD-1' || video.readyState < 2 || video.videoWidth !== 320 || video.currentTime < 1.8 || video.currentTime >= 2.8) return null;
+        return { server: currentPlaybackContext.videoServer, paused: video.paused, subtitle: currentSubtitle?.src || '' };
+      })()`), 25000);
+    assert.equal(manualPlayingState.server, 'HD-1');
+    assert.equal(manualPlayingState.paused, false, JSON.stringify(manualPlayingState));
+    assert.equal(manualPlayingState.subtitle, manualPausedSwitch.before.subtitle);
+    await win.webContents.executeJavaScript(`(() => { const enabled = document.querySelector('#subtitleEnabled'); if (enabled) { enabled.checked = true; enabled.dispatchEvent(new Event('change')); }
+      document.querySelector('#video')?.pause(); return true; })()`);
+
     await waitFor('manual ChatGPT account settings', () => win.webContents.executeJavaScript("Boolean(document.querySelector('#manualChatgptSettings') && document.querySelector('#manualChatgptCheckLogin'))"), 8000)
       .catch(async error => { const state = await win.webContents.executeJavaScript("({url:location.href,settings:Boolean(document.querySelector('#manualChatgptSettings')),pane:document.querySelector('[data-settings-pane=translate]')?.innerText||'',view:document.querySelector('#settingsView')?.className||''})").catch(evalError => ({ evalError: evalError.message })); throw new Error(`manual translation settings UI wait failed: ${error.message}; ${JSON.stringify(state)}`); });
     const translationPrefs = await win.webContents.executeJavaScript('window.lilac.manualTranslationSettings()')
@@ -1703,7 +1748,7 @@ app.whenReady().then(async () => {
     assert.ok(localBrowserRequests.includes('/ohli-player'), 'the packaged Ohli24 resolver opened the synthetic local player');
     assert.ok(localBrowserRequests.includes('/ohli-master.m3u8'), 'the Ohli24 fixture exposed a local HLS master');
     assert.ok(localBrowserRequests.includes('/ohli-caption.srt'), 'the Ohli24 resolver downloaded the local caption file');
-    assert.equal(redirectedFlixRequests.length, 4, 'all FlixCloud fixture loads were redirected before external network access');
+    assert.ok(redirectedFlixRequests.length >= 4, 'all FlixCloud fixture loads were redirected before external network access');
     assert.ok(redirectedFlixRequests.some(url => new URL(url).searchParams.get('server') === 'HD-1'), 'the main process resolved the alternate HD-1 server');
     assert.ok(localBrowserRequests.some(url => url.startsWith(`/e/${SLUG}?server=`)), 'the resolver loaded both local server fixtures');
     assert.ok(localBrowserRequests.some(url => url.startsWith('/master.m3u8?server=')), 'the resolver observed synthetic HLS manifest requests for both servers');
