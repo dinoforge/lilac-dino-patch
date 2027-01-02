@@ -147,9 +147,10 @@
     const run = (item, owner) => {
       if (!item.identity) return Promise.resolve(null);
       const current = stateFor(item);
-      if (current?.status === 'queued' || current?.status === 'checking') {
+      const currentOwners = itemOwners.get(item.index);
+      if ((current?.status === 'queued' || current?.status === 'checking') && currentOwners?.has(owner)) {
         cancelRequested.add(item.index);
-        for (const activeOwner of itemOwners.get(item.index) || []) service.cancelOwner(activeOwner);
+        for (const activeOwner of currentOwners) service.cancelOwner(activeOwner);
         paint(item);
         return Promise.resolve(null);
       }

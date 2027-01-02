@@ -2,6 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const {
   episodeIdentity,
   episodeNumber,
@@ -87,4 +90,60 @@ test('a new visible-page owner starts fresh work after the prior owner cancels t
   calls[1].resolve({ status: 'found', marker: 'current' });
   assert.deepEqual(await current, { status: 'found', marker: 'current' });
   assert.deepEqual(availability.get(identity.key).result, { status: 'found', marker: 'current' });
+});
+
+test('bulk subtitle checks join an active row check instead of cancelling it', async () => {
+  class Element {
+    constructor() { this.dataset = {}; this.attributes = {}; this.children = []; this.textContent = ''; this.disabled = false; }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    append(...children) { this.children.push(...children); }
+    remove() { this.removed = true; }
+  }
+  const stateNode = new Element();
+  stateNode.id = 'episode-subtitle-state-1';
+  const row = { querySelector: selector => selector === '.dino-episode-subtitle-state' ? stateNode : null };
+  const button = new Element();
+  button.dataset.subtitleIndex = '0';
+  button.closest = selector => selector === '.episode-row' ? row : null;
+  const head = { insertAdjacentElement(_position, element) { this.toolbar = element; } };
+  const section = {
+    querySelectorAll: selector => selector === '.dino-episode-subtitle-check' ? [button] : [],
+    querySelector: selector => selector === '.episode-block-head' ? head : null
+  };
+  const requests = [], cancelled = [];
+  const root = {
+    document: { createElement: () => new Element() },
+    LilacEpisodeSubtitleAvailability: { createEpisodeSubtitleAvailability },
+    lilac: {
+      dinoPatch03SubtitleAvailability: ({ requestId }) => new Promise(resolve => requests.push({ requestId, resolve })),
+      cancelDinoPatch03SubtitleAvailability: requestId => cancelled.push(requestId)
+    }
+  };
+  const sourcePath = path.join(__dirname, '..', 'patches', 'patch03', 'modules', 'episode-subtitle-availability-ui.js');
+  const context = vm.createContext({ window: root });
+  vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context);
+  const ui = root.__dinoPatch03EpisodeSubtitleAvailability;
+  const anime = { provider: 'reanime', id: 'work-1', title: '작품' };
+  const episode = { provider: 'reanime', id: 'episode-1', number: 1, name: '1화' };
+  ui.mount(section, {
+    anime,
+    episodes: [episode]
+  });
+
+  button.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 1);
+  assert.equal(ui.service.get(episodeIdentity(anime, episode).key)?.status, 'checking');
+
+  const bulk = head.toolbar.children[0];
+  const batch = bulk.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 1, 'the batch shares the provider lookup already in flight');
+  assert.deepEqual(cancelled, [], 'joining the batch does not cancel the row owner');
+
+  requests[0].resolve({ status: 'found', sources: ['RE:Anime'] });
+  await batch;
+  assert.equal(button.textContent, '확인');
+  assert.equal(stateNode.textContent, '한글 자막 있음 · RE:Anime');
+  assert.equal(ui.service.stats().active, 0);
 });
