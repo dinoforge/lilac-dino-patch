@@ -1863,7 +1863,7 @@
     const controls = [...doc.querySelectorAll('#globalSearch, #pageSearch')].flatMap(input => {
       const popup = input.parentElement?.querySelector?.('[data-dino-search-suggestions]');
       const list = popup?.querySelector?.('[data-dino-search-suggestion-list]');
-      return popup && list ? [{ input, popup, list, activeIndex: -1 }] : [];
+      return popup && list ? [{ input, popup, list, activeIndex: -1, composing: false, lastCompositionValue: null }] : [];
     });
     if (!controls.length) return null;
     let recentSearches = [];
@@ -1948,9 +1948,25 @@
       control.input.setAttribute('aria-expanded', 'false');
       control.input.setAttribute('autocomplete', 'off');
       control.input.parentElement?.classList?.add('dino-search-host');
-      control.input.addEventListener('focus', () => render(control));
-      control.input.addEventListener('input', () => render(control));
+      control.input.addEventListener('focus', () => { if (!control.composing) render(control); });
+      control.input.addEventListener('compositionstart', () => {
+        control.composing = true;
+        close(control);
+      });
+      control.input.addEventListener('compositionend', () => {
+        control.composing = false;
+        control.lastCompositionValue = control.input.value;
+        render(control);
+      });
+      control.input.addEventListener('input', event => {
+        if (control.composing || event.isComposing) return;
+        const completedValue = control.lastCompositionValue;
+        control.lastCompositionValue = null;
+        if (completedValue !== null && completedValue === control.input.value) return;
+        render(control);
+      });
       control.input.onkeydown = event => {
+        if (control.composing || event.isComposing || event.keyCode === 229) return;
         const options = [...control.list.querySelectorAll('[role="option"]')];
         const open = !control.popup.classList.contains('hidden');
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {

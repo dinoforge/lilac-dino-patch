@@ -62,3 +62,144 @@ test('main search suggestions match Korean initials, hiragana against katakana, 
     'Frieren: Beyond Journey’s End', 'Frieren: Beyond Journey’s End'
   ], 'the alternate English display preference stays available');
 });
+
+test('search suggestions wait for IME composition and do not submit its Enter key', () => {
+  const bindingStart = appSource.indexOf('function bindSearchAutocomplete(');
+  const bindingEnd = appSource.indexOf("\ndocument.addEventListener('pointerdown',event=>{for(const control of searchAutocompleteControls)", bindingStart);
+  assert.ok(bindingStart >= 0 && bindingEnd > bindingStart, 'Missing search autocomplete event bindings');
+
+  const calls = { renders: 0, closes: 0, searches: [] };
+  const makeTarget = () => {
+    const listeners = new Map();
+    return {
+      listeners,
+      addEventListener(type, listener) {
+        const group = listeners.get(type) || [];
+        group.push(listener);
+        listeners.set(type, group);
+      },
+      dispatch(type, event = {}) {
+        for (const listener of listeners.get(type) || []) listener({ type, ...event });
+      }
+    };
+  };
+  const input = makeTarget();
+  const popup = makeTarget();
+  const list = makeTarget();
+  input.value = '';
+  input.parentElement = { querySelector: () => popup };
+  popup.classList = {
+    values: new Set(['hidden']),
+    contains(value) { return this.values.has(value); },
+    add(value) { this.values.add(value); },
+    remove(value) { this.values.delete(value); }
+  };
+  list.dataset = {};
+  list.querySelector = () => null;
+  const nodes = new Map([['#globalSearch', input], ['#globalSearchSuggestions', list]]);
+  const context = vm.createContext({
+    $: selector => nodes.get(selector),
+    searchAutocompleteControls: [],
+    renderSearchAutocomplete: () => calls.renders++,
+    closeSearchAutocomplete: () => calls.closes++,
+    doSearch: query => calls.searches.push(query)
+  });
+  vm.runInContext(appSource.slice(bindingStart, bindingEnd), context);
+  context.bindSearchAutocomplete('globalSearch', 'globalSearchSuggestions');
+
+  input.value = 'にんじゃ';
+  input.dispatch('compositionstart');
+  input.dispatch('input', { isComposing: true });
+  input.dispatch('keydown', { key: 'Enter', isComposing: true });
+  input.dispatch('keydown', { key: 'Enter', keyCode: 229 });
+  assert.equal(calls.renders, 0);
+  assert.equal(calls.closes, 1);
+  assert.deepEqual(calls.searches, []);
+
+  input.value = '忍者';
+  input.dispatch('compositionend');
+  assert.equal(calls.renders, 1);
+  input.dispatch('input', { isComposing: false });
+  assert.equal(calls.renders, 1, 'the final non-composing input does not duplicate the completed composition render');
+  input.dispatch('keydown', { key: 'Enter', keyCode: 13 });
+  assert.deepEqual(calls.searches, ['忍者']);
+});
+
+test('Patch 01 autocomplete waits for the completed IME value before rendering or searching', () => {
+  const makeElement = () => {
+    const listeners = new Map();
+    const attributes = new Map();
+    const classes = new Set(['hidden']);
+    const element = {
+      id: '', value: '', dataset: {}, children: [], parentElement: null,
+      classList: {
+        add(value) { classes.add(value); },
+        remove(value) { classes.delete(value); },
+        contains(value) { return classes.has(value); },
+        toggle(value, force) {
+          const enabled = force === undefined ? !classes.has(value) : Boolean(force);
+          if (enabled) classes.add(value); else classes.delete(value);
+          return enabled;
+        }
+      },
+      addEventListener(type, listener) {
+        const group = listeners.get(type) || [];
+        group.push(listener);
+        listeners.set(type, group);
+      },
+      dispatch(type, event = {}) {
+        for (const listener of listeners.get(type) || []) listener({ type, ...event });
+      },
+      setAttribute(name, value) { attributes.set(name, String(value)); },
+      removeAttribute(name) { attributes.delete(name); },
+      getAttribute(name) { return attributes.get(name) ?? null; },
+      append(...items) { this.children.push(...items); },
+      replaceChildren(...items) { this.children = items; },
+      querySelector() { return null; },
+      querySelectorAll(selector) {
+        return selector === '[role="option"]'
+          ? this.children.filter(child => child.getAttribute?.('role') === 'option') : [];
+      }
+    };
+    return element;
+  };
+
+  const input = makeElement();
+  input.id = 'globalSearch';
+  const popup = makeElement();
+  const list = makeElement();
+  list.id = 'globalSearchSuggestions';
+  popup.querySelector = () => list;
+  popup.parentElement = { contains: () => true };
+  input.parentElement = { classList: makeElement().classList, querySelector: () => popup };
+  const document = {
+    querySelectorAll: () => [input],
+    createElement: () => makeElement(),
+    addEventListener() {}
+  };
+  let candidateReads = 0;
+  const searches = [];
+  const autocomplete = LilacIntegratedSearch.installSearchAutocomplete({
+    document,
+    storage: { get: () => [], set() {} },
+    getCandidates: () => { candidateReads++; return []; },
+    search: query => searches.push(query)
+  });
+  assert.ok(autocomplete);
+
+  input.value = 'にんじゃ';
+  input.dispatch('compositionstart');
+  input.dispatch('input', { isComposing: true });
+  input.onkeydown({ key: 'Enter', isComposing: true, preventDefault() {} });
+  input.onkeydown({ key: 'Enter', keyCode: 229, preventDefault() {} });
+  assert.equal(candidateReads, 0);
+  assert.deepEqual(searches, []);
+
+  input.value = '忍者';
+  input.dispatch('compositionend');
+  assert.equal(candidateReads, 1);
+  input.dispatch('input', { isComposing: false });
+  assert.equal(candidateReads, 1, 'the final non-composing input does not duplicate the completed composition render');
+  input.onkeydown({ key: 'Enter', keyCode: 13, preventDefault() {} });
+  assert.deepEqual(searches, ['忍者']);
+});
