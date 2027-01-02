@@ -265,6 +265,30 @@ test('horizontal drag cancels pending hover work, scrolls only the rail, and sup
   assert.equal(clickStopped, true);
 });
 
+test('ending a rail drag outside it does not suppress the next intentional card click', () => {
+  const harness = previewHarness();
+  harness.dispatch('pointerdown', {
+    button: 0, pointerType: 'mouse', isPrimary: true, pointerId: 15,
+    clientX: 120, clientY: 40, target: harness.cardOne,
+  });
+  harness.dispatch('pointermove', {
+    pointerId: 15, clientX: 90, clientY: 40,
+    preventDefault() {},
+  });
+  harness.dispatch('pointerup', { pointerId: 15, target: { nodeType: 1 } });
+
+  let clickPrevented = false;
+  let clickStopped = false;
+  harness.dispatch('click', {
+    detail: 1,
+    target: harness.cardOne,
+    preventDefault() { clickPrevented = true; },
+    stopImmediatePropagation() { clickStopped = true; },
+  });
+  assert.equal(clickPrevented, false);
+  assert.equal(clickStopped, false);
+});
+
 test('drag start avoids enumerating 100, 500, or 1,000 card rails', () => {
   for (const cardCount of [100, 500, 1000]) {
     const harness = previewHarness(cardCount);

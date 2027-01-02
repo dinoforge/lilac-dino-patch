@@ -304,7 +304,7 @@ impl StaticCandidateModule {
         Self::new(
             "dino.patch03.module.home-rail-drag-hover-scope",
             "홈 가로 목록 드래그 이동",
-            30,
+            31,
             vec![
                 CandidateTextEdit {
                     path: "src/app.js",

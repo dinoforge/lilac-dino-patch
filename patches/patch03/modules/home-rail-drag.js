@@ -74,9 +74,12 @@
     doc.documentElement.style.userSelect = finished.userSelect;
     finished.rail.style.scrollBehavior = finished.scrollBehavior;
     if (!cancelled) {
-      suppressedRail = finished.rail;
-      suppressClickUntil = Date.now() + 500;
       suppressHoverUntil = Date.now() + 250;
+      const releaseTarget = elementOf(event.target);
+      if (!releaseTarget || finished.rail.contains(releaseTarget)) {
+        suppressedRail = finished.rail;
+        suppressClickUntil = Date.now() + 500;
+      }
     }
   }
 
