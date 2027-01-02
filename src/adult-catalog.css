@@ -285,6 +285,39 @@
   #detailContent .adult-classification-actions button{transition:none}
 }
 
+/* Keep the work detail usable when the renderer is narrower than the poster
+   plus the original two-column detail layout. */
+@media(max-width:600px){
+  dialog#detailDialog{width:min(1100px,94vw);max-width:calc(100vw - 12px)}
+  #detailDialog .detail-hero{height:min(38vh,270px)}
+  #detailDialog #detailContent>.detail-body{
+    margin-top:-108px;
+    padding:0 14px 24px;
+    grid-template-columns:minmax(0,1fr);
+    gap:14px
+  }
+  #detailDialog #detailContent>.detail-body>img{
+    width:min(128px,42vw);
+    max-width:100%;
+    justify-self:start
+  }
+  #detailDialog #detailContent .detail-info{min-width:0}
+  #detailDialog #detailContent .detail-info h1{
+    font-size:clamp(22px,7vw,30px);
+    overflow-wrap:anywhere
+  }
+  #detailDialog #detailContent .detail-actions{flex-wrap:wrap}
+  #detailDialog #detailContent .detail-actions button{min-width:0;max-width:100%}
+  #detailDialog #detailContent .adult-classification-panel{
+    box-sizing:border-box;
+    width:100%;
+    min-width:0
+  }
+  #detailDialog #detailContent .adult-classification-summary,
+  #detailDialog #detailContent .adult-classification-actions,
+  #detailDialog #detailContent .adult-classification-scope{min-width:0}
+}
+
 #adultCatalogView .adult-catalog-manual-decisions{
   box-sizing:border-box;width:100%;margin:0 0 14px;
   border:1px solid var(--line);border-radius:12px;background:var(--panel2);color:var(--text)

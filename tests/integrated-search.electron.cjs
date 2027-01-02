@@ -331,9 +331,14 @@ app.whenReady().then(async () => {
 
   const createWindow = () => {
     const mobileViewport = process.env.LILAC_FUNCTIONAL_VIEWPORT === 'mobile';
+    const requestedWindowWidth = Number(process.env.LILAC_FUNCTIONAL_WINDOW_WIDTH);
+    const mobileWindowWidth = Number.isInteger(requestedWindowWidth)
+      && requestedWindowWidth >= 320 && requestedWindowWidth <= 500
+      ? requestedWindowWidth
+      : 430;
     const window = new BrowserWindow({
       show: process.env.LILAC_FUNCTIONAL_SHOW_WINDOW === '1',
-      width: mobileViewport ? 430 : 1200,
+      width: mobileViewport ? mobileWindowWidth : 1200,
       height: 900,
       webPreferences: {
         preload: preloadPath,
@@ -1084,13 +1089,23 @@ app.whenReady().then(async () => {
         manualAction: panel.dataset.manualAction,
         buttonMinHeights: buttons.map(button => parseFloat(getComputedStyle(button).minHeight)),
         pressedCount: buttons.filter(button => button.getAttribute('aria-pressed') === 'true').length,
-        panelFits: panel.scrollWidth <= panel.clientWidth
+        panelFits: panel.scrollWidth <= panel.clientWidth,
+        panelWidth: { client: panel.clientWidth, scroll: panel.scrollWidth },
+        children: [...panel.children].map(child => ({
+          className: child.className,
+          client: child.clientWidth,
+          scroll: child.scrollWidth,
+          width: Math.round(child.getBoundingClientRect().width * 100) / 100,
+          minWidth: getComputedStyle(child).minWidth,
+          text: child.textContent.trim().slice(0, 100)
+        }))
       };
     })()`);
     assert.ok(classificationUi.buttonMinHeights.length === 3 && classificationUi.buttonMinHeights.every(height => height >= 44),
       `classification controls have accessible targets (${classificationUi.buttonMinHeights.join(', ')}px)`);
     assert.equal(classificationUi.pressedCount, 1);
-    assert.equal(classificationUi.panelFits, true);
+    assert.equal(classificationUi.panelFits, true,
+      `classification panel fits the viewport: ${JSON.stringify(classificationUi)}`);
   }
   if (hasClassificationPanel) await saveCapture('patched-v058-detail-classification-controls.png', '#detailContent [data-adult-classification-panel]');
 
