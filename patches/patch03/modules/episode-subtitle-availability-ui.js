@@ -97,14 +97,19 @@
     if (!section || !root.document || !Array.isArray(episodes)) return;
     const previous = mounted.get(section);
     if (previous) {
+      previous.deactivate?.();
       for (const owner of previous.owners) service.cancelOwner(owner);
       for (const item of previous.entries) item.button.onclick = null;
       previous.toolbar.remove();
     }
     const mountId = `dino-patch03-subtitle-${++mountSequence}`;
+    let active = true;
     const owners = new Set();
     const itemOwners = new Map();
-    const cancelRequested = new Set();
+    const rowOwners = new Map();
+    const cancelRequested = new Map();
+    let ownerSequence = 0;
+    const nextOwner = (kind, index) => `${mountId}:${kind}:${index}:${++ownerSequence}`;
     const rows = [...section.querySelectorAll('.dino-episode-subtitle-check')];
     const entries = rows.map(button => {
       const index = Number(button.dataset.subtitleIndex);
@@ -128,32 +133,44 @@
     section.querySelector('.episode-block-head')?.insertAdjacentElement('afterend', toolbar);
     const stateFor = item => service.get(item.identity.key);
     const paint = item => {
+      if (!active) return;
       const state = stateFor(item);
+      const activeOwners = itemOwners.get(item.index);
+      const rowOwner = rowOwners.get(item.index);
       const stateNode = item.button.closest('.episode-row')?.querySelector('.dino-episode-subtitle-state');
       if (stateNode) {
         stateNode.textContent = statusLabel(state);
         stateNode.dataset.status = state?.status === 'complete' ? String(state.result?.status || 'unknown') : String(state?.status || 'unknown');
       }
       const busy = state?.status === 'queued' || state?.status === 'checking';
+      const rowActive = !!rowOwner && activeOwners?.has(rowOwner);
+      const batchActive = [...(activeOwners || [])].some(owner => owner.startsWith(`${mountId}:batch:`));
       const cancelling = cancelRequested.has(item.index);
-      item.button.disabled = cancelling;
-      item.button.textContent = cancelling ? '취소 중' : busy ? '취소' : '확인';
-      item.button.setAttribute('aria-label', `${item.episode?.name || item.episode?.number || '회차'} 한글 자막 ${cancelling ? '확인 취소 중' : busy ? '확인 취소' : '확인'}`);
+      const batchOnly = busy && !rowActive && batchActive;
+      const externalBusy = busy && !rowActive && !batchActive;
+      const buttonLabel = cancelling ? '확인 취소 중' : batchOnly ? '해당 회차 일괄 확인 취소' : externalBusy ? '다른 목록에서 확인 중' : busy ? '확인 취소' : '확인';
+      item.button.disabled = cancelling || externalBusy;
+      item.button.textContent = cancelling ? '취소 중' : batchOnly ? '일괄 항목 취소' : externalBusy ? '다른 목록 확인 중' : busy ? '취소' : '확인';
+      item.button.setAttribute('aria-label', `${item.episode?.name || item.episode?.number || '회차'} 한글 자막 ${buttonLabel}`);
       const id = stateNode?.id;
       if (id) item.button.setAttribute('aria-describedby', id);
       refreshSummary();
     };
-    const refreshSummary = () => { summary.textContent = countSummary(entries.map(stateFor)); };
+    const refreshSummary = () => { if (active) summary.textContent = countSummary(entries.map(stateFor)); };
+    const cancelConsumer = (item, owner) => {
+      const activeOwners = itemOwners.get(item.index);
+      if (!activeOwners?.has(owner)) return false;
+      service.cancelOwner(owner);
+      activeOwners.delete(owner);
+      owners.delete(owner);
+      if (rowOwners.get(item.index) === owner) rowOwners.delete(item.index);
+      if (activeOwners.size) cancelRequested.delete(item.index);
+      else cancelRequested.set(item.index, owner);
+      paint(item);
+      return true;
+    };
     const run = (item, owner) => {
       if (!item.identity) return Promise.resolve(null);
-      const current = stateFor(item);
-      const currentOwners = itemOwners.get(item.index);
-      if ((current?.status === 'queued' || current?.status === 'checking') && currentOwners?.has(owner)) {
-        cancelRequested.add(item.index);
-        for (const activeOwner of currentOwners) service.cancelOwner(activeOwner);
-        paint(item);
-        return Promise.resolve(null);
-      }
       cancelRequested.delete(item.index);
       item.button.disabled = false;
       owners.add(owner);
@@ -167,47 +184,59 @@
       }).catch(() => null).finally(() => {
         activeOwners.delete(owner);
         owners.delete(owner);
-        if (!activeOwners.size) itemOwners.delete(item.index);
-        cancelRequested.delete(item.index);
+        if (rowOwners.get(item.index) === owner) rowOwners.delete(item.index);
+        if (!activeOwners.size && itemOwners.get(item.index) === activeOwners) itemOwners.delete(item.index);
+        if (cancelRequested.get(item.index) === owner) cancelRequested.delete(item.index);
         paint(item);
       });
     };
     for (const item of entries) {
-      const owner = `${mountId}:row:${item.index}`;
       paint(item);
-      item.button.onclick = () => { void run(item, owner); };
+      item.button.onclick = () => {
+        const owner = rowOwners.get(item.index);
+        if (owner) { cancelConsumer(item, owner); return; }
+        const state = stateFor(item);
+        if (state?.status === 'queued' || state?.status === 'checking') {
+          const batchOwner = [...(itemOwners.get(item.index) || [])]
+            .find(activeOwner => activeOwner.startsWith(`${mountId}:batch:`));
+          if (batchOwner) cancelConsumer(item, batchOwner);
+          return;
+        }
+        const rowOwner = nextOwner('row', item.index);
+        rowOwners.set(item.index, rowOwner);
+        void run(item, rowOwner);
+      };
     }
     let batchOwners = [];
+    let batchGeneration = 0;
     bulk.onclick = async () => {
       if (bulk.dataset.running === 'true') {
-        for (const item of entries) {
-          const batchOwner = `${mountId}:batch:${item.index}`;
-          const activeOwners = itemOwners.get(item.index);
-          if (!activeOwners?.has(batchOwner)) continue;
-          service.cancelOwner(batchOwner);
-          activeOwners.delete(batchOwner);
-          if (activeOwners.size) cancelRequested.delete(item.index);
-          else cancelRequested.add(item.index);
-          paint(item);
+        const stoppingOwners = batchOwners;
+        for (const [index, item] of entries.entries()) {
+          const batchOwner = stoppingOwners[index];
+          if (batchOwner) cancelConsumer(item, batchOwner);
         }
+        batchGeneration++;
         batchOwners = [];
         delete bulk.dataset.running;
         bulk.textContent = '보이는 회차 자막 확인';
         refreshSummary();
         return;
       }
+      const generation = ++batchGeneration;
       bulk.dataset.running = 'true';
       bulk.textContent = '일괄 확인 취소';
-      batchOwners = entries.map(item => `${mountId}:batch:${item.index}`);
-      await Promise.all(entries.map((item, index) => run(item, batchOwners[index])));
-      if (bulk.dataset.running === 'true') {
+      batchOwners = entries.map(item => nextOwner('batch', item.index));
+      const currentBatchOwners = batchOwners;
+      await Promise.all(entries.map((item, index) => run(item, currentBatchOwners[index])));
+      if (batchGeneration === generation && bulk.dataset.running === 'true') {
         delete bulk.dataset.running;
         bulk.textContent = '보이는 회차 자막 확인';
+        batchOwners = [];
       }
-      batchOwners = [];
       refreshSummary();
     };
-    mounted.set(section, { owners, entries, toolbar });
+    mounted.set(section, { owners, entries, toolbar, deactivate: () => { active = false; } });
     refreshSummary();
   }
 
